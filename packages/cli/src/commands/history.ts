@@ -3,6 +3,7 @@ import { requestProjects } from "../project-response";
 import {
   type CommandOutput,
   defaultCommandOutput,
+  isFiniteNumber,
   isRecord,
   requestJson,
   writeError,
@@ -120,32 +121,32 @@ type HistoryView = {
 };
 
 function isNullableNumber(value: unknown): value is number | null {
-  return value === null || typeof value === "number";
+  return value === null || isFiniteNumber(value);
 }
 
 function isHistoryEvent(value: unknown): value is HistoryEventView {
   return (
     isRecord(value) &&
-    typeof value.occurred_at_ms === "number" &&
+    isFiniteNumber(value.occurred_at_ms) &&
     typeof value.action === "string" &&
     typeof value.source === "string"
   );
 }
 
 function isNumberRecord(value: unknown): value is Record<string, number> {
-  return isRecord(value) && Object.values(value).every((count) => typeof count === "number");
+  return isRecord(value) && Object.values(value).every((count) => isFiniteNumber(count));
 }
 
 function isHistorySummary(value: unknown): value is HistoryView["summary"] {
   return (
     isRecord(value) &&
-    typeof value.sample_count === "number" &&
-    typeof value.running_sample_count === "number" &&
+    isFiniteNumber(value.sample_count) &&
+    isFiniteNumber(value.running_sample_count) &&
     isNullableNumber(value.cpu_percent_avg) &&
     isNullableNumber(value.cpu_percent_max) &&
     isNullableNumber(value.mem_bytes_max) &&
-    typeof value.net_rx_bytes_total === "number" &&
-    typeof value.net_tx_bytes_total === "number" &&
+    isFiniteNumber(value.net_rx_bytes_total) &&
+    isFiniteNumber(value.net_tx_bytes_total) &&
     isNumberRecord(value.event_counts) &&
     typeof value.has_gap === "boolean"
   );
@@ -154,8 +155,8 @@ function isHistorySummary(value: unknown): value is HistoryView["summary"] {
 function isHistoryView(value: unknown): value is HistoryView {
   return (
     isRecord(value) &&
-    typeof value.from_ms === "number" &&
-    typeof value.to_ms === "number" &&
+    isFiniteNumber(value.from_ms) &&
+    isFiniteNumber(value.to_ms) &&
     Array.isArray(value.events) &&
     value.events.every(isHistoryEvent) &&
     isHistorySummary(value.summary)

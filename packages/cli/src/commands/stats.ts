@@ -2,6 +2,7 @@ import { apiGet } from "../client";
 import {
   type CommandOutput,
   defaultCommandOutput,
+  isFiniteNumber,
   isRecord,
   requestJson,
   writeError,
@@ -50,7 +51,7 @@ function isUsage(
     isRecord(value) &&
     typeof value.total === "string" &&
     typeof value.used === "string" &&
-    typeof value.percent === "number"
+    isFiniteNumber(value.percent)
   );
 }
 
@@ -88,12 +89,12 @@ function renderStats(s: unknown): string | undefined {
     typeof s.os !== "string" ||
     typeof s.uptime !== "string" ||
     !isRecord(s.cpu) ||
-    typeof s.cpu.percent !== "number" ||
-    typeof s.cpu.cores !== "number" ||
+    !isFiniteNumber(s.cpu.percent) ||
+    !isFiniteNumber(s.cpu.cores) ||
     !isUsage(s.memory) ||
     !isRecord(s.containers) ||
-    typeof s.containers.running !== "number" ||
-    typeof s.containers.total !== "number"
+    !isFiniteNumber(s.containers.running) ||
+    !isFiniteNumber(s.containers.total)
   ) {
     return undefined;
   }

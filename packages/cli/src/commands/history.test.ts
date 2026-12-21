@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { parseHistoryArgs } from "./history";
+import { afterEach, describe, expect, test } from "bun:test";
+import { historyCommand, parseHistoryArgs } from "./history";
 
 describe("parseHistoryArgs", () => {
   test("project then flag", () => {
@@ -29,5 +29,47 @@ describe("parseHistoryArgs", () => {
     expect(parseHistoryArgs(["fipe-pg", "--hours", "-3"]).error).toBeTruthy();
     expect(parseHistoryArgs(["fipe-pg", "--hours", "abc"]).error).toBeTruthy();
     expect(parseHistoryArgs(["fipe-pg", "--hours"]).error).toBeTruthy();
+  });
+});
+
+describe("historyCommand", () => {
+  const originalFetch = globalThis.fetch;
+  const originalMoorUrl = process.env.MOOR_URL;
+  const originalMoorApiKey = process.env.MOOR_API_KEY;
+
+  afterEach(() => {
+    Object.assign(globalThis, { fetch: originalFetch });
+    if (originalMoorUrl === undefined) delete process.env.MOOR_URL;
+    else process.env.MOOR_URL = originalMoorUrl;
+    if (originalMoorApiKey === undefined) delete process.env.MOOR_API_KEY;
+    else process.env.MOOR_API_KEY = originalMoorApiKey;
+  });
+
+  test("rejects non-finite metrics instead of rendering them", async () => {
+    process.env.MOOR_URL = "https://moor.test";
+    process.env.MOOR_API_KEY = "test-key";
+    const history =
+      '{"from_ms":0,"to_ms":3600000,"events":[],"summary":{"sample_count":1,' +
+      '"running_sample_count":1,"cpu_percent_avg":1,"cpu_percent_max":1e999,' +
+      '"mem_bytes_max":null,"net_rx_bytes_total":0,"net_tx_bytes_total":0,' +
+      '"event_counts":{},"has_gap":false}}';
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        if (url.pathname === "/api/projects") return Response.json([{ id: 7, name: "api" }]);
+        return new Response(history, { headers: { "Content-Type": "application/json" } });
+      },
+    });
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+
+    const exitCode = await historyCommand(["api"], {
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+    });
+
+    expect(exitCode).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr).toEqual(["Error: Invalid history response\n"]);
   });
 });

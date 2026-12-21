@@ -14,6 +14,10 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
 export function formatError(message: string, status: number | undefined, json: boolean): string {
   if (!json) return `Error: ${message}`;
   return JSON.stringify({ error: message, ...(status === undefined ? {} : { status }) });

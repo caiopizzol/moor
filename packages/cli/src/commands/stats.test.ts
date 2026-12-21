@@ -103,3 +103,18 @@ test("stats handles invalid JSON and malformed human payloads without runtime cr
     stderr: "Error: Invalid stats response\n",
   });
 });
+test("stats rejects non-finite percentages in the human summary", async () => {
+  response = () =>
+    new Response(
+      JSON.stringify(stats).replace(
+        '"memory":{"total":"8 GB","used":"2 GB","percent":25}',
+        '"memory":{"total":"8 GB","used":"2 GB","percent":1e999}',
+      ),
+      { headers: { "Content-Type": "application/json" } },
+    );
+  expect(await run([])).toEqual({
+    exitCode: 1,
+    stdout: "",
+    stderr: "Error: Invalid stats response\n",
+  });
+});
