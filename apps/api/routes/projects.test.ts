@@ -746,4 +746,47 @@ describe("project request body validation", () => {
       .get(p.id);
     expect(row).toEqual({ memory_limit_mb: null });
   });
+
+  test("PUT rejects names POST would reject without renaming the project", async () => {
+    const p = insertProject("keep-name", null);
+    for (const name of ["", "has space", "line\nbreak", "{brace}", "-leading"]) {
+      const res = await call("PUT", `/api/projects/${p.id}`, { name });
+      expect(res.status).toBe(400);
+      expect(await errorMessage(res)).toBe(
+        "name must be alphanumeric (hyphens and underscores allowed)",
+      );
+    }
+    const row = db
+      .query<{ name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT name FROM projects WHERE id = ?",
+      )
+      .get(p.id);
+    expect(row).toEqual({ name: "keep-name" });
+  });
+
+  test("PUT rejects a domain_port that is not a positive integer", async () => {
+    const p = insertProject("port-check", null);
+    for (const domain_port of [0, -3, 8080.5, "8080"]) {
+      const res = await call("PUT", `/api/projects/${p.id}`, { domain_port });
+      expect(res.status).toBe(400);
+      expect(await errorMessage(res)).toBe("domain_port must be a positive integer or null");
+    }
+    const row = db
+      .query<{ domain_port: number | null }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT domain_port FROM projects WHERE id = ?",
+      )
+      .get(p.id);
+    expect(row).toEqual({ domain_port: null });
+  });
+
+  test("POST rejects a non-integer domain_port", async () => {
+    const res = await call("POST", "/api/projects", {
+      name: "port-post",
+      docker_image: "nginx:alpine",
+      domain_port: 8080.5,
+    });
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("domain_port must be a positive integer or null");
+    expect(projectCount()).toBe(0);
+  });
 });

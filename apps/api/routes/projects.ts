@@ -200,6 +200,15 @@ function parseProjectRequest(input: Record<string, unknown>): UpdateProjectReque
     if (typeof input.name !== "string") return "name must be a string";
     output.name = input.name;
   }
+  if (
+    input.domain_port !== undefined &&
+    input.domain_port !== null &&
+    (typeof input.domain_port !== "number" ||
+      !Number.isInteger(input.domain_port) ||
+      input.domain_port <= 0)
+  ) {
+    return "domain_port must be a positive integer or null";
+  }
   for (const key of ["github_url", "docker_image", "domain"] as const) {
     const value = input[key];
     if (value === undefined) continue;
@@ -213,7 +222,7 @@ function parseProjectRequest(input: Record<string, unknown>): UpdateProjectReque
     output[key] = value;
   }
   const numberMessages = {
-    domain_port: "domain_port must be a number or null",
+    domain_port: "domain_port must be a positive integer or null",
     memory_limit_mb: "memory_limit_mb must be an integer or null",
     cpus: "cpus must be a number or null",
     source_credential_id: "source_credential_id must be a positive integer or null",
@@ -242,6 +251,13 @@ function parseProjectRequest(input: Record<string, unknown>): UpdateProjectReque
   return output;
 }
 
+function validateProjectName(name: string): string | null {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
+    return "name must be alphanumeric (hyphens and underscores allowed)";
+  }
+  return null;
+}
+
 export async function createProject(body: Partial<CreateProjectRequest>): Promise<Response> {
   const {
     name,
@@ -262,9 +278,8 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
     `[projects] create: name=${name} github_url=${redactCredentials(github_url) ?? ""} docker_image=${docker_image} branch=${branch || "main"} dockerfile=${dockerfile || "Dockerfile"} domain=${domain || ""} domain_port=${domain_port || ""} memory_limit_mb=${memory_limit_mb ?? ""} cpus=${cpus ?? ""} source_credential_id=${source_credential_id ?? ""}`,
   );
   if (!name) return errorResponse("name is required", 400);
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
-    return errorResponse("name must be alphanumeric (hyphens and underscores allowed)", 400);
-  }
+  const nameErr = validateProjectName(name);
+  if (nameErr) return errorResponse(nameErr, 400);
 
   const memErr = validateMemoryLimitMb(memory_limit_mb);
   if (memErr) return errorResponse(memErr, 400);
@@ -330,6 +345,10 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
 
   const validPolicies = ["no", "on-failure", "always", "unless-stopped"];
 
+  if (body.name !== undefined) {
+    const err = validateProjectName(body.name);
+    if (err) return errorResponse(err, 400);
+  }
   if ("memory_limit_mb" in body) {
     const err = validateMemoryLimitMb(body.memory_limit_mb);
     if (err) return errorResponse(err, 400);
