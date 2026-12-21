@@ -26,17 +26,18 @@ import { registerRunTools } from "../src/tools/runs";
 import { registerServerTools } from "../src/tools/server";
 import { registerUpdateTools } from "../src/tools/update";
 
-type CapturedTool = { name: string; title: string; description: string };
+type CapturedTool = { name: string; title: string; description: string; domain: string };
 
 // Minimal stand-in for McpServer: records each registration. The register
 // functions type their first arg as McpServer, so we cast at the call site.
-function makeCaptureServer(sink: CapturedTool[]) {
+function makeCaptureServer(sink: CapturedTool[], domain: string) {
   return {
     registerTool(name: string, config: { title?: string; description?: string }): void {
       sink.push({
         name,
         title: config.title ?? "",
         description: (config.description ?? "").replace(/\s+/g, " ").trim(),
+        domain,
       });
     },
   };
@@ -58,11 +59,42 @@ const domains: { name: string; register: typeof registerProjectTools }[] = [
   { name: "Cleanup", register: registerCleanupTools },
 ];
 
+// Keep the default agent surface small and outcome-oriented. Every tool remains
+// registered. Tools outside this set are grouped under advanced administration
+// so an agent can discover them when the task actually needs host maintenance.
+const CORE_TOOL_NAMES = new Set([
+  "moor_status",
+  "moor_project_get",
+  "moor_deploy_preflight",
+  "moor_deploy",
+  "moor_logs",
+  "moor_rebuild",
+  "moor_restart",
+  "moor_runs",
+  "moor_run_get",
+  "moor_run_stop",
+  "moor_exec",
+  "moor_env_list",
+  "moor_env_set",
+  "moor_env_delete",
+  "moor_cron_list",
+  "moor_cron_create",
+  "moor_cron_update",
+  "moor_cron_delete",
+  "moor_cron_run",
+  "moor_source_credentials_list",
+  "moor_source_credential_get",
+  "moor_source_credential_add",
+  "moor_source_credential_update",
+  "moor_source_credential_delete",
+  "moor_source_credential_check",
+]);
+
 const sections: { domain: string; tools: CapturedTool[] }[] = [];
 let total = 0;
 for (const { name, register } of domains) {
   const tools: CapturedTool[] = [];
-  register(makeCaptureServer(tools) as never, stubClient);
+  register(makeCaptureServer(tools, name) as never, stubClient);
   sections.push({ domain: name, tools });
   total += tools.length;
 }
@@ -73,17 +105,30 @@ function renderMarkdown(): string {
     `The server registers ${total} tools. Regenerate this section with \`bun run docs\` after changing any tool.`,
   );
   lines.push("");
-  for (const { domain, tools } of sections) {
-    lines.push(`### ${domain}`);
+  const allTools = sections.flatMap(({ tools }) => tools);
+  for (const category of [
+    { title: "Core agent loop", tools: allTools.filter((tool) => CORE_TOOL_NAMES.has(tool.name)) },
+    {
+      title: "Advanced administration",
+      tools: allTools.filter((tool) => !CORE_TOOL_NAMES.has(tool.name)),
+    },
+  ]) {
+    lines.push(`### ${category.title}`);
     lines.push("");
-    lines.push("| Tool | Title | Description |");
-    lines.push("| --- | --- | --- |");
-    for (const t of tools) {
-      const desc = t.description.replace(/\|/g, "\\|");
-      const title = t.title.replace(/\|/g, "\\|");
-      lines.push(`| \`${t.name}\` | ${title} | ${desc} |`);
+    for (const { domain } of sections) {
+      const domainTools = category.tools.filter((tool) => tool.domain === domain);
+      if (domainTools.length === 0) continue;
+      lines.push(`#### ${domain}`);
+      lines.push("");
+      lines.push("| Tool | Title | Description |");
+      lines.push("| --- | --- | --- |");
+      for (const t of domainTools) {
+        const desc = t.description.replace(/\|/g, "\\|");
+        const title = t.title.replace(/\|/g, "\\|");
+        lines.push(`| \`${t.name}\` | ${title} | ${desc} |`);
+      }
+      lines.push("");
     }
-    lines.push("");
   }
   return lines.join("\n").trimEnd();
 }

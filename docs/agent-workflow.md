@@ -124,3 +124,8 @@ Use the [CLI reference](../packages/cli/README.md) and command help when the tas
 - **Host maintenance:** `server drain`, `server backup`, `server cleanup`, and `server update` have distinct effects. Read their help and obtain authorization for the intended mutation. Cleanup requires a reviewed plan; backups are server-local SQLite snapshots, not volume or offsite backups. Update acceptance returns an `audit_id` to inspect with `server update audit` after reconnecting.
 
 The CLI deliberately does not mirror every MCP tool. If the installed help lacks a required operation, report that gap rather than inventing a command. Further additions should follow demonstrated workflow gaps.
+
+The MCP reference separates the core agent loop from advanced administration.
+Use the core group for application work. Treat cleanup, drain, backup, update,
+registry, DNS, server statistics, and project-history tools as deliberate host
+operations rather than default deployment steps.
