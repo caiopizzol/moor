@@ -47,21 +47,21 @@ export async function handleDeploy(
   url: URL,
   deps: DeployRouteDeps = defaultDeps,
 ): Promise<Response | null> {
-  if (url.pathname === "/api/deploy/preflight") {
-    if (req.method !== "POST") return null;
-    const parsed = await readJsonObject(req);
-    if (!parsed.ok) return parsed.response;
-    return Response.json(createDeployPreflightPlan(parsed.value, validateDeployInput));
-  }
-  if (url.pathname !== "/api/deploy") return null;
-  if (req.method !== "POST") return null;
+  const preflightOnly = url.pathname === "/api/deploy/preflight";
+  if (req.method !== "POST" || (!preflightOnly && url.pathname !== "/api/deploy")) return null;
 
   const parsed = await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
-  if (!isDeployRequest(parsed.value)) {
-    return errorResponse(validateDeployInput(parsed.value) ?? "Invalid deploy request", 400);
+  const input = { ...parsed.value };
+  for (const key of ["github_url", "docker_image"] as const) {
+    if (typeof input[key] === "string" && !input[key].trim()) delete input[key];
   }
-  const input = parsed.value;
+  if (preflightOnly) {
+    return Response.json(createDeployPreflightPlan(input, validateDeployInput));
+  }
+  if (!isDeployRequest(input)) {
+    return errorResponse(validateDeployInput(input) ?? "Invalid deploy request", 400);
+  }
   const shouldRun = input.run !== false;
   const shouldWait = input.wait !== false;
 
@@ -70,7 +70,7 @@ export async function handleDeploy(
     if (drained) return drained;
   }
 
-  const preflight = createDeployPreflightPlan(parsed.value, validateDeployInput, {
+  const preflight = createDeployPreflightPlan(input, validateDeployInput, {
     checkDrain: false,
   });
   if (!preflight.ready) {
@@ -355,6 +355,15 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
   if (entrypointError) return entrypointError;
   if (input.run !== undefined && typeof input.run !== "boolean") return "run must be a boolean";
   if (input.wait !== undefined && typeof input.wait !== "boolean") return "wait must be a boolean";
+  if (
+    input.source_credential_id !== undefined &&
+    input.source_credential_id !== null &&
+    (typeof input.source_credential_id !== "number" ||
+      !Number.isSafeInteger(input.source_credential_id) ||
+      input.source_credential_id <= 0)
+  ) {
+    return "source_credential_id must be a positive integer or null";
+  }
   if (input.update_existing !== undefined && typeof input.update_existing !== "boolean") {
     return "update_existing must be a boolean";
   }
