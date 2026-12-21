@@ -513,11 +513,19 @@ describe("exec exit-code inspection", () => {
   let restoreFetch: () => void = () => {};
   afterEach(() => restoreFetch());
 
-  function fakeExecDaemon(inspect: () => Response): { inspectCalls: () => number } {
+  function fakeExecDaemon(inspect: () => Response): {
+    inspectCalls: () => number;
+    execBodies: string[];
+  } {
     let inspectCount = 0;
-    const handler = async (input: string | URL | Request): Promise<Response> => {
+    const execBodies: string[] = [];
+    const handler = async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
       const { pathname } = new URL(input instanceof Request ? input.url : input);
       if (pathname === "/v1.44/containers/container-1/exec") {
+        execBodies.push(typeof init?.body === "string" ? init.body : "");
         return Response.json({ Id: "exec-1" }, { status: 201 });
       }
       if (pathname === "/v1.44/exec/exec-1/start") return new Response(new Uint8Array(0));
@@ -531,7 +539,7 @@ describe("exec exit-code inspection", () => {
       Object.assign(handler, { preconnect: () => {} }),
     );
     restoreFetch = () => fetchSpy.mockRestore();
-    return { inspectCalls: () => inspectCount };
+    return { inspectCalls: () => inspectCount, execBodies };
   }
 
   async function settled(daemon: { inspectCalls: () => number }, count: number): Promise<void> {
@@ -547,6 +555,17 @@ describe("exec exit-code inspection", () => {
       execInContainerStreaming("container-1", "true", streamCallbacks),
     );
     expect(error.message).toBe("Exec inspect failed: 500 daemon exploded");
+  });
+
+  test("streaming exec still removes its pid file when exec inspect fails", async () => {
+    const daemon = fakeExecDaemon(() => new Response("daemon exploded", { status: 500 }));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect failed: 500 daemon exploded");
+    for (let i = 0; i < 100 && daemon.execBodies.length < 2; i++) await Bun.sleep(1);
+    expect(daemon.execBodies).toHaveLength(2);
+    expect(daemon.execBodies[1]).toContain("rm -f /tmp/.moor-exec-");
   });
 
   test("streaming exec rejects when exec inspect returns a non-JSON body", async () => {

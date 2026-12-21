@@ -814,9 +814,8 @@ export async function execInContainerStreaming(
     const parser = createFrameParser(callbacks);
     const reader = startRes.body?.getReader();
     if (!reader) {
-      const exitCode = await inspectExecExitCode(Id);
       cleanCompletion = true;
-      return { exitCode };
+      return { exitCode: await inspectExecExitCode(Id) };
     }
 
     try {
@@ -830,9 +829,8 @@ export async function execInContainerStreaming(
       throw e;
     }
 
-    const exitCode = await inspectExecExitCode(Id);
     cleanCompletion = true;
-    return { exitCode };
+    return { exitCode: await inspectExecExitCode(Id) };
   } finally {
     trackedExecs.delete(Id);
     if (cleanCompletion) {
