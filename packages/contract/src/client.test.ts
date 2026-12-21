@@ -1,5 +1,14 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
-import { createMoorApiClient, type FetchLike, type MoorApiError } from "./client";
+import { createMoorApiClient, type FetchLike, MoorApiError } from "./client";
+
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected promise to reject");
+}
 
 describe("createMoorApiClient", () => {
   test("sends bearer auth and JSON headers", async () => {
@@ -60,7 +69,9 @@ describe("createMoorApiClient", () => {
       fetch: async () => Response.json({ error: "bad api key" }, { status: 401 }),
     });
 
-    expect(client.get("/api/projects")).rejects.toMatchObject({
+    const error = await rejection(client.get("/api/projects"));
+    expect(error).toBeInstanceOf(MoorApiError);
+    expect(error).toMatchObject({
       name: "MoorApiError",
       status: 401,
       message: "bad api key",
@@ -75,9 +86,12 @@ describe("createMoorApiClient", () => {
       fetch: async () => new Response("Project not found", { status: 404 }),
     });
 
-    expect(client.get("/api/projects/99")).rejects.toMatchObject({
+    const error = await rejection(client.get("/api/projects/99"));
+    expect(error).toBeInstanceOf(MoorApiError);
+    expect(error).toMatchObject({
       status: 404,
       message: "Project not found",
+      body: "Project not found",
     } satisfies Partial<MoorApiError>);
   });
 });

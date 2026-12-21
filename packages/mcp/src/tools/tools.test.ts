@@ -239,17 +239,21 @@ describe("project tools", () => {
   test("project create validates names before making API calls", async () => {
     const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
 
-    expect(
-      server.call("moor_project_create", { name: "-bad", docker_image: "nginx:alpine" }),
-    ).rejects.toThrow("name must start with an alphanumeric character");
+    await Promise.resolve(
+      expect(
+        server.call("moor_project_create", { name: "-bad", docker_image: "nginx:alpine" }),
+      ).rejects.toThrow("name must start with an alphanumeric character"),
+    );
     expect(api.calls).toHaveLength(0);
   });
 
   test("project create requires exactly one source", async () => {
     const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
 
-    expect(server.call("moor_project_create", { name: "app" })).rejects.toThrow(
-      "Provide exactly one of github_url or docker_image",
+    await Promise.resolve(
+      expect(server.call("moor_project_create", { name: "app" })).rejects.toThrow(
+        "Provide exactly one of github_url or docker_image",
+      ),
     );
     expect(api.calls).toHaveLength(0);
   });
@@ -288,12 +292,14 @@ describe("project tools", () => {
       errorJson('github_url must point to /owner/repo; got "/owner/repo/tree/main"'),
     );
 
-    expect(
-      server.call("moor_deploy", {
-        name: "app",
-        github_url: "https://github.com/owner/repo/tree/main",
-      }),
-    ).rejects.toThrow("github_url must point to /owner/repo");
+    await Promise.resolve(
+      expect(
+        server.call("moor_deploy", {
+          name: "app",
+          github_url: "https://github.com/owner/repo/tree/main",
+        }),
+      ).rejects.toThrow("github_url must point to /owner/repo"),
+    );
     expect(api.calls).toEqual([
       {
         method: "POST",
@@ -312,13 +318,15 @@ describe("project tools", () => {
     const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
     api.on("POST", "/api/deploy", () => errorJson("[create] domain already routed", 409));
 
-    expect(
-      server.call("moor_deploy", {
-        name: "app",
-        docker_image: "nginx:alpine",
-        domain: " App.Example.COM ",
-      }),
-    ).rejects.toThrow("[create] domain already routed");
+    await Promise.resolve(
+      expect(
+        server.call("moor_deploy", {
+          name: "app",
+          docker_image: "nginx:alpine",
+          domain: " App.Example.COM ",
+        }),
+      ).rejects.toThrow("[create] domain already routed"),
+    );
 
     expect(api.calls).toEqual([
       {
@@ -351,14 +359,16 @@ describe("project tools", () => {
       ),
     );
 
-    expect(
-      server.call("moor_deploy", {
-        name: "app",
-        github_url: "https://github.com/owner/app",
-        source_credential_id: 42,
-      }),
-    ).rejects.toThrow(
-      '[run] {"ok":false,"code":"credential_not_active","source_credential_id":42,"state":"failed"}',
+    await Promise.resolve(
+      expect(
+        server.call("moor_deploy", {
+          name: "app",
+          github_url: "https://github.com/owner/app",
+          source_credential_id: 42,
+        }),
+      ).rejects.toThrow(
+        '[run] {"ok":false,"code":"credential_not_active","source_credential_id":42,"state":"failed"}',
+      ),
     );
     expect(api.calls).toHaveLength(1);
   });
@@ -451,11 +461,15 @@ describe("run and log tools", () => {
     api.on("GET", "/api/projects/7/logs?tail=25", () => errorJson("container inspect failed", 500));
     api.on("GET", "/api/projects/7/logs?tail=50", () => errorJson("daemon unavailable", 502));
 
-    expect(server.call("moor_logs", { project: "app", lines: 25 })).rejects.toThrow(
-      "Failed: 500 container inspect failed",
+    await Promise.resolve(
+      expect(server.call("moor_logs", { project: "app", lines: 25 })).rejects.toThrow(
+        "Failed: 500 container inspect failed",
+      ),
     );
-    expect(server.call("moor_logs", { project: "app", lines: 50 })).rejects.toThrow(
-      "Docker error: daemon unavailable",
+    await Promise.resolve(
+      expect(server.call("moor_logs", { project: "app", lines: 50 })).rejects.toThrow(
+        "Docker error: daemon unavailable",
+      ),
     );
   });
 
@@ -463,8 +477,10 @@ describe("run and log tools", () => {
     const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("POST", "/api/projects/7/run?nocache=true", () => errorJson("drain mode active", 503));
 
-    expect(server.call("moor_rebuild", { project: "app", no_cache: true })).rejects.toThrow(
-      "[run] drain mode active",
+    await Promise.resolve(
+      expect(server.call("moor_rebuild", { project: "app", no_cache: true })).rejects.toThrow(
+        "[run] drain mode active",
+      ),
     );
   });
 
@@ -583,7 +599,9 @@ describe("exec tools", () => {
   test("moor_exec requires a command", async () => {
     const { server } = createHarness(registerExecTools);
 
-    expect(server.call("moor_exec", { project: "app" })).rejects.toThrow("expected string");
+    await Promise.resolve(
+      expect(server.call("moor_exec", { project: "app" })).rejects.toThrow("expected string"),
+    );
   });
 
   test("moor_exec sends timeout_ms only when provided and formats output", async () => {
@@ -624,20 +642,26 @@ describe("exec tools", () => {
       return errorJson("container is not running", 409);
     });
 
-    expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
-      "Failed: container is not running",
+    await Promise.resolve(
+      expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
+        "Failed: container is not running",
+      ),
     );
-    expect(
-      server.call("moor_exec", { project: "app", command: "sleep 10", timeout_ms: 1000 }),
-    ).rejects.toThrow("Exec timed out after 1000ms. Process tree terminated");
+    await Promise.resolve(
+      expect(
+        server.call("moor_exec", { project: "app", command: "sleep 10", timeout_ms: 1000 }),
+      ).rejects.toThrow("Exec timed out after 1000ms. Process tree terminated"),
+    );
   });
 
   test("moor_exec_stop reports non-OK responses through the API error message", async () => {
     const { api, server } = createHarness(registerExecTools);
     api.on("POST", "/api/exec/3/stop", () => errorJson("Unauthorized", 401));
 
-    expect(server.call("moor_exec_stop", { run_id: 3 })).rejects.toThrow(
-      "Failed to stop run_id 3: Unauthorized",
+    await Promise.resolve(
+      expect(server.call("moor_exec_stop", { run_id: 3 })).rejects.toThrow(
+        "Failed to stop run_id 3: Unauthorized",
+      ),
     );
   });
 
@@ -666,8 +690,10 @@ describe("exec tools", () => {
       resolveError: new Error("Cannot reach moor: connect ECONNREFUSED"),
     });
 
-    expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
-      "Cannot reach moor: connect ECONNREFUSED",
+    await Promise.resolve(
+      expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
+        "Cannot reach moor: connect ECONNREFUSED",
+      ),
     );
   });
 });
@@ -676,7 +702,9 @@ describe("env, cron, volume, and file tools", () => {
   test("moor_env_set requires vars", async () => {
     const { server } = createHarness(registerEnvTools);
 
-    expect(server.call("moor_env_set", { project: "app" })).rejects.toThrow("expected record");
+    await Promise.resolve(
+      expect(server.call("moor_env_set", { project: "app" })).rejects.toThrow("expected record"),
+    );
   });
 
   test("moor_env_set delegates merge and restart orchestration to one API request", async () => {
@@ -727,31 +755,37 @@ describe("env, cron, volume, and file tools", () => {
       restarted: false,
     };
     api.on("POST", "/api/projects/7/envs/delete", () => json(failure, { status: 500 }));
-    expect(
-      server.call("moor_env_delete", { project: "app", keys: ["A", "MISSING"] }),
-    ).rejects.toThrow(JSON.stringify(failure));
+    await Promise.resolve(
+      expect(
+        server.call("moor_env_delete", { project: "app", keys: ["A", "MISSING"] }),
+      ).rejects.toThrow(JSON.stringify(failure)),
+    );
   });
 
   test("moor_env_set surfaces JSON errors from the env write", async () => {
     const { api, server } = createHarness(registerEnvTools);
     api.on("POST", "/api/projects/7/envs", () => errorJson("env key is invalid", 400));
 
-    expect(
-      server.call("moor_env_set", { project: "app", vars: { "BAD KEY": "x" } }),
-    ).rejects.toThrow("Failed to set envs: env key is invalid");
+    await Promise.resolve(
+      expect(
+        server.call("moor_env_set", { project: "app", vars: { "BAD KEY": "x" } }),
+      ).rejects.toThrow("Failed to set envs: env key is invalid"),
+    );
   });
 
   test("cron create validates unsupported schedules before resolving the project", async () => {
     const { api, server } = createHarness(registerEnvTools);
 
-    expect(
-      server.call("moor_cron_create", {
-        project: "missing",
-        name: "nightly",
-        schedule: "0 0 * * 7",
-        command: "echo hi",
-      }),
-    ).rejects.toThrow("Invalid schedule: day-of-week: 7 out of bounds [0-6]");
+    await Promise.resolve(
+      expect(
+        server.call("moor_cron_create", {
+          project: "missing",
+          name: "nightly",
+          schedule: "0 0 * * 7",
+          command: "echo hi",
+        }),
+      ).rejects.toThrow("Invalid schedule: day-of-week: 7 out of bounds [0-6]"),
+    );
     expect(api.calls).toHaveLength(0);
   });
 
@@ -844,14 +878,16 @@ describe("env, cron, volume, and file tools", () => {
       errorJson("provide exactly one of content or env_ref", 400),
     );
 
-    expect(
-      server.call("moor_file_set", {
-        project: "app",
-        path: "/etc/app.conf",
-        content: "inline",
-        env_ref: "APP_CONF",
-      }),
-    ).rejects.toThrow("Failed: provide exactly one of content or env_ref");
+    await Promise.resolve(
+      expect(
+        server.call("moor_file_set", {
+          project: "app",
+          path: "/etc/app.conf",
+          content: "inline",
+          env_ref: "APP_CONF",
+        }),
+      ).rejects.toThrow("Failed: provide exactly one of content or env_ref"),
+    );
   });
 
   test("file set forwards the octal mode", async () => {
@@ -939,8 +975,10 @@ describe("server tools", () => {
     const { api, server } = createHarness(registerServerTools);
     api.on("POST", "/api/server/drain/enable", () => errorJson("ttl_minutes is invalid", 400));
 
-    expect(server.call("moor_drain_enable", { reason: "test", ttl_minutes: -1 })).rejects.toThrow(
-      "drain enable failed: 400 ttl_minutes is invalid",
+    await Promise.resolve(
+      expect(server.call("moor_drain_enable", { reason: "test", ttl_minutes: -1 })).rejects.toThrow(
+        "drain enable failed: 400 ttl_minutes is invalid",
+      ),
     );
   });
 });
@@ -949,7 +987,9 @@ describe("credential tools", () => {
   test("source credential check requires github_url", async () => {
     const { server } = createHarness(registerCredentialTools);
 
-    expect(server.call("moor_source_credential_check", {})).rejects.toThrow("expected string");
+    await Promise.resolve(
+      expect(server.call("moor_source_credential_check", {})).rejects.toThrow("expected string"),
+    );
   });
 
   test("source credential check returns structured API failures as tool errors", async () => {
@@ -983,8 +1023,10 @@ describe("credential tools", () => {
   test("registry credential update validates that at least one field changes", async () => {
     const { api, server } = createHarness(registerCredentialTools);
 
-    expect(server.call("moor_registry_credential_update", { id: 1 })).rejects.toThrow(
-      "must provide at least one of username or secret to update",
+    await Promise.resolve(
+      expect(server.call("moor_registry_credential_update", { id: 1 })).rejects.toThrow(
+        "must provide at least one of username or secret to update",
+      ),
     );
     expect(api.calls).toHaveLength(0);
   });
@@ -1032,8 +1074,10 @@ describe("cleanup tools", () => {
       }),
     );
 
-    expect(server.call("moor_cleanup_plan", {})).rejects.toThrow(
-      "invalid response from /api/server/cleanup/plan: total_reclaimable_bytes: does not equal the sum of candidate reclaimable_bytes",
+    await Promise.resolve(
+      expect(server.call("moor_cleanup_plan", {})).rejects.toThrow(
+        "invalid response from /api/server/cleanup/plan: total_reclaimable_bytes: does not equal the sum of candidate reclaimable_bytes",
+      ),
     );
   });
 
@@ -1048,8 +1092,10 @@ describe("cleanup tools", () => {
       }),
     );
 
-    expect(server.call("moor_cleanup_plan", {})).rejects.toThrow(
-      "invalid response from /api/server/cleanup/plan: candidates.0.id: must not be empty; candidates.0.repo_tags:",
+    await Promise.resolve(
+      expect(server.call("moor_cleanup_plan", {})).rejects.toThrow(
+        "invalid response from /api/server/cleanup/plan: candidates.0.id: must not be empty; candidates.0.repo_tags:",
+      ),
     );
   });
 
@@ -1092,10 +1138,14 @@ describe("cleanup tools", () => {
       candidates: [{ category: "dangling_image", id: "sha256:abc" }],
     });
 
-    expect(call).rejects.toThrow(
-      "invalid response from /api/server/cleanup/execute: results.0.error:",
+    await Promise.resolve(
+      expect(call).rejects.toThrow(
+        "invalid response from /api/server/cleanup/execute: results.0.error:",
+      ),
     );
-    expect(call).rejects.toThrow("Outcome unknown: deletion may have partially happened.");
+    await Promise.resolve(
+      expect(call).rejects.toThrow("Outcome unknown: deletion may have partially happened."),
+    );
   });
 
   test("cleanup execute rejects results that do not match the submitted candidates", async () => {
@@ -1110,28 +1160,34 @@ describe("cleanup tools", () => {
       }),
     );
 
-    expect(
-      server.call("moor_cleanup_execute", {
-        candidates: [{ category: "dangling_image", id: "sha256:abc" }],
-      }),
-    ).rejects.toThrow(
-      "invalid response from /api/server/cleanup/execute: results.0: id does not match the submitted candidate. Outcome unknown",
+    await Promise.resolve(
+      expect(
+        server.call("moor_cleanup_execute", {
+          candidates: [{ category: "dangling_image", id: "sha256:abc" }],
+        }),
+      ).rejects.toThrow(
+        "invalid response from /api/server/cleanup/execute: results.0: id does not match the submitted candidate. Outcome unknown",
+      ),
     );
   });
 
   test("cleanup execute requires at least one candidate", async () => {
     const { server } = createHarness(registerCleanupTools);
 
-    expect(server.call("moor_cleanup_execute", { candidates: [] })).rejects.toThrow("Too small");
+    await Promise.resolve(
+      expect(server.call("moor_cleanup_execute", { candidates: [] })).rejects.toThrow("Too small"),
+    );
   });
 
   test("cleanup execute surfaces JSON API errors", async () => {
     const { api, server } = createHarness(registerCleanupTools);
     api.on("POST", "/api/server/cleanup/execute", () => errorJson("docker prune failed", 500));
 
-    expect(
-      server.call("moor_cleanup_execute", { candidates: [{ category: "build_cache" }] }),
-    ).rejects.toThrow("execute failed: 500 docker prune failed");
+    await Promise.resolve(
+      expect(
+        server.call("moor_cleanup_execute", { candidates: [{ category: "build_cache" }] }),
+      ).rejects.toThrow("execute failed: 500 docker prune failed"),
+    );
   });
 });
 
@@ -1187,8 +1243,10 @@ describe("update tools", () => {
       ),
     );
 
-    expect(server.call("moor_update_apply", { bypass: ["unknown_digest"] })).rejects.toThrow(
-      "moor_update_apply refused [unsafe]: active work is running\nunsafe_reasons:\n  - 1 build in flight\n  - 1 exec in flight",
+    await Promise.resolve(
+      expect(server.call("moor_update_apply", { bypass: ["unknown_digest"] })).rejects.toThrow(
+        "moor_update_apply refused [unsafe]: active work is running\nunsafe_reasons:\n  - 1 build in flight\n  - 1 exec in flight",
+      ),
     );
   });
 
@@ -1200,8 +1258,10 @@ describe("update tools", () => {
       () => new Response("<html>Bad Gateway</html>", { status: 502 }),
     );
 
-    expect(server.call("moor_update_apply", {})).rejects.toThrow(
-      "moor_update_apply refused [HTTP 502]: no detail",
+    await Promise.resolve(
+      expect(server.call("moor_update_apply", {})).rejects.toThrow(
+        "moor_update_apply refused [HTTP 502]: no detail",
+      ),
     );
   });
 

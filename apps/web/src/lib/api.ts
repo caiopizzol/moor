@@ -1,24 +1,33 @@
 import type {
-  BuildOutputResponse,
-  ContainerStats,
   CreateCronRequest,
   CreateProjectRequest,
-  Cron,
-  EnvVar,
-  ExecResponse,
-  ListRunsResponse,
-  ListTerminalSessionsResponse,
-  LogsResponse,
-  PortMapping,
-  Project,
-  ProjectHistory,
-  Run,
-  ServerStats,
   SetEnvVarsRequest,
   UpdateCronRequest,
   UpdateProjectRequest,
 } from "@moor-sh/contract";
 import { parseErrorMessage } from "@moor-sh/contract";
+import {
+  authStatusSchema,
+  dnsSchema,
+  buildOutputSchema,
+  containerStatsSchema,
+  cronSchema,
+  cronsSchema,
+  envVarsSchema,
+  execSchema,
+  logsSchema,
+  messageSchema,
+  okSchema,
+  portMappingsSchema,
+  projectHistorySchema,
+  projectSchema,
+  projectsSchema,
+  runSchema,
+  runsSchema,
+  serverStatsSchema,
+  terminalSessionsSchema,
+  undefinedSchema,
+} from "./api-schemas";
 
 export type {
   ContainerStats,
@@ -31,8 +40,13 @@ export type {
   TerminalSession,
 } from "@moor-sh/contract";
 
-async function request<T>(path: string, opts?: RequestInit): Promise<T>;
-async function request(path: string, opts?: RequestInit): Promise<unknown> {
+type ResponseParser<T> = (value: unknown) => T;
+const parse =
+  <T>(schema: { parse: (value: unknown) => T }): ResponseParser<T> =>
+  (value) =>
+    schema.parse(value);
+
+async function request<T>(path: string, parser: ResponseParser<T>, opts?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
     ...opts,
@@ -44,19 +58,15 @@ async function request(path: string, opts?: RequestInit): Promise<unknown> {
   if (!res.ok) {
     throw new Error(`${res.status}: ${await readErrorMessage(res)}`);
   }
-  if (res.status === 204) return undefined;
-  return await res.json();
+  if (res.status === 204) return parser(undefined);
+  return parser(await res.json());
 }
 
 export const api = {
   auth: {
     status: async (): Promise<{ authenticated: boolean; needsSetup?: true }> => {
       try {
-        return (
-          (await request<{ authenticated: boolean }>("/api/auth/status")) ?? {
-            authenticated: false,
-          }
-        );
+        return await request("/api/auth/status", parse(authStatusSchema));
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("503:")) {
           return { authenticated: false, needsSetup: true };
@@ -65,33 +75,44 @@ export const api = {
       }
     },
     login: (password: string) =>
-      request<{ ok: boolean }>("/api/auth/login", {
+      request("/api/auth/login", parse(okSchema), {
         method: "POST",
         body: JSON.stringify({ password }),
       }),
-    logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+    logout: () => request("/api/auth/logout", parse(okSchema), { method: "POST" }),
   },
   projects: {
-    list: () => request<Project[]>("/api/projects"),
-    get: (id: number) => request<Project>(`/api/projects/${id}`),
+    list: () => request("/api/projects", parse(projectsSchema)),
+    get: (id: number) => request(`/api/projects/${id}`, parse(projectSchema)),
     create: (data: CreateProjectRequest) =>
-      request<Project>("/api/projects", { method: "POST", body: JSON.stringify(data) }),
+      request("/api/projects", parse(projectSchema), {
+        method: "POST",
+        body: JSON.stringify(data),
+      }),
     update: (id: number, data: UpdateProjectRequest) =>
-      request<Project>(`/api/projects/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-    delete: (id: number) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
+      request(`/api/projects/${id}`, parse(projectSchema), {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }),
+    delete: (id: number) =>
+      request(`/api/projects/${id}`, parse(undefinedSchema), { method: "DELETE" }),
     build: (id: number) =>
-      request<{ message: string }>(`/api/projects/${id}/build`, { method: "POST" }),
+      request(`/api/projects/${id}/build`, parse(messageSchema), { method: "POST" }),
     start: (id: number) =>
-      request<{ message: string }>(`/api/projects/${id}/start`, { method: "POST" }),
+      request(`/api/projects/${id}/start`, parse(messageSchema), { method: "POST" }),
     stop: (id: number) =>
-      request<{ message: string }>(`/api/projects/${id}/stop`, { method: "POST" }),
+      request(`/api/projects/${id}/stop`, parse(messageSchema), { method: "POST" }),
     restart: (id: number) =>
-      request<{ message: string }>(`/api/projects/${id}/restart`, { method: "POST" }),
+      request(`/api/projects/${id}/restart`, parse(messageSchema), { method: "POST" }),
     run: (id: number) =>
-      request<{ message: string }>(`/api/projects/${id}/run`, { method: "POST" }),
+      request(`/api/projects/${id}/run`, parse(messageSchema), { method: "POST" }),
     history: (id: number, fromMs: number, toMs: number) =>
-      request<ProjectHistory>(`/api/projects/${id}/stats/history?from=${fromMs}&to=${toMs}`),
-    containerStats: (id: number) => request<ContainerStats>(`/api/projects/${id}/container-stats`),
+      request(
+        `/api/projects/${id}/stats/history?from=${fromMs}&to=${toMs}`,
+        parse(projectHistorySchema),
+      ),
+    containerStats: (id: number) =>
+      request(`/api/projects/${id}/container-stats`, parse(containerStatsSchema)),
     runStream: async (
       id: number,
       onLog: (text: string) => void,
@@ -135,62 +156,69 @@ export const api = {
       }
     },
     logs: (id: number, since?: number) =>
-      request<LogsResponse>(`/api/projects/${id}/logs${since ? `?since=${since}` : ""}`),
+      request(`/api/projects/${id}/logs${since ? `?since=${since}` : ""}`, parse(logsSchema)),
     exec: (id: number, command: string) =>
-      request<ExecResponse>(`/api/projects/${id}/exec`, {
+      request(`/api/projects/${id}/exec`, parse(execSchema), {
         method: "POST",
         body: JSON.stringify({ command }),
       }),
-    buildOutput: (id: number) => request<BuildOutputResponse>(`/api/projects/${id}/build-output`),
+    buildOutput: (id: number) =>
+      request(`/api/projects/${id}/build-output`, parse(buildOutputSchema)),
   },
   crons: {
-    list: (projectId: number) => request<Cron[]>(`/api/projects/${projectId}/crons`),
+    list: (projectId: number) => request(`/api/projects/${projectId}/crons`, parse(cronsSchema)),
     create: (projectId: number, data: CreateCronRequest) =>
-      request<Cron>(`/api/projects/${projectId}/crons`, {
+      request(`/api/projects/${projectId}/crons`, parse(cronSchema), {
         method: "POST",
         body: JSON.stringify(data),
       }),
     update: (id: number, data: UpdateCronRequest) =>
-      request<Cron>(`/api/crons/${id}`, { method: "PUT", body: JSON.stringify(data) }),
-    delete: (id: number) => request<void>(`/api/crons/${id}`, { method: "DELETE" }),
-    run: (id: number) => request<{ ok: boolean }>(`/api/crons/${id}/run`, { method: "POST" }),
+      request(`/api/crons/${id}`, parse(cronSchema), { method: "PUT", body: JSON.stringify(data) }),
+    delete: (id: number) =>
+      request(`/api/crons/${id}`, parse(undefinedSchema), { method: "DELETE" }),
+    run: (id: number) => request(`/api/crons/${id}/run`, parse(okSchema), { method: "POST" }),
   },
   ports: {
-    list: (projectId: number) => request<PortMapping[]>(`/api/projects/${projectId}/ports`),
+    list: (projectId: number) =>
+      request(`/api/projects/${projectId}/ports`, parse(portMappingsSchema)),
   },
   envs: {
-    list: (projectId: number) => request<EnvVar[]>(`/api/projects/${projectId}/envs`),
+    list: (projectId: number) => request(`/api/projects/${projectId}/envs`, parse(envVarsSchema)),
     set: (projectId: number, vars: SetEnvVarsRequest) =>
-      request<EnvVar[]>(`/api/projects/${projectId}/envs`, {
+      request(`/api/projects/${projectId}/envs`, parse(envVarsSchema), {
         method: "PUT",
         body: JSON.stringify(vars),
       }),
     delete: (projectId: number, key: string) =>
-      request<void>(`/api/projects/${projectId}/envs/${encodeURIComponent(key)}`, {
-        method: "DELETE",
-      }),
+      request(
+        `/api/projects/${projectId}/envs/${encodeURIComponent(key)}`,
+        parse(undefinedSchema),
+        {
+          method: "DELETE",
+        },
+      ),
   },
   dns: {
     check: (domain: string) =>
-      request<{ resolves: boolean; ip: string | null; serverIp: string | null }>("/api/dns-check", {
+      request("/api/dns-check", parse(dnsSchema), {
         method: "POST",
         body: JSON.stringify({ domain }),
       }),
   },
   server: {
-    stats: () => request<ServerStats>("/api/server/stats"),
+    stats: () => request("/api/server/stats", parse(serverStatsSchema)),
   },
   runs: {
     list: (projectId: number, page = 1) =>
-      request<ListRunsResponse>(`/api/projects/${projectId}/runs?page=${page}`),
-    get: (id: number) => request<Run>(`/api/runs/${id}`),
-    stop: (id: number) => request<{ ok: boolean }>(`/api/runs/${id}/stop`, { method: "POST" }),
+      request(`/api/projects/${projectId}/runs?page=${page}`, parse(runsSchema)),
+    get: (id: number) => request(`/api/runs/${id}`, parse(runSchema)),
+    stop: (id: number) => request(`/api/runs/${id}/stop`, parse(okSchema), { method: "POST" }),
   },
   terminalSessions: {
     list: (projectId: number) =>
-      request<ListTerminalSessionsResponse>(`/api/projects/${projectId}/terminal-sessions`),
+      request(`/api/projects/${projectId}/terminal-sessions`, parse(terminalSessionsSchema)),
     kill: (execId: string) =>
-      request<{ ok: boolean }>(`/api/terminal-sessions/${execId}/kill`, { method: "POST" }),
+      request(`/api/terminal-sessions/${execId}/kill`, parse(okSchema), { method: "POST" }),
   },
 };
 
