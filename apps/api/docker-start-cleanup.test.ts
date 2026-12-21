@@ -1,14 +1,18 @@
-// Tests for #134: a container that Docker creates but fails to start (or
-// network-attach) must be removed, since createAndStartContainer only persists
-// container_id after a successful start — otherwise the orphan lingers in
-// `Created` state and project delete can't reap it. startOrCleanup holds that
-// logic; `start` and `remove` are injected here.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { describe, expect, test } from "bun:test";
 
 const { startOrCleanup } = await import("./docker");
+
+async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw new Error(`expected an Error rejection, got ${String(error)}`, { cause: error });
+  }
+  throw new Error("expected promise to reject");
+}
 
 describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
   test("start succeeds → container kept, remove never called", async () => {
@@ -25,7 +29,7 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
 
   test("start fails → removes the created id, original error rethrown", async () => {
     const removed: string[] = [];
-    await expect(
+    const error = await rejectionOf(
       startOrCleanup(
         "abc123",
         async () => {
@@ -35,13 +39,14 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
           removed.push(id);
         },
       ),
-    ).rejects.toThrow("Container start failed: boom");
+    );
+    expect(error.message).toContain("Container start failed: boom");
     expect(removed).toEqual(["abc123"]);
   });
 
   test("network connect fails (pre-start) → also removes the created id", async () => {
     const removed: string[] = [];
-    await expect(
+    const error = await rejectionOf(
       startOrCleanup(
         "def456",
         async () => {
@@ -51,12 +56,13 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
           removed.push(id);
         },
       ),
-    ).rejects.toThrow("Network connect failed");
+    );
+    expect(error.message).toContain("Network connect failed");
     expect(removed).toEqual(["def456"]);
   });
 
   test("cleanup remove fails → original start error still wins (not masked)", async () => {
-    await expect(
+    const error = await rejectionOf(
       startOrCleanup(
         "ghi789",
         async () => {
@@ -66,10 +72,7 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
           throw new Error("remove exploded");
         },
       ),
-    ).rejects.toThrow("Container start failed: boom"); // NOT "remove exploded"
+    );
+    expect(error.message).toContain("Container start failed: boom");
   });
 });
-
-// Create failure is outside this helper suite: createAndStartContainer
-// throws before an Id exists and before startOrCleanup is reached.
-// Its injectable DockerFetch supports testing that path separately.

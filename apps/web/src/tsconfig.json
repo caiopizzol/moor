@@ -4,5 +4,5 @@
     "types": ["vite/client"],
     "jsx": "react-jsx"
   },
-  "include": ["."]
+  "include": [".", "../global.d.ts"]
 }

@@ -1,24 +1,29 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { type DeploySummary, isJsonObject, validateGithubUrl } from "../../../contract/src/index";
 import {
-  isJsonObject,
-  type DeploySummary,
-  type Project,
-  validateGithubUrl,
-} from "../../../contract/src/index";
-import type { SseReadResult, ToolContext } from "./context";
+  AcceptedDeploySchema,
+  readStructuredApiError,
+  ProjectListSchema,
+  readJsonResponse,
+} from "../api-schemas";
+import type { SseReadResult, ToolContext, ToolServer } from "./context";
 
-type DeployPreflightPlan = {
-  ready: boolean;
-  action: "create" | "update";
-  project_name: string;
-  project_id: number | null;
-  checks: Array<{ name: string; ok: boolean; code?: string; [key: string]: unknown }>;
-  blockers: Array<{ code: string; message: string; [key: string]: unknown }>;
-  next_action: string;
-};
+const DeployPreflightPlanSchema = z.object({
+  ready: z.boolean(),
+  action: z.enum(["create", "update"]),
+  project_name: z.string(),
+  project_id: z.number().nullable(),
+  checks: z.array(
+    z.looseObject({ name: z.string(), ok: z.boolean(), code: z.string().optional() }),
+  ),
+  blockers: z.array(z.looseObject({ code: z.string(), message: z.string() })),
+  next_action: z.string(),
+});
 
-export function registerProjectTools(server: McpServer, client: ToolContext): void {
+const CreatedProjectSchema = z.looseObject({ id: z.number() });
+
+const DeleteProjectSchema = z.object({ volumes_purged: z.number().optional() });
+export function registerProjectTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject } = client;
 
   server.registerTool(
@@ -31,7 +36,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
     async () => {
       const res = await apiResponse.get("/api/projects");
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
-      const projects = (await res.json()) as Project[];
+      const projects = await readJsonResponse(res, "/api/projects", ProjectListSchema);
       const summary = projects.map((p) => ({
         name: p.name,
         status: p.status,
@@ -65,8 +70,12 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
   registerDeployTools(server, client);
 }
 
-export function registerProjectAdminTools(server: McpServer, client: ToolContext): void {
-  const { apiResponse } = client;
+export function registerProjectAdminTools(
+  this: void,
+  server: ToolServer,
+  client: ToolContext,
+): void {
+  const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
     "moor_project_create",
@@ -177,19 +186,16 @@ export function registerProjectAdminTools(server: McpServer, client: ToolContext
 
       const { volumes, ...createBody } = input;
       const res = await apiResponse.post("/api/projects", createBody);
-      if (!res.ok)
-        throw new Error(`Failed to create project: ${await client.readErrorMessage(res)}`);
-      const project = (await res.json()) as { id: number };
+      if (!res.ok) throw new Error(`Failed to create project: ${await readErrorMessage(res)}`);
+      const project = await readJsonResponse(res, "/api/projects", CreatedProjectSchema);
 
-      // Volumes are a separate endpoint so the API stays single-concern. Loop
-      // through them; if any one fails, report what landed and what didn't.
       const volumeFailures: Array<{ name: string; error: string }> = [];
       const volumeCreated: string[] = [];
       if (volumes && volumes.length > 0) {
         for (const v of volumes) {
           const vRes = await apiResponse.post(`/api/projects/${project.id}/volumes`, v);
           if (vRes.ok) volumeCreated.push(v.name);
-          else volumeFailures.push({ name: v.name, error: await client.readErrorMessage(vRes) });
+          else volumeFailures.push({ name: v.name, error: await readErrorMessage(vRes) });
         }
       }
 
@@ -282,11 +288,10 @@ export function registerProjectAdminTools(server: McpServer, client: ToolContext
       }
       if (updates.github_url) validateGithubUrl(updates.github_url);
 
-      const p = await client.resolveProject(project);
+      const p = await resolveProject(project);
       const res = await apiResponse.put(`/api/projects/${p.id}`, updates);
-      if (!res.ok)
-        throw new Error(`Failed to update project: ${await client.readErrorMessage(res)}`);
-      const updated = await res.json();
+      if (!res.ok) throw new Error(`Failed to update project: ${await readErrorMessage(res)}`);
+      const updated: unknown = await res.json();
       return { content: [{ type: "text", text: JSON.stringify(updated, null, 2) }] };
     },
   );
@@ -314,32 +319,31 @@ export function registerProjectAdminTools(server: McpServer, client: ToolContext
       }),
     },
     async ({ project, confirm_name, purge_volumes }) => {
-      const p = await client.resolveProject(project);
+      const p = await resolveProject(project);
       if (confirm_name !== p.name) {
         throw new Error(
           `confirm_name "${confirm_name}" does not match resolved project name "${p.name}". Refusing to delete.`,
         );
       }
       const qs = purge_volumes ? "?purge_volumes=true" : "";
-      const res = await apiResponse.delete(`/api/projects/${p.id}${qs}`);
+      const path = `/api/projects/${p.id}${qs}`;
+      const res = await apiResponse.delete(path);
       if (!res.ok) {
-        const text = await client.readErrorMessage(res);
+        const text = await readErrorMessage(res);
         let message = text;
         try {
-          const parsed = JSON.parse(text) as unknown;
+          const parsed: unknown = JSON.parse(text);
           if (isJsonObject(parsed) && typeof parsed.message === "string") {
             message = parsed.message;
           }
-        } catch {
-          // not json
-        }
+        } catch {}
         throw new Error(`Failed to delete project: ${message}`);
       }
-      // 204 No Content (no purge or no volumes) vs 200 JSON (purge with results)
+
       if (res.status === 204) {
         return { content: [{ type: "text", text: `Deleted project ${p.name} (id=${p.id}).` }] };
       }
-      const body = (await res.json()) as { volumes_purged?: number };
+      const body = await readJsonResponse(res, path, DeleteProjectSchema);
       return {
         content: [
           {
@@ -352,8 +356,8 @@ export function registerProjectAdminTools(server: McpServer, client: ToolContext
   );
 }
 
-function registerDeployTools(server: McpServer, client: ToolContext): void {
-  const { apiResponse } = client;
+function registerDeployTools(this: void, server: ToolServer, client: ToolContext): void {
+  const { apiResponse, readErrorMessage, readSSE } = client;
 
   server.registerTool(
     "moor_deploy_preflight",
@@ -388,8 +392,12 @@ function registerDeployTools(server: McpServer, client: ToolContext): void {
     async (input) => {
       const response = await apiResponse.post("/api/deploy/preflight", input);
       if (!response.ok)
-        throw new Error(`Failed: ${response.status} ${await client.readErrorMessage(response)}`);
-      const plan = (await response.json()) as DeployPreflightPlan;
+        throw new Error(`Failed: ${response.status} ${await readErrorMessage(response)}`);
+      const plan = await readJsonResponse(
+        response,
+        "/api/deploy/preflight",
+        DeployPreflightPlanSchema,
+      );
       return {
         content: [{ type: "text", text: renderDeployPreflight(plan) }],
         structuredContent: plan,
@@ -567,7 +575,7 @@ function registerDeployTools(server: McpServer, client: ToolContext): void {
             isError: true,
           };
         }
-        throw new Error(await client.readErrorMessage(response));
+        throw new Error(await readErrorMessage(response));
       }
       let logs = "";
       let error: string | undefined;
@@ -575,20 +583,11 @@ function registerDeployTools(server: McpServer, client: ToolContext): void {
       let deploy: DeploySummary | undefined;
       let run: SseReadResult["run"];
       if (response.status === 202) {
-        const accepted = (await response.json()) as DeploySummary & {
-          run_id?: number;
-          status?: "running";
-        };
+        const accepted = await readJsonResponse(response, "/api/deploy", AcceptedDeploySchema);
         deploy = accepted;
-        if (accepted.run_id !== undefined) {
-          run = {
-            run_id: accepted.run_id,
-            project_id: accepted.project_id,
-            status: accepted.status ?? "running",
-          };
-        }
+        run = accepted;
       } else {
-        ({ logs, error, structuredError, deploy, run } = await client.readSSE(response, {
+        ({ logs, error, structuredError, deploy, run } = await readSSE(response, {
           stopAfterRun: wait === false,
         }));
       }
@@ -639,15 +638,7 @@ function registerDeployTools(server: McpServer, client: ToolContext): void {
   );
 }
 
-function renderDeployPreflight(plan: {
-  ready: boolean;
-  action: string;
-  project_name: string;
-  project_id: number | null;
-  checks: DeployPreflightPlan["checks"];
-  blockers: DeployPreflightPlan["blockers"];
-  next_action: string;
-}): string {
+function renderDeployPreflight(plan: z.infer<typeof DeployPreflightPlanSchema>): string {
   const lines = [
     `Deployment ${plan.ready ? "ready" : "blocked"}: ${plan.project_name} (${plan.action})`,
     `Project id: ${plan.project_id ?? "new"}`,
@@ -661,21 +652,4 @@ function renderDeployPreflight(plan: {
   }
   if (plan.next_action) lines.push(`Next: ${plan.next_action}`);
   return lines.join("\n");
-}
-
-async function readStructuredApiError(
-  response: Response,
-): Promise<{ code: string; message: string; [key: string]: unknown } | null> {
-  const body = (await response
-    .clone()
-    .json()
-    .catch(() => null)) as Record<string, unknown> | null;
-  if (!body || typeof body.code !== "string") return null;
-  const detail =
-    typeof body.message === "string"
-      ? body.message
-      : typeof body.error === "string"
-        ? body.error
-        : `HTTP ${response.status}`;
-  return { ...body, message: detail } as { code: string; message: string; [key: string]: unknown };
 }

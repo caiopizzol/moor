@@ -1,6 +1,3 @@
-// Must stay in lockstep with the API's check (apps/api/github-url.ts): https only,
-// hostname exactly github.com or www.github.com. Anything looser passes client
-// validation but is rejected by the API at build time.
 export function validateGithubUrl(url: string): void {
   let parsed: URL;
   try {
@@ -78,12 +75,13 @@ export function validateCronTimeoutMs(value: unknown): string | null {
 
 export function validateCronSchedule(schedule: string): string | null {
   const parts = schedule.trim().split(/\s+/);
-  if (parts.length !== 5) {
-    return `schedule must have exactly 5 space-separated fields (got ${parts.length})`;
+  if (parts.length !== CRON_FIELDS.length) {
+    return `schedule must have exactly ${CRON_FIELDS.length} space-separated fields (got ${parts.length})`;
   }
-  for (let i = 0; i < 5; i++) {
-    const field = CRON_FIELDS[i];
-    const err = validateCronField(parts[i], field.min, field.max, field.name);
+  for (const [i, field] of CRON_FIELDS.entries()) {
+    const part = parts[i];
+    if (part === undefined) return `${field.name}: missing field`;
+    const err = validateCronField(part, field.min, field.max, field.name);
     if (err) return err;
   }
   return null;

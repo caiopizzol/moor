@@ -1,3 +1,4 @@
+import { writeLog } from "./log";
 import { inspectExec } from "./docker";
 
 type DockerSocket = { write: (data: string | Uint8Array) => void; end: () => void };
@@ -14,8 +15,6 @@ type TerminalSession = {
 
 const sessions = new Map<string, TerminalSession>();
 
-/** #78: count of project terminals currently tracked. Host terminals
- *  are NOT tracked here (see host-terminal.ts) and aren't counted. */
 export function getActiveSessionCount(): number {
   return sessions.size;
 }
@@ -30,7 +29,7 @@ export function trackSession(execId: string, projectId: number) {
     lastOutputAt: 0,
     dockerSocket: null,
   });
-  console.log(`[sessions] tracking exec ${execId.slice(0, 12)} for project ${projectId}`);
+  writeLog(`[sessions] tracking exec ${execId.slice(0, 12)} for project ${projectId}`);
 }
 
 export function untrackSession(execId: string) {
@@ -38,9 +37,7 @@ export function untrackSession(execId: string) {
   if (session?.dockerSocket) {
     try {
       session.dockerSocket.end();
-    } catch {
-      // already closed
-    }
+    } catch {}
   }
   sessions.delete(execId);
 }
@@ -74,7 +71,7 @@ export function markDetached(execId: string) {
   const session = sessions.get(execId);
   if (session) {
     session.detached = true;
-    console.log(
+    writeLog(
       `[sessions] exec ${execId.slice(0, 12)} detached (command: "${session.lastCommand || "/bin/sh"}")`,
     );
   }
@@ -103,27 +100,23 @@ function closeSocket(socket: DockerSocket | null) {
   try {
     socket.write("\x03\nexit\n");
     socket.end();
-  } catch {
-    // Socket may already be closed
-  }
+  } catch {}
 }
 
 export async function killSession(execId: string): Promise<boolean> {
   const session = sessions.get(execId);
   if (!session) return false;
 
-  // Send Ctrl+C then exit through the Docker socket
   closeSocket(session.dockerSocket);
 
-  // Wait briefly then verify the exec actually stopped
   await new Promise((r) => setTimeout(r, 500));
   const data = await inspectExec(execId);
   if (data?.Running) {
-    console.log(`[sessions] exec ${execId.slice(0, 12)} still running after socket kill`);
+    writeLog(`[sessions] exec ${execId.slice(0, 12)} still running after socket kill`);
   }
 
   sessions.delete(execId);
-  console.log(`[sessions] killed exec ${execId.slice(0, 12)}`);
+  writeLog(`[sessions] killed exec ${execId.slice(0, 12)}`);
   return true;
 }
 
@@ -134,7 +127,7 @@ async function cleanupSessions() {
     if (!data || !data.Running) {
       closeSocket(session.dockerSocket);
       sessions.delete(execId);
-      console.log(`[sessions] exec ${execId.slice(0, 12)} exited, removed`);
+      writeLog(`[sessions] exec ${execId.slice(0, 12)} exited, removed`);
     }
   }
 }

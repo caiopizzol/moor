@@ -1,13 +1,13 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 import type { DeployDeps, Project, ProjectActionResult } from "../deploy";
 
-const { default: db } = await import("../db");
-const { activeBuildRuns } = await import("../build-runs");
-const { acquireProjectNameLifecycleLock, deployProject, withProjectLifecycleLock } = await import(
-  "../deploy"
-);
+const { default: db, requireRow } = await import("../db");
+const { BuildRun } = await import("../build-runs");
+const { acquireProjectNameLifecycleLock, deployProject, withProjectLifecycleLock } =
+  await import("../deploy");
 const { handleDeploy } = await import("./deploy");
 const { handleRuns } = await import("./runs");
 
@@ -58,7 +58,7 @@ async function getRun(runId: number): Promise<Record<string, unknown>> {
   const req = new Request(`http://localhost/api/runs/${runId}`, { method: "GET" });
   const response = await handleRuns(req, new URL(req.url));
   if (!response) throw new Error("handleRuns returned null");
-  return (await response.json()) as Record<string, unknown>;
+  return z.record(z.string(), z.unknown()).parse(await response.json());
 }
 
 async function waitForTerminalRun(runId: number): Promise<Record<string, unknown>> {
@@ -70,10 +70,7 @@ async function waitForTerminalRun(runId: number): Promise<Record<string, unknown
   throw new Error(`run ${runId} did not finish`);
 }
 
-function realDeployDeps(options: {
-  gate?: Promise<void>;
-  failure?: string;
-}): Partial<DeployDeps> {
+function realDeployDeps(options: { gate?: Promise<void>; failure?: string }): Partial<DeployDeps> {
   return {
     pullImageStreaming: async (_image, onLine) => {
       onLine("pull complete\n");
@@ -91,7 +88,6 @@ describe("POST /api/deploy", () => {
     db.query("DELETE FROM projects").run();
     db.query("DELETE FROM source_credentials").run();
     db.query("DELETE FROM drain_state").run();
-    activeBuildRuns.clear();
   });
 
   test("POST /api/deploy/preflight returns a ready create plan without side effects", async () => {
@@ -109,7 +105,9 @@ describe("POST /api/deploy", () => {
   });
 
   test("POST /api/deploy/preflight reports project conflicts and invalid requests", async () => {
-    db.query("INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')").run();
+    db.query(
+      "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
+    ).run();
 
     const conflict = await preflightCall({ name: "app", docker_image: "nginx:new" });
     expect(await conflict.json()).toMatchObject({
@@ -118,19 +116,50 @@ describe("POST /api/deploy", () => {
       blockers: [{ code: "project_exists" }],
     });
 
-    const invalid = await preflightCall({ name: "bad", github_url: "https://github.com/owner/repo/tree/main" });
-    const invalidBody = (await invalid.json()) as { ready: boolean; blockers: Array<{ code: string }> };
+    const invalid = await preflightCall({
+      name: "bad",
+      github_url: "https://github.com/owner/repo/tree/main",
+    });
+    const invalidBody = z
+      .object({ ready: z.boolean(), blockers: z.array(z.object({ code: z.string() })) })
+      .parse(await invalid.json());
     expect(invalidBody.ready).toBe(false);
     expect(invalidBody.blockers[0]?.code).toBe("invalid_request");
     expect(db.query("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
   });
 
+  test("preflight allows an explicit source switch on an existing project", async () => {
+    db.query(
+      "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
+    ).run();
+    const toGithub = await preflightCall({
+      name: "app",
+      github_url: "https://github.com/acme/app",
+      update_existing: true,
+      run: false,
+    });
+    expect(await toGithub.json()).toMatchObject({ ready: true, action: "update" });
+
+    db.query("UPDATE projects SET github_url = ?, docker_image = NULL WHERE name = 'app'").run(
+      "https://github.com/acme/app",
+    );
+    const toDocker = await preflightCall({
+      name: "app",
+      docker_image: "nginx:new",
+      update_existing: true,
+      run: false,
+    });
+    expect(await toDocker.json()).toMatchObject({ ready: true, action: "update" });
+  });
+
   test("POST /api/deploy/preflight catches an inactive pinned source credential", async () => {
-    const credential = db
-      .query(
-        "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
-      )
-      .get() as { id: number };
+    const credential = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
+        )
+        .get(),
+    );
 
     const response = await preflightCall({
       name: "private-app",
@@ -145,11 +174,13 @@ describe("POST /api/deploy", () => {
   });
 
   test("POST /api/deploy rejects an inactive pinned source before mutating the project", async () => {
-    const credential = db
-      .query(
-        "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
-      )
-      .get() as { id: number };
+    const credential = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
+        )
+        .get(),
+    );
 
     const response = await call({
       name: "private-app",
@@ -195,22 +226,32 @@ describe("POST /api/deploy", () => {
 
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/event-stream");
-    const body = await responseText(response as Response);
+    if (!response) throw new Error("missing response");
+    const body = await responseText(response);
+    expect(runCalls).toHaveLength(1);
+    const [runCall] = runCalls;
+    if (!runCall) throw new Error("expected one runProject call");
     expect(body).toContain(
-      `event: deploy\ndata: {"action":"created","project_id":${runCalls[0].project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
+      `event: deploy\ndata: {"action":"created","project_id":${runCall.project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
     );
     expect(body).toContain(
-      `event: run\ndata: {"run_id":101,"project_id":${runCalls[0].project.id},"status":"running"}`,
+      `event: run\ndata: {"run_id":101,"project_id":${runCall.project.id},"status":"running"}`,
     );
     expect(body).toContain('event: log\ndata: "pull complete\\n"');
-    expect(runCalls).toHaveLength(1);
-    expect(runCalls[0].noCache).toBe(false);
-    expect(runCalls[0].project.docker_image).toBe("nginx:alpine");
+    expect(runCall.noCache).toBe(false);
+    expect(runCall.project.docker_image).toBe("nginx:alpine");
 
-    const env = db.query("SELECT key, value FROM env_vars").get() as {
-      key: string;
-      value: string;
-    };
+    const env = requireRow(
+      db
+        .query<
+          {
+            key: string;
+            value: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT key, value FROM env_vars")
+        .get(),
+    );
     expect(env).toEqual({ key: "NODE_ENV", value: "production" });
     expect(db.query("SELECT name, target FROM project_volumes").get()).toEqual({
       name: "data",
@@ -273,7 +314,9 @@ describe("POST /api/deploy", () => {
     );
 
     expect(response.status).toBe(202);
-    const accepted = (await response.json()) as { run_id: number; project_id: number };
+    const accepted = z
+      .object({ run_id: z.number(), project_id: z.number() })
+      .parse(await response.json());
     expect(accepted.run_id).toBeGreaterThan(0);
     expect(accepted.project_id).toBeGreaterThan(0);
 
@@ -299,7 +342,7 @@ describe("POST /api/deploy", () => {
     );
 
     expect(response.status).toBe(202);
-    const accepted = (await response.json()) as { run_id: number };
+    const accepted = z.object({ run_id: z.number() }).parse(await response.json());
     const failed = await waitForTerminalRun(accepted.run_id);
     expect(failed.status).toBe("failed");
     expect(failed.exit_code).toBe(1);
@@ -307,26 +350,34 @@ describe("POST /api/deploy", () => {
   });
 
   test("rejects a second deployment while a build run is active", async () => {
-    const project = db
-      .query("INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id")
-      .get() as { id: number };
-    activeBuildRuns.set(999, { projectId: project.id } as never);
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
+        )
+        .get(),
+    );
+    const active = new BuildRun(project.id);
+    try {
+      const response = await call({
+        name: "app",
+        docker_image: "nginx:new",
+        update_existing: true,
+      });
 
-    const response = await call({
-      name: "app",
-      docker_image: "nginx:new",
-      update_existing: true,
-    });
-
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({
-      ok: false,
-      code: "deployment_in_progress",
-      project_id: project.id,
-      project_name: "app",
-      status: "building",
-      message: "A deployment is already running for this project. Inspect its latest run before retrying.",
-    });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        ok: false,
+        code: "deployment_in_progress",
+        project_id: project.id,
+        project_name: "app",
+        status: "building",
+        message:
+          "A deployment is already running for this project. Inspect its latest run before retrying.",
+      });
+    } finally {
+      active.finalize(0);
+    }
   });
 
   test("rejects drain before creating or updating configuration", async () => {
@@ -353,7 +404,7 @@ describe("POST /api/deploy", () => {
       run: false,
     });
     expect(badSource.status).toBe(400);
-    expect((await badSource.json()) as { error: string }).toEqual({
+    expect(await badSource.json()).toEqual({
       error:
         'github_url must point to /owner/repo (with optional .git); got "/owner/repo/tree/main"',
     });
@@ -412,6 +463,35 @@ describe("POST /api/deploy", () => {
     }
   });
 
+  test("rejects blank or colliding env keys before creating a project", async () => {
+    const cases = [
+      { env: { "  ": "x" }, error: "env keys must be non-empty" },
+      { env: { A: "1", " A ": "2" }, error: 'env must not contain duplicate key "A"' },
+    ];
+
+    for (const { env, error } of cases) {
+      const response = await call({ name: "app", docker_image: "nginx:alpine", env, run: false });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error });
+      expect(db.query("SELECT id FROM projects").get()).toBeNull();
+    }
+  });
+
+  test("stores and reports trimmed deploy env keys", async () => {
+    const response = await call({
+      name: "app",
+      docker_image: "nginx:alpine",
+      env: { " PADDED ": "v" },
+      run: false,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await responseText(response)).toContain('"env_keys":["PADDED"]');
+    expect(db.query("SELECT key, value FROM env_vars").all()).toEqual([
+      { key: "PADDED", value: "v" },
+    ]);
+  });
+
   test("requires update_existing before changing an existing project", async () => {
     db.query(
       "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
@@ -448,7 +528,13 @@ describe("POST /api/deploy", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const body = await response.text();
-    const project = db.query("SELECT id FROM projects WHERE name = 'app'").get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id FROM projects WHERE name = 'app'",
+        )
+        .get(),
+    );
     expect(body).toContain(
       `event: deploy\ndata: {"action":"updated","project_id":${project.id},"project_name":"app","env_keys":["FEATURE"],"run":false,"env_changes_pending_restart":true}`,
     );
@@ -459,11 +545,13 @@ describe("POST /api/deploy", () => {
   });
 
   test("merges deploy env values into an existing project", async () => {
-    const project = db
-      .query(
-        "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:alpine', 'main') RETURNING id",
-      )
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:alpine', 'main') RETURNING id",
+        )
+        .get(),
+    );
     db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'KEEP', 'existing')").run(
       project.id,
     );
@@ -531,9 +619,13 @@ describe("POST /api/deploy", () => {
 
     const responses = await Promise.all([first, second]);
     expect(responses.map(({ status }) => status)).toEqual([200, 200]);
-    const project = db
-      .query("SELECT id, docker_image FROM projects WHERE name = 'same-name'")
-      .get() as { id: number; docker_image: string };
+    const project = requireRow(
+      db
+        .query<{ id: number; docker_image: string }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id, docker_image FROM projects WHERE name = 'same-name'",
+        )
+        .get(),
+    );
     expect(projectBeforeRelease).toBeNull();
     expect(project.docker_image).toBe("nginx:second");
     expect(
@@ -598,7 +690,13 @@ describe("POST /api/deploy", () => {
     expect(new TextDecoder().decode(first.value)).toStartWith("event: deploy\n");
     const cancellation = reader.cancel("client disconnected");
 
-    const project = db.query("SELECT id FROM projects WHERE name = 'app'").get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id FROM projects WHERE name = 'app'",
+        )
+        .get(),
+    );
     let competingLifecycleRan = false;
     const competing = withProjectLifecycleLock(project.id, () => {
       competingLifecycleRan = true;
@@ -615,11 +713,13 @@ describe("POST /api/deploy", () => {
   });
 
   test("rechecks drain after waiting for an active project lifecycle", async () => {
-    const project = db
-      .query(
-        "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
-      )
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
+        )
+        .get(),
+    );
     let releaseActive: () => void = () => {};
     let markActive: () => void = () => {};
     const activeGate = new Promise<void>((resolve) => {
@@ -669,11 +769,13 @@ describe("POST /api/deploy", () => {
   });
 
   test("holds the project lifecycle lock until the deploy stream finishes", async () => {
-    const project = db
-      .query(
-        "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
-      )
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
+        )
+        .get(),
+    );
     let closeRunStream: () => void = () => {};
     let markRunStarted: () => void = () => {};
     const runStarted = new Promise<void>((resolve) => {
@@ -736,7 +838,7 @@ describe("POST /api/deploy", () => {
       update_existing: true,
     });
     expect(conflict.status).toBe(409);
-    expect((await conflict.json()) as { error: string }).toEqual({
+    expect(await conflict.json()).toEqual({
       error:
         '[volumes] conflict adding data: existing target "/data" differs from requested "/other". moor_deploy does not change mount targets; use moor_volume_remove + moor_volume_add explicitly.',
     });

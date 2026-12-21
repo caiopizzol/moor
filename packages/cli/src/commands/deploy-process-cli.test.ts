@@ -1,3 +1,4 @@
+import { parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -97,8 +98,8 @@ test("deploy preserves explicit null and empty process arrays and human output",
         auth: "Bearer test-key",
         body: {
           name: "worker",
-          command: JSON.parse(value),
-          entrypoint: JSON.parse(value),
+          command: parseJsonUnknown(value),
+          entrypoint: parseJsonUnknown(value),
           update_existing: true,
           run: false,
         },

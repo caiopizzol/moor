@@ -64,7 +64,7 @@ const advanced = [
 const reply = z.object({
   id: z.number(),
   result: z.unknown().optional(),
-  error: z.unknown().optional(),
+  error: z.object({ message: z.string() }).optional(),
 });
 const toolList = z.object({ tools: z.array(z.object({ name: z.string() })) });
 
@@ -120,9 +120,7 @@ for (const profile of [undefined, "core", "full"]) {
     if (profile === "full") {
       expect(registry?.result).toMatchObject({ structuredContent: { rows: [] } });
     } else {
-      expect(registry?.error).toMatchObject({
-        message: expect.stringContaining("moor_registry_credentials_list not found"),
-      });
+      expect(registry?.error?.message).toContain("moor_registry_credentials_list not found");
     }
   });
 }

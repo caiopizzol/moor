@@ -4,17 +4,17 @@ import {
   createMoorApiClient,
   type FetchLike,
   type MoorApiClient,
-  type Project,
   parseErrorMessage,
 } from "../../contract/src/index";
+import type { ProjectRecord } from "./api-schemas";
+import { resolveProjectFrom } from "./resolve-project";
 import { readSSE } from "./sse";
+import { writeError } from "./log";
 import { advancedTools, coreTools } from "./tools/catalog";
-
-// --- Config ---
 
 const profile = process.env.MOOR_MCP_PROFILE ?? "core";
 if (profile !== "core" && profile !== "full") {
-  console.error('Invalid MOOR_MCP_PROFILE. Expected "core" (default) or "full".');
+  writeError('Invalid MOOR_MCP_PROFILE. Expected "core" (default) or "full".');
   process.exit(1);
 }
 
@@ -24,7 +24,7 @@ const config = {
 };
 
 if (!config.baseUrl || !config.apiKey) {
-  console.error("MOOR_URL and MOOR_API_KEY environment variables are required");
+  writeError("MOOR_URL and MOOR_API_KEY environment variables are required");
   process.exit(1);
 }
 
@@ -46,10 +46,6 @@ async function rawResponseRequest(
   return rawResponse;
 }
 
-// --- Startup probe ---
-// Fail closed: verify URL is reachable AND the bearer token authenticates before
-// registering tools. Misconfigs surface here with a clear stderr message instead
-// of later as opaque tool-call failures inside the MCP client.
 {
   let probeRes: Response;
   try {
@@ -58,27 +54,25 @@ async function rawResponseRequest(
     );
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.error(`Cannot reach moor at ${config.baseUrl}: ${msg}`);
-    console.error("Check MOOR_URL and that moor is running (and tunneled, if remote).");
+    writeError(`Cannot reach moor at ${config.baseUrl}: ${msg}`);
+    writeError("Check MOOR_URL and that moor is running (and tunneled, if remote).");
     process.exit(1);
   }
   if (probeRes.status === 401) {
-    console.error(`Authentication failed against ${config.baseUrl}.`);
-    console.error("Check MOOR_API_KEY matches the value in moor's .env on the server.");
+    writeError(`Authentication failed against ${config.baseUrl}.`);
+    writeError("Check MOOR_API_KEY matches the value in moor's .env on the server.");
     process.exit(1);
   }
   if (probeRes.status === 503) {
-    console.error(`moor at ${config.baseUrl} returned 503.`);
-    console.error("Likely cause: MOOR_INITIAL_PASSWORD not configured. Set it and restart moor.");
+    writeError(`moor at ${config.baseUrl} returned 503.`);
+    writeError("Likely cause: MOOR_INITIAL_PASSWORD not configured. Set it and restart moor.");
     process.exit(1);
   }
   if (!probeRes.ok) {
-    console.error(`moor at ${config.baseUrl} returned ${probeRes.status} on startup probe.`);
+    writeError(`moor at ${config.baseUrl} returned ${probeRes.status} on startup probe.`);
     process.exit(1);
   }
 }
-
-// --- HTTP client ---
 
 const apiResponse = {
   get: (path: string) => rawResponseRequest((client) => client.get(path)),
@@ -92,30 +86,19 @@ async function readErrorMessage(res: Response): Promise<string> {
   return parseErrorMessage(text, res.status);
 }
 
-async function resolveProject(name: string): Promise<Project> {
-  const res = await apiResponse.get("/api/projects");
-  if (!res.ok) throw new Error(`Failed to list projects: ${res.status}`);
-  const projects = (await res.json()) as Project[];
-  const match = projects.find((p) => p.name === name || String(p.id) === name);
-  if (!match) throw new Error(`Project "${name}" not found`);
-  return match;
+function resolveProject(name: string): Promise<ProjectRecord> {
+  return resolveProjectFrom(apiResponse, name);
 }
-
-// --- MCP Server ---
 
 const server = new McpServer({
   name: "moor",
   version: "0.1.0",
 });
 
-// --- Tools ---
-
 const client = { apiResponse, resolveProject, readErrorMessage, readSSE };
 
 const groups = profile === "full" ? [...coreTools, ...advancedTools] : coreTools;
 for (const { register } of groups) register(server, client);
-
-// --- Start ---
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

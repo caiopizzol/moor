@@ -1,4 +1,3 @@
-import type { DeployRequest } from "../../packages/contract/src/index";
 import { activeBuildRuns } from "./build-runs";
 import db from "./db";
 import { requireNotDraining } from "./drain";
@@ -46,7 +45,11 @@ export function createDeployPreflightPlan(
     checks.push({ name: "request", ok: true });
   }
 
-  const existing = db.query("SELECT * FROM projects WHERE name = ?").get(name) as Project | null;
+  const existing = db
+    .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT * FROM projects WHERE name = ?",
+    )
+    .get(name);
   const updateExisting = input.update_existing === true;
   if (existing && !updateExisting) {
     blockers.push({
@@ -66,11 +69,14 @@ export function createDeployPreflightPlan(
 
   const shouldRun = input.run !== false;
   if (existing && shouldRun) {
-    const active = Array.from(activeBuildRuns.values()).find((run) => run.projectId === existing.id);
+    const active = Array.from(activeBuildRuns.values()).find(
+      (run) => run.projectId === existing.id,
+    );
     if (active) {
       blockers.push({
         code: "deployment_in_progress",
-        message: "A deployment is already running for this project. Inspect its latest run before retrying.",
+        message:
+          "A deployment is already running for this project. Inspect its latest run before retrying.",
         project_id: existing.id,
         status: "building",
       });
@@ -96,14 +102,16 @@ export function createDeployPreflightPlan(
 
   const normalizedDomain =
     input.domain === undefined
-      ? existing?.domain ?? null
+      ? (existing?.domain ?? null)
       : typeof input.domain === "string"
         ? input.domain.trim().toLowerCase() || null
         : null;
   if (normalizedDomain) {
     const conflict = db
-      .query("SELECT id, name FROM projects WHERE lower(trim(domain)) = ? AND id != ? LIMIT 1")
-      .get(normalizedDomain, existing?.id ?? -1) as { id: number; name: string } | null;
+      .query<{ id: number; name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT id, name FROM projects WHERE lower(trim(domain)) = ? AND id != ? LIMIT 1",
+      )
+      .get(normalizedDomain, existing?.id ?? -1);
     if (conflict) {
       blockers.push({
         code: "domain_in_use",
@@ -117,10 +125,20 @@ export function createDeployPreflightPlan(
     }
   }
 
-  const effectiveGithubUrl =
-    typeof input.github_url === "string" ? input.github_url : existing?.github_url ?? undefined;
-  const effectiveDockerImage =
-    typeof input.docker_image === "string" ? input.docker_image : existing?.docker_image ?? undefined;
+  const requestedGithubUrl = input.github_url;
+  const requestedDockerImage = input.docker_image;
+  const hasGithubSource = typeof requestedGithubUrl === "string";
+  const hasDockerSource = typeof requestedDockerImage === "string";
+  const effectiveGithubUrl: string | undefined = hasGithubSource
+    ? requestedGithubUrl
+    : hasDockerSource
+      ? undefined
+      : (existing?.github_url ?? undefined);
+  const effectiveDockerImage: string | undefined = hasDockerSource
+    ? requestedDockerImage
+    : hasGithubSource
+      ? undefined
+      : (existing?.docker_image ?? undefined);
   const sourceCount = (effectiveGithubUrl ? 1 : 0) + (effectiveDockerImage ? 1 : 0);
   if (sourceCount !== 1) {
     blockers.push({
@@ -130,8 +148,10 @@ export function createDeployPreflightPlan(
     checks.push({ name: "source", ok: false, code: "source_required" });
   } else if (effectiveGithubUrl) {
     const credentialId = Object.prototype.hasOwnProperty.call(input, "source_credential_id")
-      ? (input.source_credential_id as number | null | undefined) ?? undefined
-      : existing?.source_credential_id ?? undefined;
+      ? typeof input.source_credential_id === "number"
+        ? input.source_credential_id
+        : undefined
+      : (existing?.source_credential_id ?? undefined);
     if (!shouldRun) {
       checks.push({
         name: "source",
@@ -174,7 +194,11 @@ export function createDeployPreflightPlan(
   };
 }
 
-function sourceCredentialMessage(result: { code: string; source_credential_id?: number; state?: string }): string {
+function sourceCredentialMessage(result: {
+  code: string;
+  source_credential_id?: number;
+  state?: string;
+}): string {
   switch (result.code) {
     case "credential_not_found":
       return `Source credential ${result.source_credential_id ?? ""} was not found.`;
@@ -188,5 +212,3 @@ function sourceCredentialMessage(result: { code: string; source_credential_id?: 
       return `Source check failed with code=${result.code}.`;
   }
 }
-
-export type PreflightDeployInput = DeployRequest & Record<string, unknown>;

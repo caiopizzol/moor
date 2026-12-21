@@ -1,3 +1,4 @@
+import { writeLog } from "../log";
 import db from "../db";
 import { requireNotDraining } from "../drain";
 import {
@@ -14,22 +15,19 @@ import { liveRequireErrorResponse, requireLiveContainer } from "../status-reconc
 type Project = { id: number; container_id: string | null; status: string };
 
 export async function handleExec(req: Request, url: URL): Promise<Response | null> {
-  // POST /api/projects/:id/exec/async
   const startMatch = url.pathname.match(/^\/api\/projects\/(\d+)\/exec\/async$/);
   if (startMatch && req.method === "POST") {
-    // #79: drain-mode gate. Async exec is the canonical "new work" —
-    // gate it cheapest, before any other I/O.
     const drained = requireNotDraining();
     if (drained) return drained;
 
     const projectId = Number(startMatch[1]);
     const project = db
-      .query("SELECT id, container_id, status FROM projects WHERE id = ?")
-      .get(projectId) as Project | null;
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT id, container_id, status FROM projects WHERE id = ?",
+      )
+      .get(projectId);
     if (!project) return errorResponse("Project not found", 404);
 
-    // Validate cheap inputs first (no I/O); fresh live check after so
-    // an operator with bad timeout_ms gets a useful 400, not a 503.
     const parsed = await readJsonObject(req);
     if (!parsed.ok) return parsed.response;
     const body = parsed.value;
@@ -53,26 +51,23 @@ export async function handleExec(req: Request, url: URL): Promise<Response | nul
       timeoutMs = body.timeout_ms;
     }
 
-    // #73: fresh inspect, not cached project.status — exec is about
-    // to talk to the container; stale cache can approve against a
-    // dead one.
     const live = await requireLiveContainer(project);
     const errorRes = liveRequireErrorResponse(live);
     if (errorRes) return errorRes;
 
-    console.log(
+    writeLog(
       `[exec-async] start project=${projectId} command="${body.command}" timeout_ms=${timeoutMs}`,
     );
+    if (!project.container_id) return errorResponse("Container is not available", 409);
     const { runId } = startAsyncExec({
       projectId,
-      containerId: project.container_id as string,
+      containerId: project.container_id,
       command: body.command,
       timeoutMs,
     });
     return Response.json({ run_id: runId }, { status: 201 });
   }
 
-  // GET /api/exec/:run_id
   const statusMatch = url.pathname.match(/^\/api\/exec\/(\d+)$/);
   if (statusMatch && req.method === "GET") {
     const runId = Number(statusMatch[1]);
@@ -81,7 +76,6 @@ export async function handleExec(req: Request, url: URL): Promise<Response | nul
     return Response.json(status);
   }
 
-  // POST /api/exec/:run_id/stop
   const stopMatch = url.pathname.match(/^\/api\/exec\/(\d+)\/stop$/);
   if (stopMatch && req.method === "POST") {
     const runId = Number(stopMatch[1]);

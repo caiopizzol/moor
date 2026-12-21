@@ -17,7 +17,11 @@ function quoteIdentifier(identifier: string): string {
 }
 
 function hasColumn(db: Database, table: string, column: string): boolean {
-  const rows = db.query(`PRAGMA table_info(${quoteIdentifier(table)})`).all() as TableInfoRow[];
+  const rows = db
+    .query<TableInfoRow, import("bun:sqlite").SQLQueryBindings[]>(
+      `PRAGMA table_info(${quoteIdentifier(table)})`,
+    )
+    .all();
   return rows.some((row) => row.name === column);
 }
 
@@ -30,7 +34,9 @@ function addColumnIfMissing(db: Database, table: string, column: string, sql: st
 }
 
 function getUserVersion(db: Database): number {
-  const row = db.query("PRAGMA user_version").get() as { user_version: number } | null;
+  const row = db
+    .query<{ user_version: number }, import("bun:sqlite").SQLQueryBindings[]>("PRAGMA user_version")
+    .get();
   return row?.user_version ?? 0;
 }
 
@@ -79,11 +85,6 @@ export const schemaMigrations: readonly Migration[] = [
     },
   },
 
-  // #45: millisecond timestamps for exec_runs. New rows write Date.now() from
-  // JS in exec-async.ts. Old rows are backfilled best-effort from the text
-  // columns, which are SQLite second-precision so the backfilled values are
-  // snapped to the start of their wall-clock second (good enough for runs that
-  // pre-date this migration). New rows get true millisecond precision.
   {
     version: 5,
     up(db) {
@@ -113,12 +114,6 @@ export const schemaMigrations: readonly Migration[] = [
     },
   },
 
-  // #36: per-project memory and CPU limits. NULL = unbounded (current behavior,
-  // no Docker HostConfig fields set). When set: memory_limit_mb maps to Memory
-  // (and equal MemorySwap so the container can't burn through host swap) and
-  // cpus maps to NanoCpus (cpus * 1e9). Limits take effect on container
-  // recreate — handleStart/handleRun all call createAndStartContainer which
-  // force-removes the existing container by name and creates fresh.
   {
     version: 7,
     up(db) {
@@ -137,16 +132,6 @@ export const schemaMigrations: readonly Migration[] = [
     },
   },
 
-  // #71: dual-field model for runtime truth. projects.status stays moor's
-  // *recorded* state (changes only on explicit moor actions: start/stop/
-  // build/cancel). The live_* fields are written by the status reconciler
-  // background loop and reflect Docker's view at last successful inspect.
-  // Both directions matter — DB can drift from Docker (missed exit) and
-  // Docker can drift from DB (recorded as error but container still up).
-  // live_error is non-null only when the most recent inspect failed
-  // (socket unreachable, 5xx, parse failure); the loop preserves the last
-  // successful live_status / live_exit_code in that case so a transient
-  // daemon glitch doesn't rewrite truth.
   {
     version: 9,
     up(db) {
@@ -192,14 +177,6 @@ export const schemaMigrations: readonly Migration[] = [
     },
   },
 
-  // #65: live build observability. runs now represents the full deploy run
-  // (build/pull + container start) and is INSERTed at start with finished_at
-  // NULL, then UPDATEd as output streams in. Status uses the existing
-  // finished_at IS NULL convention (no new state column — that would force
-  // a coordinated web/MCP rollout). The new *_total_bytes columns capture
-  // the truth Docker emitted, since stdout/stderr now store at most a
-  // 64 KiB tail (TAIL_CAP_BYTES) for builds. Backfill: existing rows store
-  // full output, so total_bytes == length(stored).
   {
     version: 13,
     up(db) {
@@ -257,12 +234,6 @@ export const schemaMigrations: readonly Migration[] = [
     },
   },
 
-  // #111: projects opt into a stored source credential. NULL = today's path
-  // (anonymous public clone, or legacy URL-embedded credentials in
-  // github_url). When set, the build path resolves the credential and
-  // uses it for Docker's daemon-side `remote=` build. deleteCredential
-  // refuses deletion while projects reference the credential; the FK's
-  // default ON DELETE action is NO ACTION.
   {
     version: 17,
     up(db) {
@@ -275,11 +246,6 @@ export const schemaMigrations: readonly Migration[] = [
     },
   },
 
-  // Declarative container command/entrypoint override. NULL = today's behavior
-  // (run the image's own default CMD/ENTRYPOINT). When set, stored as a JSON
-  // string array and threaded into the Docker create body as Cmd / Entrypoint on
-  // the next container recreate. Lets a stock image (e.g. cloudflare/cloudflared)
-  // run a custom command without a throwaway Dockerfile.
   {
     version: 18,
     up(db) {

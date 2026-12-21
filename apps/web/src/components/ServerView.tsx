@@ -9,8 +9,7 @@ type Stats = {
   cpu: { percent: number; cores: number };
   memory: { total: string; used: string; percent: number };
   disk: { total: string; used: string; percent: number };
-  // #137: every real filesystem, not just root. Falls back to [disk] if a
-  // pre-#137 API doesn't send it.
+
   disks?: { mount: string; total: string; used: string; percent: number; label?: string }[];
   containers: { running: number; total: number };
 };
@@ -24,13 +23,11 @@ export function ServerView() {
     try {
       const data = await api.server.stats();
       setStats(data);
-    } catch {
-      // ignore
-    }
+    } catch {}
   }, []);
 
   useEffect(() => {
-    loadStats();
+    void loadStats();
     const interval = setInterval(loadStats, 10000);
     return () => clearInterval(interval);
   }, [loadStats]);
@@ -48,7 +45,7 @@ export function ServerView() {
     ws.onmessage = (e) => {
       if (e.data instanceof ArrayBuffer) {
         xtermRef.current?.write(new Uint8Array(e.data));
-      } else {
+      } else if (typeof e.data === "string") {
         xtermRef.current?.write(e.data);
       }
     };

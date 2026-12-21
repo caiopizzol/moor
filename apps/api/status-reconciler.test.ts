@@ -1,28 +1,33 @@
-// Tests for the status parser and reconciler with an injected Inspector.
-// These do not exercise realInspect against Docker.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const {
   parseContainerState,
   reconcileOnce,
   requireLiveContainer,
   liveRequireErrorResponse,
   reconcileProjectStatusAfterInterrupt,
+  realInspect,
 } = await import("./status-reconciler");
 
 import type { Inspector } from "./status-reconciler";
 
+function responseStatus(response: Response | null): number {
+  if (!response) throw new Error("expected error response");
+  return response.status;
+}
+
 function makeProject(name: string, status: string, containerId: string | null): { id: number } {
-  return db
-    .query(
-      `INSERT INTO projects (name, status, container_id)
+  return requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        `INSERT INTO projects (name, status, container_id)
        VALUES (?, ?, ?) RETURNING id`,
-    )
-    .get(name, status, containerId) as { id: number };
+      )
+      .get(name, status, containerId),
+  );
 }
 
 describe("#71 parseContainerState — pure mapping", () => {
@@ -31,8 +36,7 @@ describe("#71 parseContainerState — pure mapping", () => {
       live_status: "running",
       live_exit_code: null,
     });
-    // ExitCode may be non-zero on a still-running container (stale Docker
-    // field from a prior incarnation); Running:true wins.
+
     expect(parseContainerState({ Running: true, ExitCode: 137 })).toEqual({
       live_status: "running",
       live_exit_code: null,
@@ -85,36 +89,44 @@ describe("#71 reconcileOnce — dual-field model, both directions", () => {
         "container-A": { ok: true, state: { Running: false, ExitCode: 1 } },
       }),
     );
-    const row = db
-      .query("SELECT status, live_status, live_exit_code, live_error FROM projects WHERE id = ?")
-      .get(p.id) as {
-      status: string;
-      live_status: string;
-      live_exit_code: number;
-      live_error: string | null;
-    };
-    expect(row.status).toBe("running"); // unmutated — recorded state preserved
+    const row = requireRow(
+      db
+        .query<
+          {
+            status: string;
+            live_status: string;
+            live_exit_code: number;
+            live_error: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT status, live_status, live_exit_code, live_error FROM projects WHERE id = ?")
+        .get(p.id),
+    );
+    expect(row.status).toBe("running");
     expect(row.live_status).toBe("error");
     expect(row.live_exit_code).toBe(1);
     expect(row.live_error).toBeNull();
   });
 
   test("DB says error, Docker says running → live_status='running', recorded stays 'error'", async () => {
-    // Proves the dual-field model works in BOTH directions, not just
-    // catching missed exits.
     const p = makeProject("a", "error", "container-A");
     await reconcileOnce(
       mockInspect({
         "container-A": { ok: true, state: { Running: true, ExitCode: 0 } },
       }),
     );
-    const row = db
-      .query("SELECT status, live_status, live_exit_code FROM projects WHERE id = ?")
-      .get(p.id) as {
-      status: string;
-      live_status: string;
-      live_exit_code: number | null;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            status: string;
+            live_status: string;
+            live_exit_code: number | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT status, live_status, live_exit_code FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.status).toBe("error");
     expect(row.live_status).toBe("running");
     expect(row.live_exit_code).toBeNull();
@@ -123,79 +135,88 @@ describe("#71 reconcileOnce — dual-field model, both directions", () => {
   test("Docker 404 → live_status='missing', exit_code=null", async () => {
     const p = makeProject("a", "running", "container-gone");
     await reconcileOnce(mockInspect({ "container-gone": { ok: false, kind: "missing" } }));
-    const row = db
-      .query("SELECT live_status, live_exit_code, live_error FROM projects WHERE id = ?")
-      .get(p.id) as {
-      live_status: string;
-      live_exit_code: number | null;
-      live_error: string | null;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            live_status: string;
+            live_exit_code: number | null;
+            live_error: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT live_status, live_exit_code, live_error FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.live_status).toBe("missing");
     expect(row.live_exit_code).toBeNull();
     expect(row.live_error).toBeNull();
   });
 
   test("inspect failure → preserves prior live_*, records live_error (load-bearing)", async () => {
-    // A periodic loop must NOT rewrite truth from a transient daemon
-    // glitch. Seed the row with a prior successful live_status='running',
-    // then have the inspector fail; live_status must stay 'running' AND
-    // live_checked_at must NOT advance — otherwise MCP would show a
-    // fresh timestamp next to a stale snapshot, contradicting the
-    // "last successful inspect" semantic the description promises.
     const p = makeProject("a", "running", "container-A");
     await reconcileOnce(
       mockInspect({
         "container-A": { ok: true, state: { Running: true, ExitCode: 0 } },
       }),
     );
-    let row = db
-      .query("SELECT live_status, live_checked_at, live_error FROM projects WHERE id = ?")
-      .get(p.id) as {
-      live_status: string;
-      live_checked_at: string;
-      live_error: string | null;
-    };
+    let row = requireRow(
+      db
+        .query<
+          {
+            live_status: string;
+            live_checked_at: string;
+            live_error: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT live_status, live_checked_at, live_error FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.live_status).toBe("running");
     expect(row.live_error).toBeNull();
     const firstCheckedAt = row.live_checked_at;
 
-    // Now simulate Docker socket unreachable. Wait at least one second
-    // so a buggy implementation that advanced live_checked_at would
-    // produce a visibly different timestamp (SQLite datetime() is
-    // second-precision).
     await new Promise((r) => setTimeout(r, 1100));
     await reconcileOnce(
       mockInspect({
         "container-A": { ok: false, kind: "error", message: "ECONNREFUSED" },
       }),
     );
-    row = db
-      .query("SELECT live_status, live_checked_at, live_error FROM projects WHERE id = ?")
-      .get(p.id) as {
-      live_status: string;
-      live_checked_at: string;
-      live_error: string | null;
-    };
-    expect(row.live_status).toBe("running"); // preserved!
+    row = requireRow(
+      db
+        .query<
+          {
+            live_status: string;
+            live_checked_at: string;
+            live_error: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT live_status, live_checked_at, live_error FROM projects WHERE id = ?")
+        .get(p.id),
+    );
+    expect(row.live_status).toBe("running");
     expect(row.live_error).toBe("ECONNREFUSED");
-    expect(row.live_checked_at).toBe(firstCheckedAt); // preserved!
+    expect(row.live_checked_at).toBe(firstCheckedAt);
 
-    // Next successful inspect clears live_error and updates checked_at.
     await reconcileOnce(
       mockInspect({
         "container-A": { ok: true, state: { Running: false, ExitCode: 0 } },
       }),
     );
-    row = db
-      .query("SELECT live_status, live_checked_at, live_error FROM projects WHERE id = ?")
-      .get(p.id) as {
-      live_status: string;
-      live_checked_at: string;
-      live_error: string | null;
-    };
+    row = requireRow(
+      db
+        .query<
+          {
+            live_status: string;
+            live_checked_at: string;
+            live_error: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT live_status, live_checked_at, live_error FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.live_status).toBe("stopped");
     expect(row.live_error).toBeNull();
-    expect(row.live_checked_at).not.toBe(firstCheckedAt); // advanced
+    expect(row.live_checked_at).not.toBe(firstCheckedAt);
   });
 
   test("projects with container_id IS NULL are skipped — no inspect calls", async () => {
@@ -209,8 +230,6 @@ describe("#71 reconcileOnce — dual-field model, both directions", () => {
   });
 
   test("walks every project with container_id, not just status='running'", async () => {
-    // Otherwise we'd miss the "recorded stopped but actually running"
-    // direction. Three projects, one of each recorded status.
     const a = makeProject("a", "running", "c1");
     const b = makeProject("b", "stopped", "c2");
     const c = makeProject("c", "error", "c3");
@@ -224,8 +243,11 @@ describe("#71 reconcileOnce — dual-field model, both directions", () => {
     );
 
     const rows = db
-      .query(`SELECT id, status, live_status FROM projects WHERE id IN (?, ?, ?) ORDER BY id`)
-      .all(a.id, b.id, c.id) as Array<{ id: number; status: string; live_status: string }>;
+      .query<
+        { id: number; status: string; live_status: string },
+        import("bun:sqlite").SQLQueryBindings[]
+      >(`SELECT id, status, live_status FROM projects WHERE id IN (?, ?, ?) ORDER BY id`)
+      .all(a.id, b.id, c.id);
     expect(rows[0]).toMatchObject({ status: "running", live_status: "error" });
     expect(rows[1]).toMatchObject({ status: "stopped", live_status: "running" });
     expect(rows[2]).toMatchObject({ status: "error", live_status: "running" });
@@ -246,9 +268,13 @@ describe("#73 requireLiveContainer — action-path gate", () => {
   }
 
   test("container_id null → no_container (no Docker call)", async () => {
-    const p = db
-      .query("INSERT INTO projects (name, status) VALUES ('a', 'running') RETURNING id")
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status) VALUES ('a', 'running') RETURNING id",
+        )
+        .get(),
+    );
     let inspectCalls = 0;
     const result = await requireLiveContainer({ id: p.id, container_id: null }, async () => {
       inspectCalls++;
@@ -259,30 +285,39 @@ describe("#73 requireLiveContainer — action-path gate", () => {
   });
 
   test("Docker says Running:true → ok, opportunistically writes live_*", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'error', 'C') RETURNING id",
-      )
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'error', 'C') RETURNING id",
+        )
+        .get(),
+    );
     const result = await requireLiveContainer(
       { id: p.id, container_id: "C" },
       mockInspect({ C: { ok: true, state: { Running: true, ExitCode: 0 } } }),
     );
     expect(result).toEqual({ ok: true });
-    // Side effect: live_* updated from the fresh inspect.
-    const row = db
-      .query("SELECT live_status, live_exit_code FROM projects WHERE id = ?")
-      .get(p.id) as { live_status: string; live_exit_code: number | null };
+
+    const row = requireRow(
+      db
+        .query<
+          { live_status: string; live_exit_code: number | null },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT live_status, live_exit_code FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.live_status).toBe("running");
     expect(row.live_exit_code).toBeNull();
   });
 
   test("Docker says exited(1) → not_running with live_status='error'", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
-      )
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
+        )
+        .get(),
+    );
     const result = await requireLiveContainer(
       { id: p.id, container_id: "C" },
       mockInspect({ C: { ok: true, state: { Running: false, ExitCode: 1 } } }),
@@ -291,11 +326,13 @@ describe("#73 requireLiveContainer — action-path gate", () => {
   });
 
   test("Docker 404 → missing", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
-      )
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
+        )
+        .get(),
+    );
     const result = await requireLiveContainer(
       { id: p.id, container_id: "C" },
       mockInspect({ C: { ok: false, kind: "missing" } }),
@@ -304,11 +341,13 @@ describe("#73 requireLiveContainer — action-path gate", () => {
   });
 
   test("Docker unreachable → docker_error (distinct from not_running)", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
-      )
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
+        )
+        .get(),
+    );
     const result = await requireLiveContainer(
       { id: p.id, container_id: "C" },
       mockInspect({ C: { ok: false, kind: "error", message: "ECONNREFUSED" } }),
@@ -318,24 +357,21 @@ describe("#73 requireLiveContainer — action-path gate", () => {
 
   test("liveRequireErrorResponse maps each variant to the right HTTP code", async () => {
     expect(liveRequireErrorResponse({ ok: true })).toBeNull();
-    expect(
-      (liveRequireErrorResponse({ ok: false, reason: "no_container" }) as Response).status,
-    ).toBe(400);
-    expect((liveRequireErrorResponse({ ok: false, reason: "missing" }) as Response).status).toBe(
-      409,
+    expect(responseStatus(liveRequireErrorResponse({ ok: false, reason: "no_container" }))).toBe(
+      400,
     );
+    expect(responseStatus(liveRequireErrorResponse({ ok: false, reason: "missing" }))).toBe(409);
     expect(
-      (
+      responseStatus(
         liveRequireErrorResponse({
           ok: false,
           reason: "not_running",
           live_status: "error",
-        }) as Response
-      ).status,
+        }),
+      ),
     ).toBe(409);
     expect(
-      (liveRequireErrorResponse({ ok: false, reason: "docker_error", message: "x" }) as Response)
-        .status,
+      responseStatus(liveRequireErrorResponse({ ok: false, reason: "docker_error", message: "x" })),
     ).toBe(503);
   });
 });
@@ -354,43 +390,65 @@ describe("#77 reconcileProjectStatusAfterInterrupt (extracted helper)", () => {
   }
 
   test("null container_id → status='stopped' (no Docker call)", async () => {
-    const p = db
-      .query("INSERT INTO projects (name, status) VALUES ('a', 'building') RETURNING id")
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status) VALUES ('a', 'building') RETURNING id",
+        )
+        .get(),
+    );
     const result = await reconcileProjectStatusAfterInterrupt(p.id, null, async () => {
       throw new Error("should not be called");
     });
     expect(result).toBe("stopped");
-    const row = db.query("SELECT status FROM projects WHERE id = ?").get(p.id) as {
-      status: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            status: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT status FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.status).toBe("stopped");
   });
 
   test("container is running → status='running' (existing container survived the interrupt)", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
-      )
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
+        )
+        .get(),
+    );
     const result = await reconcileProjectStatusAfterInterrupt(
       p.id,
       "C",
       mockInspect({ C: { ok: true, state: { Running: true, ExitCode: 0 } } }),
     );
     expect(result).toBe("running");
-    const row = db.query("SELECT status FROM projects WHERE id = ?").get(p.id) as {
-      status: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            status: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT status FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.status).toBe("running");
   });
 
   test("container exists but stopped → status='stopped'", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
-      )
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
+        )
+        .get(),
+    );
     const result = await reconcileProjectStatusAfterInterrupt(
       p.id,
       "C",
@@ -400,11 +458,13 @@ describe("#77 reconcileProjectStatusAfterInterrupt (extracted helper)", () => {
   });
 
   test("Docker 404 or unreachable → status='stopped' (don't claim running without proof)", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
-      )
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
+        )
+        .get(),
+    );
     const result = await reconcileProjectStatusAfterInterrupt(
       p.id,
       "C",
@@ -414,13 +474,14 @@ describe("#77 reconcileProjectStatusAfterInterrupt (extracted helper)", () => {
   });
 
   test("deliberately does NOT return 'error' — that would conflate interrupted-deploy with broken-project", async () => {
-    const p = db
-      .query(
-        "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
-      )
-      .get() as { id: number };
-    // Even with a "missing" container, status reflects the actual state
-    // (stopped — no container to talk to), not 'error'.
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'building', 'C') RETURNING id",
+        )
+        .get(),
+    );
+
     const result = await reconcileProjectStatusAfterInterrupt(
       p.id,
       "C",
@@ -428,5 +489,44 @@ describe("#77 reconcileProjectStatusAfterInterrupt (extracted helper)", () => {
     );
     expect(result).toBe("stopped");
     expect(result).not.toBe("error");
+  });
+});
+
+describe("realInspect response validation", () => {
+  let restoreFetch: () => void = () => {};
+  afterEach(() => restoreFetch());
+
+  function inspectReturns(response: () => Response): void {
+    const handler = async (): Promise<Response> => response();
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(handler, { preconnect: () => {} }),
+    );
+    restoreFetch = () => fetchSpy.mockRestore();
+  }
+
+  test("a 200 response without a valid State object is an error, not a state", async () => {
+    for (const body of [{}, { State: null }, { State: { Running: "yes" } }]) {
+      inspectReturns(() => Response.json(body));
+      expect(await realInspect("C")).toEqual({
+        ok: false,
+        kind: "error",
+        message: "inspect returned no valid State object",
+      });
+      restoreFetch();
+    }
+  });
+
+  test("a 200 non-JSON response is an error", async () => {
+    inspectReturns(() => new Response("not json"));
+    expect(await realInspect("C")).toEqual({
+      ok: false,
+      kind: "error",
+      message: "inspect returned no valid State object",
+    });
+  });
+
+  test("a 200 response with a valid State object is returned", async () => {
+    inspectReturns(() => Response.json({ State: { Running: false, ExitCode: 2 } }));
+    expect(await realInspect("C")).toEqual({ ok: true, state: { Running: false, ExitCode: 2 } });
   });
 });

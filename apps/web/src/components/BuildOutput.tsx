@@ -20,7 +20,7 @@ export function BuildOutput({ projectId, streamingLines, isImageProject }: Props
       if ("output" in data && data.output === null) {
         setRun(null);
       } else {
-        setRun(data as Run);
+        if ("id" in data) setRun(data);
       }
     } catch {
       setRun(null);
@@ -30,25 +30,23 @@ export function BuildOutput({ projectId, streamingLines, isImageProject }: Props
   }, [projectId]);
 
   useEffect(() => {
-    if (!streamingLines) load();
+    if (!streamingLines) void load();
   }, [load, streamingLines]);
 
-  // Write streaming lines incrementally
   useEffect(() => {
     if (!streamingLines || !xtermRef.current) return;
-    // Reset if new stream
+
     if (streamingLines.length === 0) {
       writtenRef.current = 0;
       xtermRef.current.clear();
       return;
     }
-    for (let i = writtenRef.current; i < streamingLines.length; i++) {
-      xtermRef.current.write(streamingLines[i]);
+    for (const line of streamingLines.slice(writtenRef.current)) {
+      xtermRef.current.write(line);
     }
     writtenRef.current = streamingLines.length;
   }, [streamingLines]);
 
-  // Write saved build output when loaded
   useEffect(() => {
     if (run?.stdout && xtermRef.current && !streamingLines) {
       xtermRef.current.write(run.stdout);

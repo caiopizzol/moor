@@ -663,8 +663,8 @@ test("env set reads secrets from stdin and uses the atomic API endpoint", async 
     ) {
       throw new Error("expected piped process input and output");
     }
-    child.stdin.write(JSON.stringify({ TOKEN: secret }));
-    child.stdin.end();
+    void child.stdin.write(JSON.stringify({ TOKEN: secret }));
+    void child.stdin.end();
 
     const [exitCode, stdout, stderr] = await Promise.all([
       child.exited,
@@ -740,8 +740,8 @@ test("env set propagates structured restart failures to the process exit code", 
     ) {
       throw new Error("expected piped process input and output");
     }
-    child.stdin.write('{"TOKEN":"secret-value"}');
-    child.stdin.end();
+    void child.stdin.write('{"TOKEN":"secret-value"}');
+    void child.stdin.end();
 
     const [exitCode, stdout, stderr] = await Promise.all([
       child.exited,

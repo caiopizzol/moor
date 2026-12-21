@@ -1,13 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type ProjectHistory as HistoryData } from "../lib/api";
 
-// #133: per-project observability history. Reads the stored samples + events
-// from /api/projects/:id/stats/history and renders a summary, lightweight
-// inline-SVG sparklines (no charting dependency), and a lifecycle-event
-// timeline. Not live — this is "what happened", distinct from the build/logs
-// tabs. Gaps (container not running, or a recorded event gap) are shown
-// honestly rather than as zeros.
-
 const WINDOWS = [
   { label: "1h", hours: 1 },
   { label: "24h", hours: 24 },
@@ -32,8 +25,6 @@ function fmtTime(ms: number): string {
   });
 }
 
-// Inline sparkline. Nulls break the line into separate segments so a gap
-// (container down) reads as a gap, not a drop to zero.
 function Sparkline({
   values,
   width = 320,
@@ -103,7 +94,7 @@ export function ProjectHistory({ projectId }: { projectId: number }) {
   }, [projectId, hours]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const s = data?.summary;

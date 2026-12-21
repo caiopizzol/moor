@@ -1,3 +1,4 @@
+import { parseJsonRecord } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -109,7 +110,7 @@ test("deploy rejects invalid or repeated numeric limit options before requests",
       const result = await run(["worker", option, value, "--json"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr).error).toContain(`${option} must be a positive`);
+      expect(parseJsonRecord(result.stderr).error).toContain(`${option} must be a positive`);
     }
     expect(await run(["worker", option, "1", option, "2", "--json"])).toEqual({
       exitCode: 1,

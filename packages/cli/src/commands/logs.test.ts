@@ -1,3 +1,4 @@
+import { parseJsonUnknown } from "../test-json";
 import { afterEach, describe, expect, test } from "bun:test";
 import { logsCommand, parseLogsArgs } from "./logs";
 
@@ -6,7 +7,7 @@ const originalMoorUrl = process.env.MOOR_URL;
 const originalMoorApiKey = process.env.MOOR_API_KEY;
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  Object.assign(globalThis, { fetch: originalFetch });
   restoreEnv("MOOR_URL", originalMoorUrl);
   restoreEnv("MOOR_API_KEY", originalMoorApiKey);
 });
@@ -35,14 +36,16 @@ function configureClient(
   process.env.MOOR_URL = "https://moor.test";
   process.env.MOOR_API_KEY = "test-key";
   const requests: Array<{ path: string; authorization: string | null }> = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-    requests.push({
-      path: `${url.pathname}${url.search}`,
-      authorization: new Headers(init?.headers).get("Authorization"),
-    });
-    return response(url);
-  }) as typeof fetch;
+  Object.assign(globalThis, {
+    fetch: async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      requests.push({
+        path: `${url.pathname}${url.search}`,
+        authorization: new Headers(init?.headers).get("Authorization"),
+      });
+      return response(url);
+    },
+  });
   return requests;
 }
 
@@ -119,7 +122,7 @@ describe("logs command", () => {
 
     expect(exitCode).toBe(1);
     expect(capture.stdout).toEqual([]);
-    expect(JSON.parse(capture.stderr.join(""))).toEqual({
+    expect(parseJsonUnknown(capture.stderr.join(""))).toEqual({
       logs: "",
       lastTimestamp: 0,
       state: "docker_error",
@@ -149,6 +152,109 @@ describe("logs command", () => {
     expect(requests).toEqual([]);
     expect(capture.stdout).toEqual([]);
     expect(capture.stderr).toEqual(['{"error":"--json cannot be used with --follow"}\n']);
+  });
+
+  test("follow advances the cursor and exits nonzero on a malformed poll payload", async () => {
+    for (const malformed of [
+      Response.json({ logs: 42, lastTimestamp: 60 }),
+      Response.json({ logs: "again\n" }),
+      Response.json({ logs: "again\n", lastTimestamp: "60" }),
+      Response.json(null),
+      new Response("not JSON"),
+    ]) {
+      const polls = [
+        Response.json({ logs: "", lastTimestamp: 42, state: "ok" }),
+        Response.json({ logs: "next\n", lastTimestamp: 50, state: "ok" }),
+        malformed,
+      ];
+      const requests = configureClient((url) => {
+        if (url.pathname === "/api/projects") return Response.json([{ id: 7, name: "api" }]);
+        if (url.searchParams.has("tail")) {
+          return Response.json({ logs: "ready\n", lastTimestamp: 42, state: "ok" });
+        }
+        const next = polls.shift();
+        if (!next) throw new Error("Unexpected extra poll");
+        return next;
+      });
+      const capture = captureOutput();
+      const waits: number[] = [];
+
+      const exitCode = await logsCommand(["api", "-f"], {
+        ...capture.output,
+        wait: async (ms) => {
+          if (waits.length >= 3) throw new Error("Unexpected extra poll");
+          waits.push(ms);
+        },
+      });
+
+      expect(exitCode).toBe(1);
+      expect(capture.stdout).toEqual(["ready\n", "next\n"]);
+      expect(capture.stderr).toHaveLength(1);
+      expect(capture.stderr[0]).toStartWith("Error: Invalid logs response");
+      expect(waits).toEqual([2000, 2000, 2000]);
+      expect(requests.map((request) => request.path)).toEqual([
+        "/api/projects",
+        "/api/projects/7/logs?tail=100",
+        "/api/projects/7/logs?since=42",
+        "/api/projects/7/logs?since=42",
+        "/api/projects/7/logs?since=50",
+      ]);
+    }
+  });
+
+  test("follow retries server errors and exits on client errors", async () => {
+    const polls = [
+      Response.json({ error: "busy" }, { status: 503 }),
+      Response.json({ logs: "next\n", lastTimestamp: 50, state: "ok" }),
+      Response.json({ error: "Not found" }, { status: 404 }),
+    ];
+    const requests = configureClient((url) => {
+      if (url.pathname === "/api/projects") return Response.json([{ id: 7, name: "api" }]);
+      if (url.searchParams.has("tail")) {
+        return Response.json({ logs: "ready\n", lastTimestamp: 42, state: "ok" });
+      }
+      const next = polls.shift();
+      if (!next) throw new Error("Unexpected extra poll");
+      return next;
+    });
+    const capture = captureOutput();
+    const waits: number[] = [];
+
+    const exitCode = await logsCommand(["api", "-f"], {
+      ...capture.output,
+      wait: async (ms) => {
+        if (waits.length >= 3) throw new Error("Unexpected extra poll");
+        waits.push(ms);
+      },
+    });
+
+    expect(exitCode).toBe(1);
+    expect(capture.stdout).toEqual(["ready\n", "next\n"]);
+    expect(capture.stderr).toEqual(["Error: Failed to get logs: Not found\n"]);
+    expect(requests.map((request) => request.path)).toEqual([
+      "/api/projects",
+      "/api/projects/7/logs?tail=100",
+      "/api/projects/7/logs?since=42",
+      "/api/projects/7/logs?since=42",
+      "/api/projects/7/logs?since=50",
+    ]);
+  });
+
+  test("human logs reject a malformed initial payload", async () => {
+    for (const body of [{ logs: 42 }, null, { logs: "ready\n", lastTimestamp: -1 }]) {
+      configureClient((url) =>
+        url.pathname === "/api/projects"
+          ? Response.json([{ id: 7, name: "api" }])
+          : Response.json(body),
+      );
+      const capture = captureOutput();
+
+      const exitCode = await logsCommand(["api"], capture.output);
+
+      expect(exitCode).toBe(1);
+      expect(capture.stdout).toEqual([]);
+      expect(capture.stderr).toEqual(["Error: Invalid logs response\n"]);
+    }
   });
 
   test("keeps missing client configuration machine-readable", async () => {

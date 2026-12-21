@@ -5,9 +5,16 @@ import { api, type Cron, type Run } from "../lib/api";
 type Props = { projectId: number };
 
 function describeCron(schedule: string): string | null {
-  const parts = schedule.trim().split(/\s+/);
-  if (parts.length !== 5) return null;
-  const [min, hour, dom, mon, dow] = parts;
+  const [min, hour, dom, mon, dow, ...rest] = schedule.trim().split(/\s+/);
+  if (
+    min === undefined ||
+    hour === undefined ||
+    dom === undefined ||
+    mon === undefined ||
+    dow === undefined ||
+    rest.length > 0
+  )
+    return null;
 
   if (min === "*" && hour === "*" && dom === "*" && mon === "*" && dow === "*")
     return "Every minute";
@@ -79,8 +86,6 @@ function formatTimeout(ms: number): string {
   return `${minutes}m timeout`;
 }
 
-// --- Schedule Builder ---
-
 type Frequency = "minutes" | "hourly" | "daily" | "weekly" | "monthly";
 
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -90,11 +95,13 @@ function ScheduleBuilder({ onApply }: { onApply: (expr: string) => void }) {
   const [every, setEvery] = useState(5);
   const [hour, setHour] = useState(0);
   const [minute, setMinute] = useState(0);
-  const [days, setDays] = useState<number[]>([1]); // Monday
+  const [days, setDays] = useState<number[]>([1]);
   const [dom, setDom] = useState(1);
 
   const toggleDay = (d: number) =>
-    setDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort()));
+    setDays((prev) =>
+      prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort((a, b) => a - b),
+    );
 
   const buildExpr = (): string => {
     switch (freq) {
@@ -119,7 +126,10 @@ function ScheduleBuilder({ onApply }: { onApply: (expr: string) => void }) {
         <select
           className="cron-builder-select"
           value={freq}
-          onChange={(e) => setFreq(e.target.value as Frequency)}
+          onChange={(e) => {
+            const value = e.target.value;
+            if (isFrequency(value)) setFreq(value);
+          }}
         >
           <option value="minutes">Every N minutes</option>
           <option value="hourly">Hourly</option>
@@ -220,8 +230,6 @@ function ScheduleBuilder({ onApply }: { onApply: (expr: string) => void }) {
   );
 }
 
-// --- Main Component ---
-
 export function CronJobs({ projectId }: Props) {
   const [crons, setCrons] = useState<Cron[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -238,25 +246,25 @@ export function CronJobs({ projectId }: Props) {
         api.runs.list(projectId),
       ]);
       setCrons(cronList);
-      // Deduplicate in-progress runs: keep only the latest per cron_id
+
       const cronRuns = runData.runs.filter((r) => r.cron_id);
       const seenInProgress = new Set<number>();
       const deduped = cronRuns.filter((r) => {
         if (r.finished_at) return true;
-        if (seenInProgress.has(r.cron_id as number)) return false;
-        seenInProgress.add(r.cron_id as number);
+        if (r.cron_id === null) return true;
+        if (seenInProgress.has(r.cron_id)) return false;
+        seenInProgress.add(r.cron_id);
         return true;
       });
       setRuns(deduped);
     } catch {
-      // ignore
     } finally {
       setLoading(false);
     }
   }, [projectId]);
 
   useEffect(() => {
-    load();
+    void load();
     const interval = setInterval(load, 5000);
     return () => clearInterval(interval);
   }, [load]);
@@ -286,7 +294,7 @@ export function CronJobs({ projectId }: Props) {
       setShowBuilder(false);
       await load();
     } catch (e) {
-      alert(`Failed to save: ${e}`);
+      alert(`Failed to save: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSaving(false);
     }
@@ -297,7 +305,16 @@ export function CronJobs({ projectId }: Props) {
       await api.crons.update(cron.id, { enabled: cron.enabled ? 0 : 1 });
       await load();
     } catch (e) {
-      alert(`Failed to update: ${e}`);
+      alert(`Failed to update: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleStopRun = async (runId: number) => {
+    try {
+      await api.runs.stop(runId);
+      await load();
+    } catch (e) {
+      alert(`Failed to stop: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -306,7 +323,7 @@ export function CronJobs({ projectId }: Props) {
       await api.crons.run(cron.id);
       await load();
     } catch (e) {
-      alert(`Failed to run: ${e}`);
+      alert(`Failed to run: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -316,11 +333,10 @@ export function CronJobs({ projectId }: Props) {
       await api.crons.delete(cron.id);
       await load();
     } catch (e) {
-      alert(`Failed to delete: ${e}`);
+      alert(`Failed to delete: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
-  // Only auto-open form on initial load when empty
   const [initialLoad, setInitialLoad] = useState(true);
   useEffect(() => {
     if (!loading && initialLoad) {
@@ -536,7 +552,7 @@ export function CronJobs({ projectId }: Props) {
                         className="cron-run-stop"
                         onClick={(e) => {
                           e.stopPropagation();
-                          api.runs.stop(run.id).then(load);
+                          void handleStopRun(run.id);
                         }}
                       >
                         Stop
@@ -556,5 +572,15 @@ export function CronJobs({ projectId }: Props) {
         </div>
       )}
     </div>
+  );
+}
+
+function isFrequency(value: string): value is Frequency {
+  return (
+    value === "minutes" ||
+    value === "hourly" ||
+    value === "daily" ||
+    value === "weekly" ||
+    value === "monthly"
   );
 }

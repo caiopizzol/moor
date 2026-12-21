@@ -1,3 +1,4 @@
+import { writeError } from "./log";
 import { join } from "node:path";
 import {
   getSessionFromCookie,
@@ -27,13 +28,12 @@ import { handleSourceCredentials } from "./routes/source-credentials";
 import { handleTerminalSessions } from "./routes/terminal-sessions";
 import { handleVolumes } from "./routes/volumes";
 import { upgradeTerminal } from "./terminal";
+import type { UpgradeServer } from "./terminal";
 
 const clientDist = join(import.meta.dir, "..", "web", "dist");
 
 type ApiRoute = (req: Request, url: URL) => Promise<Response | null>;
 
-// Keep the public API surface inspectable in one place. Each route owns only
-// its matching and method checks.
 const apiRoutes: ApiRoute[] = [
   handleDeploy,
   handleProjects,
@@ -55,21 +55,25 @@ const apiRoutes: ApiRoute[] = [
   handleServer,
 ];
 
+function originMatchesHost(origin: string, host: string): boolean {
+  try {
+    return new URL(origin).host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export async function handleRequest(
   req: Request,
-  server: ReturnType<typeof Bun.serve>,
+  server: UpgradeServer,
 ): Promise<Response | undefined> {
   const url = new URL(req.url);
 
-  // Health check (no auth required)
   if (url.pathname === "/api/health") {
     return Response.json({ ok: true });
   }
 
-  // API routes
   if (url.pathname.startsWith("/api/")) {
-    // Fail closed if no admin password is configured. Health is intentionally
-    // unaffected so the Docker healthcheck can still mark the container ready.
     if (!isSetupComplete()) {
       return Response.json(
         {
@@ -79,26 +83,22 @@ export async function handleRequest(
       );
     }
     try {
-      // Auth routes are always accessible after setup.
       const authRes = await handleAuth(req, url);
       if (authRes) return authRes;
 
-      // All other API routes require authentication (session cookie or API key).
       const sessionToken = getSessionFromCookie(req);
       const isAuthed = (sessionToken && validateSession(sessionToken)) || validateBearerToken(req);
       if (!isAuthed) {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
 
-      // Terminal upgrades use a substring Origin check; this does not establish
-      // exact origin equality and accepts lookalike hosts.
       if (
         url.pathname.match(/^\/api\/projects\/\d+\/terminal$/) ||
         url.pathname === "/api/terminal"
       ) {
         const origin = req.headers.get("origin");
         const host = req.headers.get("host");
-        if (origin && host && !origin.includes(host)) {
+        if (origin && host && !originMatchesHost(origin, host)) {
           return errorResponse("Origin mismatch", 403);
         }
 
@@ -120,20 +120,18 @@ export async function handleRequest(
 
       if (res) return res;
     } catch (e) {
-      console.error("[api error]", e);
+      writeError("[api error]", e);
       const message = e instanceof Error ? e.message : "Internal server error";
       return errorResponse(message, 500);
     }
     return errorResponse("Not found", 404);
   }
 
-  // Serve built client (production)
   if (url.pathname !== "/" && url.pathname !== "/index.html") {
     const file = Bun.file(join(clientDist, url.pathname));
     if (await file.exists()) return new Response(file);
   }
 
-  // SPA fallback
   const index = Bun.file(join(clientDist, "index.html"));
   if (await index.exists()) return new Response(index);
 

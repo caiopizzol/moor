@@ -6,7 +6,7 @@ const originalMoorUrl = process.env.MOOR_URL;
 const originalMoorApiKey = process.env.MOOR_API_KEY;
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  Object.assign(globalThis, { fetch: originalFetch });
   restoreEnv("MOOR_URL", originalMoorUrl);
   restoreEnv("MOOR_API_KEY", originalMoorApiKey);
 });
@@ -23,27 +23,29 @@ describe("restart command", () => {
     const calls: Array<{ method: string; path: string }> = [];
     const output: string[] = [];
 
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      const method = init?.method ?? "GET";
-      calls.push({ method, path: url.pathname });
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        const method = init?.method ?? "GET";
+        calls.push({ method, path: url.pathname });
 
-      if (method === "GET" && url.pathname === "/api/projects") {
-        return Response.json([
-          {
-            id: 7,
-            name: "app",
-            status: "running",
-            github_url: null,
-            docker_image: "nginx:alpine",
-          },
-        ]);
-      }
-      if (method === "POST" && url.pathname === "/api/projects/7/restart") {
-        return Response.json({ message: "Container restarted" });
-      }
-      throw new Error(`Unexpected request: ${method} ${url.pathname}`);
-    }) as typeof fetch;
+        if (method === "GET" && url.pathname === "/api/projects") {
+          return Response.json([
+            {
+              id: 7,
+              name: "app",
+              status: "running",
+              github_url: null,
+              docker_image: "nginx:alpine",
+            },
+          ]);
+        }
+        if (method === "POST" && url.pathname === "/api/projects/7/restart") {
+          return Response.json({ message: "Container restarted" });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      },
+    });
 
     expect(
       await restartCommand(["app"], {

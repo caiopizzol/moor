@@ -1,17 +1,22 @@
-// Integration test for #131 GET /api/projects/:id/stats/history — exercises
-// the route param handling and getProjectHistory's DB fetch end to end.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 
-const { default: db } = await import("./../db");
+const { default: db, requireRow } = await import("./../db");
 const { handleProjectHistory } = await import("./project-history");
 
 function makeProject(name: string): number {
-  const row = db.query("INSERT INTO projects (name) VALUES (?) RETURNING id").get(name) as {
-    id: number;
-  };
+  const row = requireRow(
+    db
+      .query<
+        {
+          id: number;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("INSERT INTO projects (name) VALUES (?) RETURNING id")
+      .get(name),
+  );
   return row.id;
 }
 
@@ -46,16 +51,22 @@ test("returns derived samples + events + summary for the window", async () => {
   const res = await call(`/api/projects/${id}/stats/history?from=0&to=100000`);
   if (!res) throw new Error("expected a response from the history route");
   expect(res.status).toBe(200);
-  const body = (await res.json()) as {
-    from_ms: number;
-    to_ms: number;
-    samples: Array<{ cpu_percent: number | null }>;
-    events: Array<{ action: string }>;
-    summary: { event_counts: Record<string, number>; cpu_percent_max: number | null };
-  };
+  const body = z
+    .object({
+      from_ms: z.number(),
+      to_ms: z.number(),
+      samples: z.array(z.object({ cpu_percent: z.number().nullable() })),
+      events: z.array(z.object({ action: z.string() })),
+      summary: z.object({
+        event_counts: z.record(z.string(), z.number()),
+        cpu_percent_max: z.number().nullable(),
+      }),
+    })
+    .parse(await res.json());
   expect(body.from_ms).toBe(0);
   expect(body.samples).toHaveLength(2);
-  expect(body.samples[1].cpu_percent).toBe(50); // 5/10 * 1 core * 100
+  const [, second] = body.samples;
+  expect(second?.cpu_percent).toBe(50);
   expect(body.events).toHaveLength(1);
   expect(body.summary.event_counts.oom).toBe(1);
 });

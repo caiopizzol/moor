@@ -54,7 +54,6 @@ export function ProjectModal({ project, onClose, onSave }: Props) {
     nameRef.current?.focus();
   }, []);
 
-  // Debounced DNS check when domain changes
   useEffect(() => {
     if (dnsTimerRef.current) clearTimeout(dnsTimerRef.current);
 
@@ -207,7 +206,6 @@ export function ProjectModal({ project, onClose, onSave }: Props) {
           </div>
         )}
 
-        {/* Routing section */}
         <div
           style={{
             height: 1,
@@ -265,7 +263,6 @@ export function ProjectModal({ project, onClose, onSave }: Props) {
           </label>
         </div>
 
-        {/* Container section */}
         <div
           style={{
             height: 1,

@@ -1,10 +1,8 @@
-// MOOR_DB_PATH must be set before ../db.ts evaluates. Dynamic imports
-// below mirror routes/projects.test.ts and registry-credentials-db.test.ts.
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const {
   listCredentials,
   getCredentialById,
@@ -18,11 +16,13 @@ const {
 } = await import("./source-credentials-db");
 
 function insertProject(name: string, source_credential_id: number | null = null): { id: number } {
-  return db
-    .query(
-      "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy, source_credential_id) VALUES (?, 'https://github.com/owner/' || ?, 'main', 'Dockerfile', 'unless-stopped', ?) RETURNING id",
-    )
-    .get(name, name, source_credential_id) as { id: number };
+  return requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy, source_credential_id) VALUES (?, 'https://github.com/owner/' || ?, 'main', 'Dockerfile', 'unless-stopped', ?) RETURNING id",
+      )
+      .get(name, name, source_credential_id),
+  );
 }
 
 describe("source_credentials DB layer", () => {
@@ -147,9 +147,7 @@ describe("source_credentials DB layer", () => {
         secret: "glpat_x",
       });
       const rows = listCredentialsByHostname("github.com");
-      expect(rows).toHaveLength(2);
-      expect(rows[0].label).toBe("personal");
-      expect(rows[1].label).toBe("work");
+      expect(rows.map((row) => row.label)).toEqual(["personal", "work"]);
     });
 
     test("listCredentialsByHostname normalizes the lookup", () => {

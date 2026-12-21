@@ -1,6 +1,5 @@
-import type { Project } from "../../../contract/src/index";
 import { findProject } from "../client";
-import { requestProjects } from "../project-response";
+import { type ProjectRecord, requestProjects } from "../project-response";
 import { type CommandOutput, defaultCommandOutput, writeError } from "../protocol";
 
 export const PROJECT_USAGE = `Usage:
@@ -27,8 +26,16 @@ export async function projectListCommand(
   const result = await requestProjects(parsed.json, output);
   if (!result.ok) return 1;
 
-  if (parsed.json) output.stdout(`${JSON.stringify(result.value)}\n`);
-  else output.stdout(renderProjectTable(result.value));
+  if (parsed.json) {
+    output.stdout(`${JSON.stringify(result.value)}\n`);
+    return 0;
+  }
+  const table = renderProjectTable(result.value);
+  if (table === undefined) {
+    writeError(output, "Invalid project response", parsed.json);
+    return 1;
+  }
+  output.stdout(table);
   return 0;
 }
 
@@ -82,29 +89,59 @@ function argumentError(message: string, json: boolean, output: ProjectOutput): n
   return 1;
 }
 
-function renderProjectTable(projects: Project[]): string {
+type ProjectTableRow = { name: string; status: string; source: string; domain: string };
+
+function optionalText(value: unknown): string | undefined | false {
+  if (value === undefined || value === null || value === "") return undefined;
+  return typeof value === "string" ? value : false;
+}
+
+function projectTableRow(project: ProjectRecord): ProjectTableRow | undefined {
+  const dockerImage = optionalText(project.docker_image);
+  const githubUrl = optionalText(project.github_url);
+  const domain = optionalText(project.domain);
+  if (
+    typeof project.status !== "string" ||
+    dockerImage === false ||
+    githubUrl === false ||
+    domain === false
+  ) {
+    return undefined;
+  }
+  return {
+    name: project.name,
+    status: project.status,
+    source: dockerImage ?? githubUrl ?? "-",
+    domain: domain ?? "-",
+  };
+}
+
+function renderProjectTable(projects: ProjectRecord[]): string | undefined {
   if (projects.length === 0) return "No projects found.\n";
 
-  const nameWidth = Math.max(4, ...projects.map((project) => project.name.length));
-  const statusWidth = Math.max(6, ...projects.map((project) => project.status.length));
-  const sourceWidth = Math.max(
-    6,
-    ...projects.map((project) => (project.docker_image || project.github_url || "-").length),
-  );
-  const domainWidth = Math.max(6, ...projects.map((project) => (project.domain || "-").length));
+  const rows: ProjectTableRow[] = [];
+  for (const project of projects) {
+    const row = projectTableRow(project);
+    if (!row) return undefined;
+    rows.push(row);
+  }
+  const nameWidth = Math.max(4, ...rows.map((row) => row.name.length));
+  const statusWidth = Math.max(6, ...rows.map((row) => row.status.length));
+  const sourceWidth = Math.max(6, ...rows.map((row) => row.source.length));
+  const domainWidth = Math.max(6, ...rows.map((row) => row.domain.length));
   const header = [
     "NAME".padEnd(nameWidth),
     "STATUS".padEnd(statusWidth),
     "SOURCE".padEnd(sourceWidth),
     "DOMAIN".padEnd(domainWidth),
   ].join("  ");
-  const rows = projects.map((project) =>
+  const lines = rows.map((row) =>
     [
-      project.name.padEnd(nameWidth),
-      project.status.padEnd(statusWidth),
-      (project.docker_image || project.github_url || "-").padEnd(sourceWidth),
-      (project.domain || "-").padEnd(domainWidth),
+      row.name.padEnd(nameWidth),
+      row.status.padEnd(statusWidth),
+      row.source.padEnd(sourceWidth),
+      row.domain.padEnd(domainWidth),
     ].join("  "),
   );
-  return `${[header, "-".repeat(header.length), ...rows].join("\n")}\n`;
+  return `${[header, "-".repeat(header.length), ...lines].join("\n")}\n`;
 }

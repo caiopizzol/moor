@@ -3,17 +3,19 @@ process.env.MOOR_DB_PATH = ":memory:";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Project, ProjectActionResult, RestartProjectInput } from "../deploy";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { disableDrain, enableDrain } = await import("../drain");
 const { handleEnvs } = await import("./envs");
 
 function insertProject(status: "running" | "stopped" = "stopped"): Project {
-  return db
-    .query(
-      "INSERT INTO projects (name, docker_image, image_tag, branch, dockerfile, restart_policy, status, container_id) " +
-        "VALUES ('app', 'nginx:alpine', 'nginx:alpine', 'main', 'Dockerfile', 'unless-stopped', ?, ?) RETURNING *",
-    )
-    .get(status, status === "running" ? "container-id" : null) as Project;
+  return requireRow(
+    db
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, docker_image, image_tag, branch, dockerfile, restart_policy, status, container_id) " +
+          "VALUES ('app', 'nginx:alpine', 'nginx:alpine', 'main', 'Dockerfile', 'unless-stopped', ?, ?) RETURNING *",
+      )
+      .get(status, status === "running" ? "container-id" : null),
+  );
 }
 
 async function call(
@@ -39,8 +41,10 @@ async function call(
 
 function envs(projectId: number): Array<{ key: string; value: string }> {
   return db
-    .query("SELECT key, value FROM env_vars WHERE project_id = ? ORDER BY key")
-    .all(projectId) as Array<{ key: string; value: string }>;
+    .query<{ key: string; value: string }, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT key, value FROM env_vars WHERE project_id = ? ORDER BY key",
+    )
+    .all(projectId);
 }
 
 describe("POST /api/projects/:id/envs", () => {
@@ -111,13 +115,12 @@ describe("POST /api/projects/:id/envs", () => {
     });
     const url = new URL(`http://localhost/api/projects/${p.id}/envs`);
     const merging = handleEnvs(
-      {
-        method: "POST",
+      Object.assign(new Request(url, { method: "POST" }), {
         json: async () => {
           parsed();
           return { vars: { A: "new" } };
         },
-      } as Request,
+      }),
       url,
       { restartProject: async () => ({ kind: "json", body: {} }) },
     );
@@ -218,7 +221,9 @@ describe("POST /api/projects/:id/envs", () => {
 
     const putUrl = new URL(`http://localhost/api/projects/${project.id}/envs`);
     const putResponse = handleEnvs(
-      { method: "PUT", json: async () => [{ key: "C", value: "3" }] } as Request,
+      Object.assign(new Request(putUrl, { method: "PUT" }), {
+        json: async () => [{ key: "C", value: "3" }],
+      }),
       putUrl,
     );
     const deleteUrl = new URL(`http://localhost/api/projects/${project.id}/envs/A`);
@@ -281,5 +286,102 @@ describe("POST /api/projects/:id/envs", () => {
     const response = await handleEnvs(request, new URL(request.url));
     expect(response?.status).toBe(400);
     expect(await response?.json()).toEqual({ error: "invalid JSON body" });
+  });
+});
+
+describe("env route body validation", () => {
+  beforeEach(() => {
+    db.query("DELETE FROM env_vars").run();
+    db.query("DELETE FROM projects").run();
+  });
+
+  async function rawCall(projectId: number, method: string, body: string): Promise<Response> {
+    const request = new Request(`http://localhost/api/projects/${projectId}/envs`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    const response = await handleEnvs(request, new URL(request.url));
+    if (!response) throw new Error("handleEnvs returned null");
+    return response;
+  }
+
+  test("PUT rejects malformed JSON without changing values", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', '1')").run(project.id);
+
+    const response = await rawCall(project.id, "PUT", "{bad");
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid JSON body" });
+    expect(envs(project.id)).toEqual([{ key: "A", value: "1" }]);
+  });
+
+  test("PUT rejects keys that collide after trimming without changing values", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', 'old')").run(
+      project.id,
+    );
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'Z', 'keep')").run(
+      project.id,
+    );
+
+    const response = await rawCall(
+      project.id,
+      "PUT",
+      JSON.stringify({
+        vars: [
+          { key: "A", value: "1" },
+          { key: " A ", value: "2" },
+        ],
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'vars must not contain duplicate key "A"' });
+    expect(envs(project.id)).toEqual([
+      { key: "A", value: "old" },
+      { key: "Z", value: "keep" },
+    ]);
+  });
+
+  test("POST rejects keys that collide after trimming without changing values", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', 'old')").run(
+      project.id,
+    );
+
+    const response = await rawCall(project.id, "POST", '{"vars":{"A":"1","A ":"2"}}');
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'vars must not contain duplicate key "A"' });
+    expect(envs(project.id)).toEqual([{ key: "A", value: "old" }]);
+  });
+
+  test("DELETE by key returns 400 for malformed percent-encoding", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', '1')").run(project.id);
+    const request = new Request(`http://localhost/api/projects/${project.id}/envs/%E0%A4%A`, {
+      method: "DELETE",
+    });
+
+    const response = await handleEnvs(request, new URL(request.url));
+
+    expect(response?.status).toBe(400);
+    expect(await response?.json()).toEqual({ error: "env key is not valid URI encoding" });
+    expect(envs(project.id)).toEqual([{ key: "A", value: "1" }]);
+  });
+
+  test("POST stores a __proto__ key as an ordinary variable", async () => {
+    const project = insertProject();
+
+    const response = await rawCall(project.id, "POST", '{"vars":{"__proto__":"x","B":"y"}}');
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ updated_keys: ["B", "__proto__"], restarted: false });
+    expect(envs(project.id)).toEqual([
+      { key: "B", value: "y" },
+      { key: "__proto__", value: "x" },
+    ]);
   });
 });

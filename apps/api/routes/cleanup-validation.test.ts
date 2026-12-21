@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 import type { CleanupScope, ExecuteCandidate } from "../cleanup";
 
 const { handleCleanup } = await import("./cleanup");
@@ -44,7 +45,8 @@ test("cleanup rejects malformed and nonobject bodies before any operation", asyn
     for (const body of [" ", "{", "[]", "42", "true", '"text"']) {
       const response = await request(verb, body);
       expect(response.status).toBe(400);
-      expect(typeof (await response.json()).error).toBe("string");
+      const parsed = z.object({ error: z.unknown() }).parse(await response.json());
+      expect(typeof parsed.error).toBe("string");
     }
   }
   expect(planned).toEqual([]);
@@ -55,7 +57,9 @@ test("cleanup retains bodyless and explicit field defaults for plan", async () =
   for (const body of [undefined, "", "{}", '{"scope":null}', '{"scope":[]}']) {
     expect((await request("plan", body)).status).toBe(200);
   }
-  expect(planned).toEqual(Array(5).fill(["build_cache", "dangling_image"]));
+  expect(planned).toEqual(
+    Array<("build_cache" | "dangling_image")[]>(5).fill(["build_cache", "dangling_image"]),
+  );
   expect((await request("plan", '{"scope":["dangling_image"]}')).status).toBe(200);
   expect(planned.at(-1)).toEqual(["dangling_image"]);
   expect(executed).toEqual([]);
@@ -121,7 +125,9 @@ test("cleanup accepts empty network plan bodies including streamed bodies", asyn
       expect(response.status).toBe(200);
       await response.text();
     }
-    expect(planned).toEqual(Array(3).fill(["build_cache", "dangling_image"]));
+    expect(planned).toEqual(
+      Array<("build_cache" | "dangling_image")[]>(3).fill(["build_cache", "dangling_image"]),
+    );
     expect(executed).toEqual([]);
     const emptyExecute = await fetch(new URL("/api/server/cleanup/execute", server.url), {
       method: "POST",

@@ -109,15 +109,15 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
       imageTag,
       name,
       envs,
-      ports = [],
-      restartPolicy = "unless-stopped",
-      limits = {},
-      volumes = [],
-      _labels = {},
-      extras = {},
+      ports,
+      restartPolicy,
+      limits,
+      volumes,
+      _labels,
+      extras,
     ) => {
       ops.push(
-        `create:${imageTag}:${name}:envs=${envs.length}:ports=${ports.length}:restart=${restartPolicy}:mem=${limits.memoryLimitMb ?? "null"}:cpus=${limits.cpus ?? "null"}:volumes=${volumes.length}:cmd=${extras.command?.length ?? 0}:entrypoint=${extras.entrypoint?.length ?? 0}:files=${extras.files?.length ?? 0}`,
+        `create:${imageTag}:${name}:envs=${envs.length}:ports=${ports?.length ?? 0}:restart=${restartPolicy ?? "unless-stopped"}:mem=${limits?.memoryLimitMb ?? "null"}:cpus=${limits?.cpus ?? "null"}:volumes=${volumes?.length ?? 0}:cmd=${extras?.command?.length ?? 0}:entrypoint=${extras?.entrypoint?.length ?? 0}:files=${extras?.files?.length ?? 0}`,
       );
       return "container-1";
     },
@@ -533,8 +533,24 @@ describe("project lifecycle serialization", () => {
       "resolve:https://github.com/owner/repo:none",
       "run:create:1",
       "drain",
+      "stderr:moor is draining\n",
+      "run:finalize:1",
     ]);
     expect(sse).toContain('event: error\ndata: "moor is draining"');
+  });
+
+  test("finalizes an accepted run if the queued project disappeared", async () => {
+    const ops: string[] = [];
+    const result = await deployProject(
+      makeProject(),
+      { noCache: false },
+      makeDeps(ops, {
+        getProjectLifecycleState: () => null,
+      }),
+    );
+    if (result.kind !== "stream") throw new Error("expected accepted run");
+    expect(await readStream(result.stream)).toContain("Not found");
+    expect(ops.slice(-2)).toEqual(["stderr:Not found\n", "run:finalize:1"]);
   });
 
   test("serializes overlapping restarts for the same project", async () => {

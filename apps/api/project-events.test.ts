@@ -1,27 +1,29 @@
-// Tests for the project_events append path (#131 subsystem 2) and the two
-// centralized state writers that feed it. The append path's dedup contract is
-// load-bearing: Docker /events replays must collapse, but poll/action edges
-// must each record.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const { appendProjectEvent } = await import("./project-events");
 const { setProjectLiveState, setProjectRecordedStatus } = await import("./status-reconciler");
 
 function makeProject(name: string, status = "stopped", containerId: string | null = null): number {
-  const row = db
-    .query("INSERT INTO projects (name, status, container_id) VALUES (?, ?, ?) RETURNING id")
-    .get(name, status, containerId) as { id: number };
+  const row = requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, status, container_id) VALUES (?, ?, ?) RETURNING id",
+      )
+      .get(name, status, containerId),
+  );
   return row.id;
 }
 
 function events(projectId: number) {
   return db
-    .query("SELECT * FROM project_events WHERE project_id = ? ORDER BY id")
-    .all(projectId) as Array<{ source: string; action: string; time_nano: number | null }>;
+    .query<
+      { source: string; action: string; time_nano: number | null },
+      import("bun:sqlite").SQLQueryBindings[]
+    >("SELECT * FROM project_events WHERE project_id = ? ORDER BY id")
+    .all(projectId);
 }
 
 beforeEach(() => {
@@ -49,7 +51,7 @@ describe("appendProjectEvent — dedup contract", () => {
       timeNano: 500,
     });
     expect(first).toBe(true);
-    expect(second).toBe(false); // deduped
+    expect(second).toBe(false);
     expect(events(id)).toHaveLength(1);
   });
 
@@ -83,9 +85,16 @@ describe("appendProjectEvent — dedup contract", () => {
       timeNano: 1,
       raw: { Type: "container", Action: "oom" },
     });
-    const row = db.query("SELECT raw_json FROM project_events WHERE project_id = ?").get(id) as {
-      raw_json: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            raw_json: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT raw_json FROM project_events WHERE project_id = ?")
+        .get(id),
+    );
     expect(JSON.parse(row.raw_json)).toEqual({ Type: "container", Action: "oom" });
   });
 });
@@ -93,23 +102,28 @@ describe("appendProjectEvent — dedup contract", () => {
 describe("setProjectLiveState — writes live_* and emits poll event on change", () => {
   test("emits live:<status> only when live_status actually changes", () => {
     const id = makeProject("p1");
-    // first observation: null -> running is a change, records one event
+
     setProjectLiveState(id, "abc", "running", null);
-    // repeat running: no change, no new event
+
     setProjectLiveState(id, "abc", "running", null);
-    // transition to error: change, records
+
     setProjectLiveState(id, "abc", "error", 137);
 
     const evs = events(id);
     expect(evs.map((e) => e.action)).toEqual(["live:running", "live:error"]);
     expect(evs.every((e) => e.source === "poll")).toBe(true);
 
-    const proj = db
-      .query("SELECT live_status, live_exit_code FROM projects WHERE id = ?")
-      .get(id) as {
-      live_status: string;
-      live_exit_code: number | null;
-    };
+    const proj = requireRow(
+      db
+        .query<
+          {
+            live_status: string;
+            live_exit_code: number | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT live_status, live_exit_code FROM projects WHERE id = ?")
+        .get(id),
+    );
     expect(proj.live_status).toBe("error");
     expect(proj.live_exit_code).toBe(137);
   });
@@ -117,7 +131,13 @@ describe("setProjectLiveState — writes live_* and emits poll event on change",
   test("never mutates recorded status (#71 dual-field semantic)", () => {
     const id = makeProject("p1", "running");
     setProjectLiveState(id, "abc", "stopped", 0);
-    const proj = db.query("SELECT status FROM projects WHERE id = ?").get(id) as { status: string };
+    const proj = requireRow(
+      db
+        .query<{ status: string }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT status FROM projects WHERE id = ?",
+        )
+        .get(id),
+    );
     expect(proj.status).toBe("running");
   });
 });
@@ -126,7 +146,7 @@ describe("setProjectRecordedStatus — writes status and emits moor_action event
   test("emits status:<value> only on change, with moor_action source", () => {
     const id = makeProject("p1", "stopped");
     setProjectRecordedStatus(id, "building", null);
-    setProjectRecordedStatus(id, "building", null); // no change
+    setProjectRecordedStatus(id, "building", null);
     setProjectRecordedStatus(id, "running", "abc");
 
     const evs = events(id);
@@ -138,9 +158,16 @@ describe("setProjectRecordedStatus — writes status and emits moor_action event
     const id = makeProject("p1");
     setProjectLiveState(id, "abc", "running", null);
     setProjectRecordedStatus(id, "stopped", "abc");
-    const proj = db.query("SELECT live_status FROM projects WHERE id = ?").get(id) as {
-      live_status: string;
-    };
+    const proj = requireRow(
+      db
+        .query<
+          {
+            live_status: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT live_status FROM projects WHERE id = ?")
+        .get(id),
+    );
     expect(proj.live_status).toBe("running");
   });
 });
