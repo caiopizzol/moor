@@ -10,7 +10,7 @@ import { Terminal } from "./Terminal";
 
 type Props = {
   project: Project;
-  onUpdate: () => void;
+  onUpdate: () => Promise<void>;
   onEdit: () => void;
   onDelete: () => void;
 };
@@ -96,12 +96,12 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
         (line) => setStreamingLines((prev) => [...(prev || []), line]),
         () => {
           setStreamingLines(undefined);
-          onUpdate();
+          void onUpdate();
           setAction(null);
         },
         (err) => {
           setStreamingLines((prev) => [...(prev || []), `\nError: ${err}\n`]);
-          onUpdate();
+          void onUpdate();
           setAction(null);
         },
         noCache,
@@ -111,7 +111,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
         ...(prev || []),
         `\nError: ${e instanceof Error ? e.message : String(e)}\n`,
       ]);
-      onUpdate();
+      void onUpdate();
       setAction(null);
     }
   };
@@ -122,7 +122,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
     setAction("stopping");
     try {
       await api.projects.stop(project.id);
-      onUpdate();
+      await onUpdate();
     } catch (e) {
       alert(`Stop failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -136,10 +136,10 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
     setStreamingLines(["Restarting container...\n"]);
     try {
       await api.projects.restart(project.id);
-      onUpdate();
+      await onUpdate();
     } catch (e) {
       alert(`Restart failed: ${e instanceof Error ? e.message : String(e)}`);
-      onUpdate();
+      await onUpdate();
     } finally {
       setAction(null);
       setStreamingLines(undefined);
@@ -155,7 +155,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
       try {
         await api.projects.stop(project.id);
         setStreamingLines((prev) => [...(prev || []), "Container stopped.\n\n"]);
-        onUpdate();
+        await onUpdate();
       } catch (e) {
         alert(`Stop failed: ${e instanceof Error ? e.message : String(e)}`);
         setAction(null);
