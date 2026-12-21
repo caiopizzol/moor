@@ -12,7 +12,7 @@ import { readSSE } from "./sse";
 import { writeError } from "./log";
 import { advancedTools, coreTools } from "./tools/catalog";
 
-const profile = process.env.MOOR_MCP_PROFILE ?? "core";
+const profile = process.env.MOOR_MCP_PROFILE || "core";
 if (profile !== "core" && profile !== "full") {
   writeError('Invalid MOOR_MCP_PROFILE. Expected "core" (default) or "full".');
   process.exit(1);

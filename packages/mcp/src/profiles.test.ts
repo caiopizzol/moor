@@ -69,19 +69,7 @@ const reply = z.object({
 const toolList = z.object({ tools: z.array(z.object({ name: z.string() })) });
 
 function start(profile?: string) {
-  const requests = [
-    { id: 1, method: "tools/list" },
-    { id: 2, method: "tools/call", params: { name: "moor_status", arguments: {} } },
-    {
-      id: 3,
-      method: "tools/call",
-      params: { name: "moor_registry_credentials_list", arguments: {} },
-    },
-  ];
-  const input = requests
-    .map((request) => JSON.stringify({ jsonrpc: "2.0", ...request }))
-    .join("\n");
-  return Bun.spawnSync({
+  return Bun.spawn({
     cmd: [
       process.execPath,
       "--no-env-file",
@@ -95,21 +83,67 @@ function start(profile?: string) {
     ],
     cwd: import.meta.dir,
     env: { MOOR_URL: "https://moor.invalid", MOOR_API_KEY: "test", MOOR_MCP_PROFILE: profile },
-    stdin: Buffer.from(input + "\n"),
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
     timeout: 5000,
   });
 }
 
-for (const profile of [undefined, "core", "full"]) {
-  test(`MCP ${profile ?? "default"} profile lists and serves the expected tools`, () => {
-    const result = start(profile);
-    expect(result.stderr.toString()).toBe("");
+async function readLine(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<unknown> {
+  let text = "";
+  const decoder = new TextDecoder();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error("MCP subprocess closed before replying");
+    text += decoder.decode(value, { stream: true });
+    const newline = text.indexOf("\n");
+    if (newline !== -1) return JSON.parse(text.slice(0, newline));
+  }
+}
+
+async function runProfile(profile?: string) {
+  const child = start(profile);
+  const reader = child.stdout.getReader();
+  const replies: unknown[] = [];
+  await child.stdin.write(
+    `${JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "moor-profile-test", version: "1.0.0" },
+      },
+    })}\n`,
+  );
+  replies.push(await readLine(reader));
+  await child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+  for (const request of [
+    { id: 1, method: "tools/list" },
+    { id: 2, method: "tools/call", params: { name: "moor_status", arguments: {} } },
+    {
+      id: 3,
+      method: "tools/call",
+      params: { name: "moor_registry_credentials_list", arguments: {} },
+    },
+  ]) {
+    await child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...request })}\n`);
+    replies.push(await readLine(reader));
+  }
+  await child.stdin.end();
+  const exitCode = await child.exited;
+  const stderr = await new Response(child.stderr).text();
+  return { exitCode, replies: replies.map((item) => reply.parse(item)), stderr };
+}
+
+for (const profile of [undefined, "", "core", "full"]) {
+  test(`MCP ${profile || "default"} profile lists and serves the expected tools`, async () => {
+    const result = await runProfile(profile);
+    expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
-    const replies = result.stdout
-      .toString()
-      .trim()
-      .split("\n")
-      .map((line) => reply.parse(JSON.parse(line)));
+    const [, ...replies] = result.replies;
     const { tools } = toolList.parse(replies.find((item) => item.id === 1)?.result);
     const expected = profile === "full" ? [...core, ...advanced] : core;
     expect(tools.map((tool) => tool.name).sort()).toEqual([...expected].sort());
@@ -126,7 +160,14 @@ for (const profile of [undefined, "core", "full"]) {
 }
 
 test("invalid MCP profile fails on stderr before connecting", () => {
-  const result = start("admin");
+  const result = Bun.spawnSync({
+    cmd: [process.execPath, "--no-env-file", "-e", 'await import("./index.ts")'],
+    cwd: import.meta.dir,
+    env: { MOOR_URL: "https://moor.invalid", MOOR_API_KEY: "test", MOOR_MCP_PROFILE: "admin" },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   expect(result.exitCode).toBe(1);
   expect(result.stdout.toString()).toBe("");
   expect(result.stderr.toString()).toMatch(/MOOR_MCP_PROFILE.*core.*full/);
