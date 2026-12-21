@@ -345,6 +345,33 @@ describe("env route body validation", () => {
     ]);
   });
 
+  test("POST rejects keys that collide after trimming without changing values", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', 'old')").run(
+      project.id,
+    );
+
+    const response = await rawCall(project.id, "POST", '{"vars":{"A":"1","A ":"2"}}');
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'vars must not contain duplicate key "A"' });
+    expect(envs(project.id)).toEqual([{ key: "A", value: "old" }]);
+  });
+
+  test("DELETE by key returns 400 for malformed percent-encoding", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', '1')").run(project.id);
+    const request = new Request(`http://localhost/api/projects/${project.id}/envs/%E0%A4%A`, {
+      method: "DELETE",
+    });
+
+    const response = await handleEnvs(request, new URL(request.url));
+
+    expect(response?.status).toBe(400);
+    expect(await response?.json()).toEqual({ error: "env key is not valid URI encoding" });
+    expect(envs(project.id)).toEqual([{ key: "A", value: "1" }]);
+  });
+
   test("POST stores a __proto__ key as an ordinary variable", async () => {
     const project = insertProject();
 

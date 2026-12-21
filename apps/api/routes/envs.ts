@@ -31,7 +31,12 @@ export async function handleEnvs(
     const projectId = Number(keyMatch[1]);
     const encodedKey = keyMatch[2];
     if (encodedKey === undefined) return null;
-    const key = decodeURIComponent(encodedKey);
+    let key: string;
+    try {
+      key = decodeURIComponent(encodedKey);
+    } catch {
+      return errorResponse("env key is not valid URI encoding", 400);
+    }
     return await withProjectLifecycleLock(projectId, () => {
       db.query("DELETE FROM env_vars WHERE project_id = ? AND key = ?").run(projectId, key);
       return new Response(null, { status: 204 });
@@ -172,12 +177,15 @@ function parseMergeRequest(value: unknown): MergeEnvVarsRequest | string {
   }
   const entries = Object.entries(vars);
   if (entries.length === 0) return "vars must contain at least one environment variable";
-  if (entries.some(([key, entry]) => key.trim() === "" || typeof entry !== "string")) {
-    return "vars must contain non-empty keys and string values";
-  }
   const typedEntries: Array<[string, string]> = [];
+  const seen = new Set<string>();
   for (const [key, entry] of entries) {
-    if (typeof entry !== "string") return "vars must contain non-empty keys and string values";
+    const trimmed = key.trim();
+    if (trimmed === "" || typeof entry !== "string") {
+      return "vars must contain non-empty keys and string values";
+    }
+    if (seen.has(trimmed)) return `vars must not contain duplicate key "${trimmed}"`;
+    seen.add(trimmed);
     typedEntries.push([key, entry]);
   }
   return { vars: Object.fromEntries(typedEntries) };
