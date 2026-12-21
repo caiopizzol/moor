@@ -1,4 +1,5 @@
-import type { DeploySummary, Project } from "../../../contract/src/index";
+import type { DeploySummary } from "../../../contract/src/index";
+import type { ProjectRecord } from "../api-schemas";
 import type {
   RegisteredTool,
   StandardSchemaWithJSON,
@@ -40,7 +41,7 @@ export type SseReadResult = {
 
 export type ToolContext = {
   apiResponse: ApiResponseClient;
-  resolveProject(this: void, name: string): Promise<Project>;
+  resolveProject(this: void, name: string): Promise<ProjectRecord>;
   readErrorMessage(this: void, res: Response): Promise<string>;
   readSSE(this: void, res: Response): Promise<SseReadResult>;
 };

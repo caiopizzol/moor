@@ -632,6 +632,35 @@ describe("exec tools", () => {
     ).rejects.toThrow("Exec timed out after 1000ms. Process tree terminated");
   });
 
+  test("moor_exec_stop reports non-OK responses through the API error message", async () => {
+    const { api, server } = createHarness(registerExecTools);
+    api.on("POST", "/api/exec/3/stop", () => errorJson("Unauthorized", 401));
+
+    expect(server.call("moor_exec_stop", { run_id: 3 })).rejects.toThrow(
+      "Failed to stop run_id 3: Unauthorized",
+    );
+  });
+
+  test("moor_exec_stop renders the stop result carried by a 409 body", async () => {
+    const { api, server } = createHarness(registerExecTools);
+    api.on("POST", "/api/exec/3/stop", () =>
+      json(
+        {
+          ok: false,
+          state: "not_running",
+          killed_pid: null,
+          live_remaining: 0,
+          message: "run 3 is in state 'exited', not running",
+        },
+        { status: 409 },
+      ),
+    );
+
+    expect(toolText(await server.call("moor_exec_stop", { run_id: 3 }))).toBe(
+      "run_id=3 state=not_running run 3 is in state 'exited', not running",
+    );
+  });
+
   test("exec tools surface clear connection errors from the mocked client", async () => {
     const { server } = createHarness(registerExecTools, {
       resolveError: new Error("Cannot reach moor: connect ECONNREFUSED"),
@@ -966,15 +995,15 @@ describe("cleanup tools", () => {
     const { api, server } = createHarness(registerCleanupTools);
     api.on("POST", "/api/server/cleanup/plan", () =>
       json({
-        total_reclaimable_bytes: 10 * 1024 * 1024,
+        total_reclaimable_bytes: 2560,
         candidates: [
-          { category: "build_cache", reclaimable_bytes: 1536, label: "all" },
+          { category: "build_cache", reclaimable_bytes: 1536, label: "caution" },
           {
             category: "dangling_image",
             id: "sha256:abc",
             reclaimable_bytes: 1024,
             repo_tags: [],
-            label: "abc",
+            label: "safe",
           },
         ],
       }),
@@ -988,10 +1017,106 @@ describe("cleanup tools", () => {
       path: "/api/server/cleanup/plan",
       body: { scope: ["build_cache"] },
     });
-    expect(text).toContain("2 candidate(s), total reclaimable: 10 MB.");
-    expect(text).toContain("build_cache [all] \u2014 1.5 KB reclaimable");
-    expect(text).toContain("dangling_image [abc] id=sha256:abc 1.0 KB");
+    expect(text).toContain("2 candidate(s), total reclaimable: 2.5 KB.");
+    expect(text).toContain("build_cache [caution] \u2014 1.5 KB reclaimable");
+    expect(text).toContain("dangling_image [safe] id=sha256:abc 1.0 KB");
     expect(text).toContain("candidates_json:");
+  });
+
+  test("cleanup plan rejects a total that does not match the candidate bytes", async () => {
+    const { api, server } = createHarness(registerCleanupTools);
+    api.on("POST", "/api/server/cleanup/plan", () =>
+      json({
+        total_reclaimable_bytes: 10 * 1024 * 1024,
+        candidates: [{ category: "build_cache", reclaimable_bytes: 1536, label: "caution" }],
+      }),
+    );
+
+    expect(server.call("moor_cleanup_plan", {})).rejects.toThrow(
+      "invalid response from /api/server/cleanup/plan: total_reclaimable_bytes: does not equal the sum of candidate reclaimable_bytes",
+    );
+  });
+
+  test("cleanup plan rejects malformed candidates", async () => {
+    const { api, server } = createHarness(registerCleanupTools);
+    api.on("POST", "/api/server/cleanup/plan", () =>
+      json({
+        total_reclaimable_bytes: 1024,
+        candidates: [
+          { category: "dangling_image", id: " ", reclaimable_bytes: 1024, label: "safe" },
+        ],
+      }),
+    );
+
+    expect(server.call("moor_cleanup_plan", {})).rejects.toThrow(
+      "invalid response from /api/server/cleanup/plan: candidates.0.id: must not be empty; candidates.0.repo_tags:",
+    );
+  });
+
+  test("cleanup execute renders per-candidate results", async () => {
+    const { api, server } = createHarness(registerCleanupTools);
+    api.on("POST", "/api/server/cleanup/execute", () =>
+      json({
+        audit_id: 4,
+        total_reclaimed_bytes: 2048,
+        results: [
+          { category: "build_cache", reclaimed_bytes: 2048, error: null },
+          { category: "dangling_image", id: "sha256:abc", reclaimed_bytes: 0, error: "in use" },
+        ],
+      }),
+    );
+
+    const result = await server.call("moor_cleanup_execute", {
+      candidates: [{ category: "build_cache" }, { category: "dangling_image", id: "sha256:abc" }],
+    });
+
+    expect(toolText(result).split("\n")).toEqual([
+      "audit_id=4 total_reclaimed=2.0 KB",
+      "",
+      "build_cache: reclaimed=2.0 KB ok",
+      "dangling_image id=sha256:abc reclaimed=0 B ERROR: in use",
+    ]);
+  });
+
+  test("cleanup execute warns about partial deletion on a malformed success body", async () => {
+    const { api, server } = createHarness(registerCleanupTools);
+    api.on("POST", "/api/server/cleanup/execute", () =>
+      json({
+        audit_id: 4,
+        total_reclaimed_bytes: 2048,
+        results: [{ category: "dangling_image", id: "sha256:other", reclaimed_bytes: 2048 }],
+      }),
+    );
+
+    const call = server.call("moor_cleanup_execute", {
+      candidates: [{ category: "dangling_image", id: "sha256:abc" }],
+    });
+
+    expect(call).rejects.toThrow(
+      "invalid response from /api/server/cleanup/execute: results.0.error:",
+    );
+    expect(call).rejects.toThrow("Outcome unknown: deletion may have partially happened.");
+  });
+
+  test("cleanup execute rejects results that do not match the submitted candidates", async () => {
+    const { api, server } = createHarness(registerCleanupTools);
+    api.on("POST", "/api/server/cleanup/execute", () =>
+      json({
+        audit_id: 4,
+        total_reclaimed_bytes: 0,
+        results: [
+          { category: "dangling_image", id: "sha256:other", reclaimed_bytes: 0, error: null },
+        ],
+      }),
+    );
+
+    expect(
+      server.call("moor_cleanup_execute", {
+        candidates: [{ category: "dangling_image", id: "sha256:abc" }],
+      }),
+    ).rejects.toThrow(
+      "invalid response from /api/server/cleanup/execute: results.0: id does not match the submitted candidate. Outcome unknown",
+    );
   });
 
   test("cleanup execute requires at least one candidate", async () => {

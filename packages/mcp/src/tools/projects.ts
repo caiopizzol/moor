@@ -1,6 +1,11 @@
 import { z } from "zod";
-import { isJsonObject, type Project, validateGithubUrl } from "../../../contract/src/index";
+import { isJsonObject, validateGithubUrl } from "../../../contract/src/index";
+import { ProjectListSchema, readJsonResponse } from "../api-schemas";
 import type { ToolContext, ToolServer } from "./context";
+
+const CreatedProjectSchema = z.looseObject({ id: z.number() });
+
+const DeleteProjectSchema = z.object({ volumes_purged: z.number().optional() });
 export function registerProjectTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage, readSSE } = client;
 
@@ -14,8 +19,8 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
     async () => {
       const res = await apiResponse.get("/api/projects");
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
-      const projects = await res.json<Project[]>();
-      const summary = projects.map((p: Project) => ({
+      const projects = await readJsonResponse(res, "/api/projects", ProjectListSchema);
+      const summary = projects.map((p) => ({
         name: p.name,
         status: p.status,
         live_status: p.live_status ?? null,
@@ -155,7 +160,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
       const { volumes, ...createBody } = input;
       const res = await apiResponse.post("/api/projects", createBody);
       if (!res.ok) throw new Error(`Failed to create project: ${await readErrorMessage(res)}`);
-      const project = await res.json<{ id: number }>();
+      const project = await readJsonResponse(res, "/api/projects", CreatedProjectSchema);
 
       const volumeFailures: Array<{ name: string; error: string }> = [];
       const volumeCreated: string[] = [];
@@ -259,7 +264,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
       const p = await resolveProject(project);
       const res = await apiResponse.put(`/api/projects/${p.id}`, updates);
       if (!res.ok) throw new Error(`Failed to update project: ${await readErrorMessage(res)}`);
-      const updated: unknown = await res.json<unknown>();
+      const updated: unknown = await res.json();
       return { content: [{ type: "text", text: JSON.stringify(updated, null, 2) }] };
     },
   );
@@ -294,7 +299,8 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
         );
       }
       const qs = purge_volumes ? "?purge_volumes=true" : "";
-      const res = await apiResponse.delete(`/api/projects/${p.id}${qs}`);
+      const path = `/api/projects/${p.id}${qs}`;
+      const res = await apiResponse.delete(path);
       if (!res.ok) {
         const text = await readErrorMessage(res);
         let message = text;
@@ -310,7 +316,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
       if (res.status === 204) {
         return { content: [{ type: "text", text: `Deleted project ${p.name} (id=${p.id}).` }] };
       }
-      const body = await res.json<{ volumes_purged?: number }>();
+      const body = await readJsonResponse(res, path, DeleteProjectSchema);
       return {
         content: [
           {

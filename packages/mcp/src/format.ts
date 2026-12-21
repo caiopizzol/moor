@@ -37,7 +37,7 @@ export function deriveRunStatus(row: {
   return row.exit_code === 0 ? "success" : "failed";
 }
 
-export function deriveRunType(row: { cron_id: number | null; cron_name: string | null }): string {
+export function deriveRunType(row: { cron_id: number | null; cron_name?: string | null }): string {
   if (row.cron_name) return `cron(${row.cron_name})`;
 
   return "build_or_manual";

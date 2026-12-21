@@ -4,9 +4,10 @@ import {
   createMoorApiClient,
   type FetchLike,
   type MoorApiClient,
-  type Project,
   parseErrorMessage,
 } from "../../contract/src/index";
+import type { ProjectRecord } from "./api-schemas";
+import { resolveProjectFrom } from "./resolve-project";
 import { readSSE } from "./sse";
 import { registerCleanupTools } from "./tools/cleanup";
 import { registerCredentialTools } from "./tools/credentials";
@@ -85,13 +86,8 @@ async function readErrorMessage(res: Response): Promise<string> {
   return parseErrorMessage(text, res.status);
 }
 
-async function resolveProject(name: string): Promise<Project> {
-  const res = await apiResponse.get("/api/projects");
-  if (!res.ok) throw new Error(`Failed to list projects: ${res.status}`);
-  const projects = await res.json<Project[]>();
-  const match = projects.find((p: Project) => p.name === name || String(p.id) === name);
-  if (!match) throw new Error(`Project "${name}" not found`);
-  return match;
+function resolveProject(name: string): Promise<ProjectRecord> {
+  return resolveProjectFrom(apiResponse, name);
 }
 
 const server = new McpServer({

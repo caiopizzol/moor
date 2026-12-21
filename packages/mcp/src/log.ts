@@ -1,10 +1,26 @@
-function formatLogValue(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value instanceof Error) return value.stack ?? value.message;
+function formatObject(value: object): string {
   try {
-    return JSON.stringify(value);
+    return JSON.stringify(value) ?? Object.prototype.toString.call(value);
   } catch {
-    return String(value);
+    return Object.prototype.toString.call(value);
+  }
+}
+
+export function formatLogValue(value: unknown): string {
+  if (value instanceof Error) return value.stack ?? value.message;
+  switch (typeof value) {
+    case "string":
+      return value;
+    case "number":
+    case "boolean":
+    case "bigint":
+    case "symbol":
+    case "undefined":
+      return String(value);
+    case "function":
+      return `[Function ${value.name || "anonymous"}]`;
+    case "object":
+      return value === null ? "null" : formatObject(value);
   }
 }
 

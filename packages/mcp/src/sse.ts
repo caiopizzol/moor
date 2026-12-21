@@ -1,3 +1,4 @@
+import { DeploySummarySchema, StructuredErrorSchema } from "./api-schemas";
 import type { SseReadResult } from "./tools/context";
 
 export async function readSSE(res: Response): Promise<SseReadResult> {
@@ -27,27 +28,16 @@ export async function readSSE(res: Response): Promise<SseReadResult> {
         const data: unknown = JSON.parse(line.slice(6));
         if (currentEvent === "log" && typeof data === "string") logs += data;
         else if (currentEvent === "error" && typeof data === "string") error = data;
-        else if (currentEvent === "structured-error" && isStructuredError(data))
-          structuredError = data;
-        else if (currentEvent === "deploy" && isDeploy(data)) deploy = data;
+        else if (currentEvent === "structured-error") {
+          const parsed = StructuredErrorSchema.safeParse(data);
+          if (parsed.success) structuredError = parsed.data;
+        } else if (currentEvent === "deploy") {
+          const parsed = DeploySummarySchema.safeParse(data);
+          if (parsed.success) deploy = parsed.data;
+        }
         currentEvent = "";
       }
     }
   }
   return { logs, error, structuredError, deploy };
-}
-
-function isStructuredError(value: unknown): value is NonNullable<SseReadResult["structuredError"]> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "code" in value &&
-    typeof value.code === "string" &&
-    "message" in value &&
-    typeof value.message === "string"
-  );
-}
-
-function isDeploy(value: unknown): value is NonNullable<SseReadResult["deploy"]> {
-  return typeof value === "object" && value !== null;
 }

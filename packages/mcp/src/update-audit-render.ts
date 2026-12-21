@@ -16,9 +16,8 @@ export const MAX_LOG_TAIL_BYTES = 16384;
 
 export function shortDigest(s: string | null | undefined): string {
   if (!s) return "(none)";
-  const m = s.match(/^(?:[^@]+@)?sha256:([0-9a-f]{64})$/);
-  if (!m) return s;
-  const hex = m[1];
+  const hex = s.match(/^(?:[^@]+@)?sha256:([0-9a-f]{64})$/)?.[1];
+  if (!hex) return s;
   return `sha256:${hex.slice(0, 7)}…${hex.slice(-7)}`;
 }
 

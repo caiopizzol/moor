@@ -1,6 +1,114 @@
 import { z } from "zod";
+import { readJsonResponse } from "../api-schemas";
 import { formatBytes } from "../format";
 import type { ToolContext, ToolServer } from "./context";
+
+const PLAN_PATH = "/api/server/cleanup/plan";
+const EXECUTE_PATH = "/api/server/cleanup/execute";
+
+const BytesSchema = z.number().nonnegative();
+
+const PlanCandidateSchema = z.discriminatedUnion("category", [
+  z.object({
+    category: z.literal("build_cache"),
+    reclaimable_bytes: BytesSchema,
+    label: z.literal("caution"),
+  }),
+  z.object({
+    category: z.literal("dangling_image"),
+    id: z.string().refine((id) => id.trim().length > 0, "must not be empty"),
+    reclaimable_bytes: BytesSchema,
+    repo_tags: z.array(z.string()),
+    label: z.literal("safe"),
+  }),
+]);
+
+const PlanResponseSchema = z
+  .object({
+    candidates: z.array(PlanCandidateSchema),
+    total_reclaimable_bytes: BytesSchema,
+  })
+  .refine(
+    (plan) =>
+      plan.total_reclaimable_bytes ===
+      plan.candidates.reduce((sum, candidate) => sum + candidate.reclaimable_bytes, 0),
+    {
+      message: "does not equal the sum of candidate reclaimable_bytes",
+      path: ["total_reclaimable_bytes"],
+    },
+  );
+
+const ExecuteResultSchema = z.discriminatedUnion("category", [
+  z.object({
+    category: z.literal("build_cache"),
+    reclaimed_bytes: BytesSchema,
+    error: z.string().nullable(),
+  }),
+  z.object({
+    category: z.literal("dangling_image"),
+    id: z.string(),
+    reclaimed_bytes: BytesSchema,
+    error: z.string().nullable(),
+  }),
+]);
+
+const ExecuteResponseSchema = z
+  .object({
+    audit_id: z.number().int().positive(),
+    total_reclaimed_bytes: BytesSchema,
+    results: z.array(ExecuteResultSchema),
+  })
+  .refine(
+    (data) =>
+      data.total_reclaimed_bytes ===
+      data.results.reduce((sum, result) => sum + result.reclaimed_bytes, 0),
+    {
+      message: "does not equal the sum of result reclaimed_bytes",
+      path: ["total_reclaimed_bytes"],
+    },
+  );
+
+type ExecuteCandidate = { category: "build_cache" } | { category: "dangling_image"; id: string };
+
+function executeResultsMismatch(
+  candidates: ExecuteCandidate[],
+  data: z.infer<typeof ExecuteResponseSchema>,
+): string | null {
+  if (data.results.length !== candidates.length) {
+    return `results has ${data.results.length} entries for ${candidates.length} submitted candidate(s)`;
+  }
+  for (const [i, result] of data.results.entries()) {
+    const candidate = candidates[i];
+    if (!candidate || result.category !== candidate.category) {
+      return `results.${i}: category does not match the submitted candidate`;
+    }
+    if (
+      result.category === "dangling_image" &&
+      candidate.category === "dangling_image" &&
+      result.id !== candidate.id
+    ) {
+      return `results.${i}: id does not match the submitted candidate`;
+    }
+  }
+  return null;
+}
+async function readExecuteResponse(
+  res: Response,
+  candidates: ExecuteCandidate[],
+): Promise<z.infer<typeof ExecuteResponseSchema>> {
+  try {
+    const data = await readJsonResponse(res, EXECUTE_PATH, ExecuteResponseSchema);
+    const mismatch = executeResultsMismatch(candidates, data);
+    if (mismatch) throw new Error(`invalid response from ${EXECUTE_PATH}: ${mismatch}`);
+    return data;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw new Error(
+      `${message}. Outcome unknown: deletion may have partially happened. Inspect the server (moor_stats, moor_cleanup_plan) before retrying.`,
+    );
+  }
+}
+
 export function registerCleanupTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, readErrorMessage } = client;
 
@@ -18,21 +126,9 @@ export function registerCleanupTools(this: void, server: ToolServer, client: Too
       }),
     },
     async ({ scope }) => {
-      const res = await apiResponse.post("/api/server/cleanup/plan", { scope });
+      const res = await apiResponse.post(PLAN_PATH, { scope });
       if (!res.ok) throw new Error(`plan failed: ${res.status} ${await readErrorMessage(res)}`);
-      const data = await res.json<{
-        candidates: Array<
-          | { category: "build_cache"; reclaimable_bytes: number; label: string }
-          | {
-              category: "dangling_image";
-              id: string;
-              reclaimable_bytes: number;
-              repo_tags: string[];
-              label: string;
-            }
-        >;
-        total_reclaimable_bytes: number;
-      }>();
+      const data = await readJsonResponse(res, PLAN_PATH, PlanResponseSchema);
       if (data.candidates.length === 0) {
         return { content: [{ type: "text", text: "Nothing to clean up." }] };
       }
@@ -80,21 +176,9 @@ export function registerCleanupTools(this: void, server: ToolServer, client: Too
       }),
     },
     async ({ candidates }) => {
-      const res = await apiResponse.post("/api/server/cleanup/execute", { candidates });
+      const res = await apiResponse.post(EXECUTE_PATH, { candidates });
       if (!res.ok) throw new Error(`execute failed: ${res.status} ${await readErrorMessage(res)}`);
-      const data = await res.json<{
-        audit_id: number;
-        total_reclaimed_bytes: number;
-        results: Array<
-          | { category: "build_cache"; reclaimed_bytes: number; error: string | null }
-          | {
-              category: "dangling_image";
-              id: string;
-              reclaimed_bytes: number;
-              error: string | null;
-            }
-        >;
-      }>();
+      const data = await readExecuteResponse(res, candidates);
       const lines = [
         `audit_id=${data.audit_id} total_reclaimed=${formatBytes(data.total_reclaimed_bytes)}`,
         "",

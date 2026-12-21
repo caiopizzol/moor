@@ -8,10 +8,14 @@ export function tailUtf8(
   if (maxBytes === 0) return { tail: "", storedBytes, trimmed: true };
 
   let start = storedBytes - maxBytes;
-  while (start < storedBytes && (bytes[start] & 0xc0) === 0x80) start++;
+  while (isContinuationByte(bytes[start])) start++;
   return {
     tail: new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(start)),
     storedBytes,
     trimmed: true,
   };
+}
+
+function isContinuationByte(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80;
 }

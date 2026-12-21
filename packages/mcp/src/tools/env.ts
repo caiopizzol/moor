@@ -1,12 +1,44 @@
 import { z } from "zod";
+import { readJsonResponse } from "../api-schemas";
 import {
   CRON_TIMEOUT_MAX_MS,
   CRON_TIMEOUT_MIN_MS,
+  type DeleteEnvVarsResponse,
   isJsonObject,
   type MergeEnvVarsResponse,
   validateCronSchedule,
 } from "../../../contract/src/index";
 import type { ToolContext, ToolServer } from "./context";
+
+const EnvListSchema = z.array(z.object({ key: z.string(), value: z.string() }));
+
+const MergeEnvVarsSchema: z.ZodType<MergeEnvVarsResponse> = z.object({
+  updated_keys: z.array(z.string()),
+  restarted: z.boolean(),
+});
+
+const DeleteEnvVarsSchema: z.ZodType<DeleteEnvVarsResponse> = z.object({
+  deleted_keys: z.array(z.string()),
+  missing_keys: z.array(z.string()),
+  restarted: z.boolean(),
+});
+
+const VolumeSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  target: z.string(),
+  docker_name: z.string(),
+});
+
+const DeleteVolumeSchema = z.object({ docker_name: z.string(), message: z.string() });
+
+const ProjectFileSchema = z.object({
+  id: z.number(),
+  path: z.string(),
+  mode: z.string(),
+  source: z.string(),
+  env_ref: z.string().nullable(),
+});
 export function registerEnvTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage } = client;
 
@@ -21,14 +53,13 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     },
     async ({ project }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.get(`/api/projects/${p.id}/envs`);
+      const path = `/api/projects/${p.id}/envs`;
+      const res = await apiResponse.get(path);
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
-      const vars = await res.json<{ key: string; value: string }[]>();
+      const vars = await readJsonResponse(res, path, EnvListSchema);
       if (vars.length === 0)
         return { content: [{ type: "text", text: "No environment variables set." }] };
-      const text = vars
-        .map((v: { key: string; value: string }) => `${v.key}=${v.value}`)
-        .join("\n");
+      const text = vars.map((v) => `${v.key}=${v.value}`).join("\n");
       return { content: [{ type: "text", text }] };
     },
   );
@@ -48,9 +79,10 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     },
     async ({ project, vars }) => {
       const p = await resolveProject(project);
-      const setRes = await apiResponse.post(`/api/projects/${p.id}/envs`, { vars });
+      const path = `/api/projects/${p.id}/envs`;
+      const setRes = await apiResponse.post(path, { vars });
       if (!setRes.ok) throw new Error(`Failed to set envs: ${await readErrorMessage(setRes)}`);
-      const result = await setRes.json<MergeEnvVarsResponse>();
+      const result = await readJsonResponse(setRes, path, MergeEnvVarsSchema);
       const text = `Set ${result.updated_keys.join(", ")} on ${p.name}.${result.restarted ? " Container restarted." : ""}`;
 
       return { content: [{ type: "text", text }] };
@@ -88,7 +120,7 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
         ...(timeout_ms === undefined ? {} : { timeout_ms }),
       });
       if (!res.ok) throw new Error(`Failed to create cron: ${await readErrorMessage(res)}`);
-      const cron: unknown = await res.json<unknown>();
+      const cron: unknown = await res.json();
       return { content: [{ type: "text", text: JSON.stringify(cron, null, 2) }] };
     },
   );
@@ -124,7 +156,7 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
       }
       const res = await apiResponse.put(`/api/crons/${cron_id}`, body);
       if (!res.ok) throw new Error(`Failed to update cron: ${await readErrorMessage(res)}`);
-      const cron: unknown = await res.json<unknown>();
+      const cron: unknown = await res.json();
       return { content: [{ type: "text", text: JSON.stringify(cron, null, 2) }] };
     },
   );
@@ -185,7 +217,8 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     async ({ project, keys }) => {
       const p = await resolveProject(project);
 
-      const res = await apiResponse.post(`/api/projects/${p.id}/envs/delete`, { keys });
+      const path = `/api/projects/${p.id}/envs/delete`;
+      const res = await apiResponse.post(path, { keys });
       if (!res.ok) {
         const detail = await res.text();
         throw new Error(`Failed to delete envs: ${detail || `HTTP ${res.status}`}`);
@@ -194,7 +227,7 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
         deleted_keys: toDelete,
         restarted,
         missing_keys: missing,
-      } = await res.json<import("../../../contract/src/index").DeleteEnvVarsResponse>();
+      } = await readJsonResponse(res, path, DeleteEnvVarsSchema);
       let text = toDelete.length
         ? `Deleted ${toDelete.join(", ")} from ${p.name}.`
         : `No matching keys on ${p.name}.`;
@@ -218,22 +251,15 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     },
     async ({ project }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.get(`/api/projects/${p.id}/volumes`);
+      const path = `/api/projects/${p.id}/volumes`;
+      const res = await apiResponse.get(path);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const rows = await res.json<
-        Array<{
-          id: number;
-          name: string;
-          target: string;
-          docker_name: string;
-        }>
-      >();
+      const rows = await readJsonResponse(res, path, z.array(VolumeSchema));
       if (rows.length === 0) {
         return { content: [{ type: "text", text: `No volumes attached to ${p.name}.` }] };
       }
       const lines = rows.map(
-        (v: { id: number; name: string; target: string; docker_name: string }) =>
-          `id=${v.id}  name=${v.name}  target=${v.target}  docker_name=${v.docker_name}`,
+        (v) => `id=${v.id}  name=${v.name}  target=${v.target}  docker_name=${v.docker_name}`,
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },
@@ -259,14 +285,10 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     },
     async ({ project, name, target }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.post(`/api/projects/${p.id}/volumes`, { name, target });
+      const path = `/api/projects/${p.id}/volumes`;
+      const res = await apiResponse.post(path, { name, target });
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const created = await res.json<{
-        id: number;
-        name: string;
-        target: string;
-        docker_name: string;
-      }>();
+      const created = await readJsonResponse(res, path, VolumeSchema);
       return {
         content: [
           {
@@ -291,10 +313,11 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     },
     async ({ project, volume_id }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.delete(`/api/projects/${p.id}/volumes/${volume_id}`);
+      const path = `/api/projects/${p.id}/volumes/${volume_id}`;
+      const res = await apiResponse.delete(path);
       if (res.status === 404) throw new Error(`Volume ${volume_id} not found on project ${p.name}`);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const body = await res.json<{ docker_name: string; message: string }>();
+      const body = await readJsonResponse(res, path, DeleteVolumeSchema);
       return { content: [{ type: "text", text: body.message }] };
     },
   );
@@ -335,15 +358,10 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
       if (content !== undefined) body.content = content;
       if (env_ref !== undefined) body.env_ref = env_ref;
       if (mode !== undefined) body.mode = mode;
-      const res = await apiResponse.post(`/api/projects/${p.id}/files`, body);
+      const filesPath = `/api/projects/${p.id}/files`;
+      const res = await apiResponse.post(filesPath, body);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const saved = await res.json<{
-        id: number;
-        path: string;
-        mode: string;
-        source: string;
-        env_ref: string | null;
-      }>();
+      const saved = await readJsonResponse(res, filesPath, ProjectFileSchema);
       const verb = res.status === 201 ? "Added" : "Updated";
       return {
         content: [
@@ -368,22 +386,15 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     },
     async ({ project }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.get(`/api/projects/${p.id}/files`);
+      const path = `/api/projects/${p.id}/files`;
+      const res = await apiResponse.get(path);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const rows = await res.json<
-        Array<{
-          id: number;
-          path: string;
-          mode: string;
-          source: string;
-          env_ref: string | null;
-        }>
-      >();
+      const rows = await readJsonResponse(res, path, z.array(ProjectFileSchema));
       if (rows.length === 0) {
         return { content: [{ type: "text", text: `No files configured for ${p.name}.` }] };
       }
       const lines = rows.map(
-        (f: { id: number; path: string; mode: string; source: string; env_ref: string | null }) =>
+        (f) =>
           `id=${f.id}  path=${f.path}  mode=${f.mode}  source=${f.source}${f.env_ref ? `  env_ref=${f.env_ref}` : ""}`,
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };
