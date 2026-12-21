@@ -93,9 +93,7 @@ function ScheduleBuilder({ onApply }: { onApply: (expr: string) => void }) {
 
   const toggleDay = (d: number) =>
     setDays((prev) =>
-      prev.includes(d)
-        ? prev.filter((x) => x !== d)
-        : [...prev, d].sort((a, b) => String(a).localeCompare(String(b))),
+      prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort((a, b) => a - b),
     );
 
   const buildExpr = (): string => {

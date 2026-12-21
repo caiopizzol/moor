@@ -206,7 +206,6 @@ export function ProjectModal({ project, onClose, onSave }: Props) {
           </div>
         )}
 
-        {}
         <div
           style={{
             height: 1,
@@ -264,7 +263,6 @@ export function ProjectModal({ project, onClose, onSave }: Props) {
           </label>
         </div>
 
-        {}
         <div
           style={{
             height: 1,

@@ -181,7 +181,6 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
 
   return (
     <div className="detail">
-      {}
       <div className="project-card">
         <div className="project-card-top">
           <div>
@@ -330,7 +329,6 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
         )}
       </div>
 
-      {}
       <div className="section">
         <div className="log-tabs">
           <button
