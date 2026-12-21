@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 type Props = { projectId: number };
@@ -16,15 +16,20 @@ export function EnvVars({ projectId }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
+  const latestLoad = useRef(0);
+
   const load = useCallback(async () => {
+    const request = ++latestLoad.current;
     setLoaded(false);
+    setLoadError(null);
     try {
       const data = await api.envs.list(projectId);
+      if (request !== latestLoad.current) return;
       setRows(data.map((e) => ({ id: makeId(), key: e.key, value: e.value })));
       setDirty(false);
-      setLoadError(null);
       setLoaded(true);
     } catch (e) {
+      if (request !== latestLoad.current) return;
       setLoadError(e instanceof Error ? e.message : String(e));
     }
   }, [projectId]);
