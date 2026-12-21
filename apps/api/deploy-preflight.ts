@@ -125,15 +125,17 @@ export function createDeployPreflightPlan(
     }
   }
 
-  const hasGithubSource = typeof input.github_url === "string";
-  const hasDockerSource = typeof input.docker_image === "string";
-  const effectiveGithubUrl = hasGithubSource
-    ? input.github_url
+  const requestedGithubUrl = input.github_url;
+  const requestedDockerImage = input.docker_image;
+  const hasGithubSource = typeof requestedGithubUrl === "string";
+  const hasDockerSource = typeof requestedDockerImage === "string";
+  const effectiveGithubUrl: string | undefined = hasGithubSource
+    ? requestedGithubUrl
     : hasDockerSource
       ? undefined
       : (existing?.github_url ?? undefined);
-  const effectiveDockerImage = hasDockerSource
-    ? input.docker_image
+  const effectiveDockerImage: string | undefined = hasDockerSource
+    ? requestedDockerImage
     : hasGithubSource
       ? undefined
       : (existing?.docker_image ?? undefined);
