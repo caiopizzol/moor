@@ -3,6 +3,7 @@ import { requestProjects } from "../project-response";
 import {
   type CommandOutput,
   defaultCommandOutput,
+  formatResponseError,
   isRecord,
   requestJson,
   writeError,
@@ -141,7 +142,11 @@ export async function logsCommand(
     } catch {
       continue;
     }
-    if (!res.ok) continue;
+    if (!res.ok) {
+      if (res.status >= 500) continue;
+      output.stderr(`${await formatResponseError(res, parsed.json, "Failed to get logs")}\n`);
+      return 1;
+    }
     let body: unknown;
     try {
       body = await res.json();

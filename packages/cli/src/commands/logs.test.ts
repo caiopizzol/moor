@@ -182,6 +182,7 @@ describe("logs command", () => {
       const exitCode = await logsCommand(["api", "-f"], {
         ...capture.output,
         wait: async (ms) => {
+          if (waits.length >= 3) throw new Error("Unexpected extra poll");
           waits.push(ms);
         },
       });
@@ -199,6 +200,44 @@ describe("logs command", () => {
         "/api/projects/7/logs?since=50",
       ]);
     }
+  });
+
+  test("follow retries server errors and exits on client errors", async () => {
+    const polls = [
+      Response.json({ error: "busy" }, { status: 503 }),
+      Response.json({ logs: "next\n", lastTimestamp: 50, state: "ok" }),
+      Response.json({ error: "Not found" }, { status: 404 }),
+    ];
+    const requests = configureClient((url) => {
+      if (url.pathname === "/api/projects") return Response.json([{ id: 7, name: "api" }]);
+      if (url.searchParams.has("tail")) {
+        return Response.json({ logs: "ready\n", lastTimestamp: 42, state: "ok" });
+      }
+      const next = polls.shift();
+      if (!next) throw new Error("Unexpected extra poll");
+      return next;
+    });
+    const capture = captureOutput();
+    const waits: number[] = [];
+
+    const exitCode = await logsCommand(["api", "-f"], {
+      ...capture.output,
+      wait: async (ms) => {
+        if (waits.length >= 3) throw new Error("Unexpected extra poll");
+        waits.push(ms);
+      },
+    });
+
+    expect(exitCode).toBe(1);
+    expect(capture.stdout).toEqual(["ready\n", "next\n"]);
+    expect(capture.stderr).toEqual(["Error: Failed to get logs: Not found\n"]);
+    expect(requests.map((request) => request.path)).toEqual([
+      "/api/projects",
+      "/api/projects/7/logs?tail=100",
+      "/api/projects/7/logs?since=42",
+      "/api/projects/7/logs?since=42",
+      "/api/projects/7/logs?since=50",
+    ]);
   });
 
   test("human logs reject a malformed initial payload", async () => {
