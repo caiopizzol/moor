@@ -20,12 +20,9 @@ export function createFrameParser(cb: FrameCallbacks): (chunk: Uint8Array) => vo
         state.have += take;
         i += take;
         if (state.have === 8) {
-          const type = state.bytes[0];
-          const size =
-            (state.bytes[4] << 24) |
-            (state.bytes[5] << 16) |
-            (state.bytes[6] << 8) |
-            state.bytes[7];
+          const header = new DataView(state.bytes.buffer);
+          const type = header.getUint8(0);
+          const size = header.getUint32(4);
           state = { phase: "payload", type, remaining: size };
         }
       } else {

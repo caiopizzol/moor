@@ -4,6 +4,7 @@ import type { DiscoveryResult, MountRecord } from "./compose-context";
 import { discoverComposeContext } from "./compose-context";
 import { DEFAULT_KEEP_BACKUPS, defaultBackupDir, runBackup } from "./db-backup";
 import { SOCKET as SOCKET_PATH } from "./docker";
+import { readJsonValue } from "./http";
 import { disableDrain, enableDrain } from "./drain";
 import {
   finalizeAudit,
@@ -241,7 +242,7 @@ export async function applyUpdate(
   };
 
   const post = await deps.getStatus();
-  const stillActive: Record<string, number> = {
+  const stillActive = {
     builds_in_flight: post.active_work.builds_in_flight,
     execs_in_flight: post.active_work.execs_in_flight,
     crons_in_flight: post.active_work.crons_in_flight,
@@ -427,19 +428,23 @@ async function dockerCreateAndStart(opts: RespawnerLaunchOpts): Promise<string> 
   if (!createRes.ok) {
     throw new Error(`create ${name}: HTTP ${createRes.status} ${await createRes.text()}`);
   }
-  const created = await createRes.json<{ Id: string }>();
+  const created = await readJsonValue(createRes);
+  if (!isRecord(created) || typeof created.Id !== "string" || created.Id === "") {
+    throw new Error(`create ${name}: Docker response missing string field Id`);
+  }
+  const containerId = created.Id;
 
-  const startRes = await fetch(`http://localhost/v1.44/containers/${created.Id}/start`, {
+  const startRes = await fetch(`http://localhost/v1.44/containers/${containerId}/start`, {
     method: "POST",
     unix: SOCKET_PATH,
     signal: AbortSignal.timeout(10_000),
   });
   if (!startRes.ok) {
     throw new Error(
-      `start ${created.Id.slice(0, 12)}: HTTP ${startRes.status} ${await startRes.text()}`,
+      `start ${containerId.slice(0, 12)}: HTTP ${startRes.status} ${await startRes.text()}`,
     );
   }
-  return created.Id;
+  return containerId;
 }
 
 export const realLaunchRespawner: RespawnerLauncher = async (opts) => {

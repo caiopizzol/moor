@@ -52,6 +52,55 @@ function requiredNumber(value: unknown, field: string): number {
   return value[field];
 }
 
+type DockerFrame = { streamType: number; payload: Uint8Array };
+
+function splitDockerFrames(raw: Uint8Array): DockerFrame[] {
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const frames: DockerFrame[] = [];
+  let offset = 0;
+  while (offset + 8 <= raw.length) {
+    const streamType = view.getUint8(offset);
+    const size = view.getUint32(offset + 4);
+    offset += 8;
+    frames.push({ streamType, payload: raw.slice(offset, offset + size) });
+    offset += size;
+  }
+  return frames;
+}
+
+function decodeExecFrames(raw: Uint8Array): { stdout: string; stderr: string } {
+  const decoder = new TextDecoder();
+  let stdout = "";
+  let stderr = "";
+  for (const frame of splitDockerFrames(raw)) {
+    const chunk = decoder.decode(frame.payload);
+    if (frame.streamType === 1) stdout += chunk;
+    else if (frame.streamType === 2) stderr += chunk;
+  }
+  return { stdout, stderr };
+}
+
+async function inspectExecExitCode(execId: string): Promise<number | null> {
+  const res = await dockerFetch(`/v1.44/exec/${execId}/json`);
+  if (!res.ok) {
+    throw new Error(`Exec inspect failed: ${res.status} ${await res.text()}`);
+  }
+  const inspect = await readJsonValue(res);
+  if (
+    !isJsonObject(inspect) ||
+    !(typeof inspect.ExitCode === "number" || inspect.ExitCode === null)
+  ) {
+    throw new Error("Exec inspect returned an invalid payload");
+  }
+  return inspect.ExitCode;
+}
+
+async function requiredExecExitCode(execId: string): Promise<number> {
+  const exitCode = await inspectExecExitCode(execId);
+  if (exitCode === null) throw new Error(`Exec ${execId} finished without an exit code`);
+  return exitCode;
+}
+
 function requiredBoolean(value: unknown, field: string): boolean {
   if (!isJsonObject(value) || typeof value[field] !== "boolean") {
     throw new Error(`Docker response missing boolean field ${field}`);
@@ -620,24 +669,8 @@ async function execRaw(
   });
   if (!start.ok) throw new Error(`Exec start failed: ${await start.text()}`);
 
-  const raw = new Uint8Array(await start.arrayBuffer());
-  let stdout = "";
-  let stderr = "";
-  const decoder = new TextDecoder();
-  let offset = 0;
-  while (offset + 8 <= raw.length) {
-    const streamType = raw[offset];
-    const size =
-      (raw[offset + 4] << 24) | (raw[offset + 5] << 16) | (raw[offset + 6] << 8) | raw[offset + 7];
-    offset += 8;
-    const chunk = decoder.decode(raw.slice(offset, offset + size));
-    if (streamType === 1) stdout += chunk;
-    else if (streamType === 2) stderr += chunk;
-    offset += size;
-  }
-
-  const inspect = await readJsonValue(await dockerFetch(`/v1.44/exec/${Id}/json`));
-  return { stdout, stderr, exitCode: requiredNumber(inspect, "ExitCode") };
+  const { stdout, stderr } = decodeExecFrames(new Uint8Array(await start.arrayBuffer()));
+  return { stdout, stderr, exitCode: await requiredExecExitCode(Id) };
 }
 
 export async function execInContainer(
@@ -713,27 +746,8 @@ export async function execInContainer(
     const raw = new Uint8Array(await startRes.arrayBuffer());
     if (timedOut) throw await timeoutError();
 
-    let stdout = "";
-    let stderr = "";
-    const decoder = new TextDecoder();
-    let offset = 0;
-    while (offset + 8 <= raw.length) {
-      const streamType = raw[offset];
-      const size =
-        (raw[offset + 4] << 24) |
-        (raw[offset + 5] << 16) |
-        (raw[offset + 6] << 8) |
-        raw[offset + 7];
-      offset += 8;
-      const chunk = decoder.decode(raw.slice(offset, offset + size));
-      if (streamType === 1) stdout += chunk;
-      else if (streamType === 2) stderr += chunk;
-      offset += size;
-    }
-
-    const inspectRes = await dockerFetch(`/v1.44/exec/${Id}/json`);
-    const inspect = await readJsonValue(inspectRes);
-    return { exitCode: requiredNumber(inspect, "ExitCode"), stdout, stderr };
+    const { stdout, stderr } = decodeExecFrames(raw);
+    return { exitCode: await requiredExecExitCode(Id), stdout, stderr };
   } catch (e) {
     if (timedOut) throw await timeoutError();
     throw e;
@@ -800,16 +814,9 @@ export async function execInContainerStreaming(
     const parser = createFrameParser(callbacks);
     const reader = startRes.body?.getReader();
     if (!reader) {
-      const inspectRes = await dockerFetch(`/v1.44/exec/${Id}/json`);
-      const inspect = await readJsonValue(inspectRes);
+      const exitCode = await inspectExecExitCode(Id);
       cleanCompletion = true;
-      return {
-        exitCode:
-          isJsonObject(inspect) &&
-          (typeof inspect.ExitCode === "number" || inspect.ExitCode === null)
-            ? inspect.ExitCode
-            : null,
-      };
+      return { exitCode };
     }
 
     try {
@@ -823,15 +830,9 @@ export async function execInContainerStreaming(
       throw e;
     }
 
-    const inspectRes = await dockerFetch(`/v1.44/exec/${Id}/json`);
-    const inspect = await readJsonValue(inspectRes);
+    const exitCode = await inspectExecExitCode(Id);
     cleanCompletion = true;
-    return {
-      exitCode:
-        isJsonObject(inspect) && (typeof inspect.ExitCode === "number" || inspect.ExitCode === null)
-          ? inspect.ExitCode
-          : null,
-    };
+    return { exitCode };
   } finally {
     trackedExecs.delete(Id);
     if (cleanCompletion) {
@@ -867,24 +868,20 @@ export function parseDockerLogsBody(
 ): { logs: string; lastTimestamp: number } {
   const decoder = new TextDecoder();
   let output = "";
-  let offset = 0;
-
-  while (offset + 8 <= raw.length) {
-    const size =
-      (raw[offset + 4] << 24) | (raw[offset + 5] << 16) | (raw[offset + 6] << 8) | raw[offset + 7];
-    offset += 8;
-    output += decoder.decode(raw.slice(offset, offset + size));
-    offset += size;
+  for (const frame of splitDockerFrames(raw)) {
+    output += decoder.decode(frame.payload);
   }
 
   let lastTimestamp = sinceParam || 0;
   const lines = output.split("\n");
   const cleaned = lines.map((line) => {
     const match = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z)\s(.*)/);
-    if (match) {
-      const ts = Math.ceil(new Date(match[1]).getTime() / 1000);
+    const stamp = match?.[1];
+    const message = match?.[2];
+    if (stamp !== undefined && message !== undefined) {
+      const ts = Math.ceil(new Date(stamp).getTime() / 1000);
       if (ts > lastTimestamp) lastTimestamp = ts;
-      return match[2];
+      return message;
     }
     return line;
   });

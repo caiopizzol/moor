@@ -28,7 +28,7 @@ export function normalizeDockerEvent(raw: unknown): NormalizedDockerEvent | null
   const ev = raw;
   const actor = isRecord(ev.Actor) ? ev.Actor : undefined;
   if (ev.Type !== "container") return null;
-  const action = typeof ev.Action === "string" ? ev.Action.split(":")[0].trim() : "";
+  const action = typeof ev.Action === "string" ? (ev.Action.split(":")[0] ?? "").trim() : "";
   if (!RECORDED_ACTIONS.has(action)) return null;
   const containerId = actor?.ID;
   if (typeof containerId !== "string" || containerId === "") return null;

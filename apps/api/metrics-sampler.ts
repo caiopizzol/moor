@@ -1,7 +1,13 @@
 import { writeLog } from "./log";
-import { type DockerStatsPayload, extractRawSample, isStoppedPayload } from "./container-stats";
+import {
+  type DockerStatsPayload,
+  extractRawSample,
+  isStoppedPayload,
+  parseDockerStatsPayload,
+} from "./container-stats";
 import db from "./db";
 import { SOCKET as SOCKET_PATH } from "./docker";
+import { readJsonValue } from "./http";
 
 const SAMPLE_INTERVAL_MS = 60_000;
 const STATS_TIMEOUT_MS = 10_000;
@@ -24,7 +30,8 @@ export const realStatsFetch: StatsFetcher = async (containerId) => {
     );
     if (res.status === 404) return { ok: false, status: "missing" };
     if (!res.ok) return { ok: false, status: "docker_error" };
-    const payload = await res.json<DockerStatsPayload>();
+    const payload = parseDockerStatsPayload(await readJsonValue(res));
+    if (!payload) return { ok: false, status: "docker_error" };
     if (isStoppedPayload(payload)) return { ok: false, status: "stopped" };
     return { ok: true, payload };
   } catch {

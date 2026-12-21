@@ -57,6 +57,8 @@ export function parseKillResult(stdout: string): { sentTo: string | null; live: 
   const trimmed = stdout.trim();
   if (trimmed === "no-pid" || trimmed === "") return { sentTo: null, live: 0 };
   const m = trimmed.match(/^kill-sent-(\d+);live=(\d+)$/);
-  if (!m) return { sentTo: null, live: 0 };
-  return { sentTo: m[1], live: Number.parseInt(m[2], 10) };
+  const pid = m?.[1];
+  const live = m?.[2];
+  if (pid === undefined || live === undefined) return { sentTo: null, live: 0 };
+  return { sentTo: pid, live: Number.parseInt(live, 10) };
 }

@@ -79,12 +79,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isMarkerState(value: unknown): value is MarkerState {
-  return (
-    value === "success" ||
-    value === "rolled_back" ||
-    value === "rollback_failed" ||
-    value === "failed"
-  );
+  return ACCEPTED_MARKER_STATES.some((state) => state === value);
 }
 
 function quarantine(filePath: string, reason: string): string {

@@ -1,7 +1,7 @@
 import { writeLog } from "./log";
 import db from "./db";
 import { SOCKET as SOCKET_PATH } from "./docker";
-import { errorResponse } from "./http";
+import { errorResponse, isJsonObject, readJsonValue } from "./http";
 import { appendProjectEvent } from "./project-events";
 
 const INTERVAL_MS = 30_000;
@@ -31,6 +31,14 @@ export function parseContainerState(state: ContainerState): {
   return { live_status: "error", live_exit_code: exitCode };
 }
 
+export function readContainerState(value: unknown): ContainerState | null {
+  if (!isJsonObject(value) || typeof value.Running !== "boolean") return null;
+  const state: ContainerState = { Running: value.Running };
+  if (typeof value.ExitCode === "number") state.ExitCode = value.ExitCode;
+  if (typeof value.OOMKilled === "boolean") state.OOMKilled = value.OOMKilled;
+  return state;
+}
+
 export type InspectResult =
   | { ok: true; state: ContainerState }
   | { ok: false; kind: "missing" }
@@ -48,8 +56,12 @@ export const realInspect: Inspector = async (containerId: string) => {
     if (!res.ok) {
       return { ok: false, kind: "error", message: `inspect ${res.status}` };
     }
-    const data = await res.json<{ State: ContainerState }>();
-    return { ok: true, state: data.State };
+    const data = await readJsonValue(res);
+    const state = isJsonObject(data) ? readContainerState(data.State) : null;
+    if (!state) {
+      return { ok: false, kind: "error", message: "inspect returned no valid State object" };
+    }
+    return { ok: true, state };
   } catch (e) {
     return {
       ok: false,

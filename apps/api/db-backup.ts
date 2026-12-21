@@ -86,9 +86,8 @@ export function getLatestBackupInfo(dir: string = trySafeBackupDir()): {
   location: string | null;
 } {
   if (dir === "") return { last_backup_at: null, age_seconds: null, location: null };
-  const list = listBackups(dir);
-  if (list.length === 0) return { last_backup_at: null, age_seconds: null, location: null };
-  const latest = list[0];
+  const [latest] = listBackups(dir);
+  if (!latest) return { last_backup_at: null, age_seconds: null, location: null };
   return {
     last_backup_at: new Date(latest.mtimeMs).toISOString(),
     age_seconds: Math.floor((Date.now() - latest.mtimeMs) / 1000),

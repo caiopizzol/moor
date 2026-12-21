@@ -108,23 +108,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function dockerJson<T>(path: string): Promise<T> {
+async function dockerJson(path: string): Promise<unknown> {
   const res = await fetch(`http://localhost${path}`, {
     unix: SOCKET_PATH,
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) throw new Error(`docker ${path} -> ${res.status}`);
-  return await res.json<T>();
+  return await res.json();
 }
 
-type ContainerInspect = {
-  Image: string;
-  State: { StartedAt: string };
-};
-
-type ImageInspect = {
-  RepoDigests?: string[];
-};
+function readRepoDigests(image: unknown): string[] | null {
+  if (!isRecord(image) || !Array.isArray(image.RepoDigests)) return null;
+  return image.RepoDigests.filter((d): d is string => typeof d === "string");
+}
 
 export async function getCurrentImageInfo(): Promise<{
   image_id: string | null;
@@ -136,14 +132,18 @@ export async function getCurrentImageInfo(): Promise<{
     return { image_id: null, repo_digest: null, started_at: "" };
   }
   try {
-    const container = await dockerJson<ContainerInspect>(`/v1.44/containers/${hostname}/json`);
+    const container = await dockerJson(`/v1.44/containers/${hostname}/json`);
+    if (!isRecord(container) || typeof container.Image !== "string") {
+      return { image_id: null, repo_digest: null, started_at: "" };
+    }
     const imageId = container.Image;
-    const startedAt = container.State?.StartedAt ?? "";
+    const state = container.State;
+    const startedAt = isRecord(state) && typeof state.StartedAt === "string" ? state.StartedAt : "";
     try {
-      const image = await dockerJson<ImageInspect>(`/v1.44/images/${imageId}/json`);
+      const image = await dockerJson(`/v1.44/images/${imageId}/json`);
       return {
         image_id: imageId,
-        repo_digest: extractRepoDigest(image.RepoDigests),
+        repo_digest: extractRepoDigest(readRepoDigests(image)),
         started_at: startedAt,
       };
     } catch {
@@ -164,8 +164,10 @@ export const realGhcrFetch: GhcrFetcher = async () => {
       signal: AbortSignal.timeout(5000),
     });
     if (!tokenRes.ok) return { ok: false, error: `token: ${tokenRes.status}` };
-    const { token } = await tokenRes.json<{ token?: string }>();
-    if (!token) return { ok: false, error: "token response missing 'token' field" };
+    const tokenBody = await tokenRes.json();
+    const token = isRecord(tokenBody) ? tokenBody.token : undefined;
+    if (typeof token !== "string" || token === "")
+      return { ok: false, error: "token response missing 'token' field" };
 
     const manifestRes = await fetch(`https://ghcr.io/v2/${REPO}/manifests/${LATEST_TAG}`, {
       headers: {

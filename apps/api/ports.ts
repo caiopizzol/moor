@@ -1,5 +1,6 @@
 import db from "./db";
 import { getImageExposedPorts } from "./docker";
+import { writeWarn } from "./log";
 
 export type PortMapping = {
   id: number;
@@ -10,6 +11,13 @@ export type PortMapping = {
 };
 
 const RESERVED_HOST_PORTS = new Set<number>([3000]);
+
+export class NoAvailablePortError extends Error {
+  constructor(containerPort: number) {
+    super(`No available host port found starting from ${containerPort}`);
+    this.name = "NoAvailablePortError";
+  }
+}
 
 export function findAvailableHostPort(containerPort: number): number {
   let port = containerPort;
@@ -22,7 +30,7 @@ export function findAvailableHostPort(containerPort: number): number {
     }
     port++;
   }
-  throw new Error(`No available host port found starting from ${containerPort}`);
+  throw new NoAvailablePortError(containerPort);
 }
 
 export async function autoDetectPorts(
@@ -47,7 +55,10 @@ export async function autoDetectPorts(
     try {
       const hostPort = findAvailableHostPort(containerPort);
       insert.run(projectId, hostPort, containerPort);
-    } catch {}
+    } catch (e) {
+      if (!(e instanceof NoAvailablePortError)) throw e;
+      writeWarn(`[ports] project=${projectId} skipped container port ${containerPort}:`, e.message);
+    }
   }
 
   return getProjectPorts(projectId);

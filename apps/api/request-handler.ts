@@ -32,6 +32,14 @@ import type { UpgradeServer } from "./terminal";
 
 const clientDist = join(import.meta.dir, "..", "web", "dist");
 
+function originMatchesHost(origin: string, host: string): boolean {
+  try {
+    return new URL(origin).host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export async function handleRequest(
   req: Request,
   server: UpgradeServer,
@@ -67,7 +75,7 @@ export async function handleRequest(
       ) {
         const origin = req.headers.get("origin");
         const host = req.headers.get("host");
-        if (origin && host && !origin.includes(host)) {
+        if (origin && host && !originMatchesHost(origin, host)) {
           return errorResponse("Origin mismatch", 403);
         }
 

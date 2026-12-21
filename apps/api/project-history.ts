@@ -76,9 +76,10 @@ export function deriveHistory(
   let rxTotal = 0;
   let txTotal = 0;
 
-  for (let i = 0; i < samples.length; i++) {
-    const s = samples[i];
-    const prev = i > 0 ? samples[i - 1] : null;
+  let previous: ResourceSampleRow | null = null;
+  for (const s of samples) {
+    const prev = previous;
+    previous = s;
     const sameContainer =
       prev !== null && prev.container_id === s.container_id && s.container_id !== null;
     const running = s.status === "running";

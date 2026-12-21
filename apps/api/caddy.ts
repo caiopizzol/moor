@@ -8,8 +8,10 @@ type DomainProject = {
   id: number;
   name: string;
   domain: string;
-  domain_port: number;
+  domain_port: number | null;
 };
+
+type DomainRoute = { name: string; domain: string; port: number };
 
 const DATA_DIR = resolve(import.meta.dir, "..", "..", "data");
 const CADDY_ROUTES_PATH = resolve(DATA_DIR, "moor-routes");
@@ -24,12 +26,17 @@ const DEFAULT_CADDYFILE = `\
 import /app/data/moor-routes
 `;
 
-function generateRoutes(projects: DomainProject[]): string {
-  if (projects.length === 0) return "# No domain routes configured\n";
+function toRoutes(projects: DomainProject[]): DomainRoute[] {
+  return projects.flatMap((p) =>
+    p.domain_port === null ? [] : [{ name: p.name, domain: p.domain, port: p.domain_port }],
+  );
+}
 
-  return projects
-    .filter((p) => p.domain_port != null)
-    .map((p) => `${p.domain} {\n\treverse_proxy moor-${p.name}:${p.domain_port}\n}`)
+function generateRoutes(routes: DomainRoute[]): string {
+  if (routes.length === 0) return "# No domain routes configured\n";
+
+  return routes
+    .map((r) => `${r.domain} {\n\treverse_proxy moor-${r.name}:${r.port}\n}`)
     .join("\n\n")
     .concat("\n");
 }
@@ -44,9 +51,9 @@ export async function syncCaddyRoutes(): Promise<void> {
     )
     .all();
 
-  const content = generateRoutes(projects);
-  await Bun.write(CADDY_ROUTES_PATH, content);
-  writeLog(`[caddy] wrote ${projects.length} route(s) to ${CADDY_ROUTES_PATH}`);
+  const routes = toRoutes(projects);
+  await Bun.write(CADDY_ROUTES_PATH, generateRoutes(routes));
+  writeLog(`[caddy] wrote ${routes.length} route(s) to ${CADDY_ROUTES_PATH}`);
 
   await reloadCaddy();
 }

@@ -54,7 +54,7 @@ export function getSessionFromCookie(req: Request): string | null {
   const cookie = req.headers.get("cookie");
   if (!cookie) return null;
   const match = cookie.match(/(?:^|;\s*)moor_session=([^\s;]+)/);
-  return match ? match[1] : null;
+  return match?.[1] ?? null;
 }
 
 export function buildSessionCookie(token: string, req: Request): string {

@@ -121,8 +121,7 @@ export function parseLsRemoteOutput(
 
   if (run.exitCode === 0) {
     const symrefMatch = run.stdout.match(/^ref: (refs\/heads\/\S+)\s+HEAD/m);
-    let default_branch: string | undefined;
-    if (symrefMatch) default_branch = symrefMatch[1].replace(/^refs\/heads\//, "");
+    const default_branch = symrefMatch?.[1]?.replace(/^refs\/heads\//, "");
 
     const headShaMatch = run.stdout.match(/^([0-9a-f]{40,64})\s+HEAD/m);
     const head_sha = headShaMatch?.[1];

@@ -38,9 +38,15 @@ export class TailBuffer {
     this.alignToUtf8Start();
   }
 
+  private byteAt(index: number): number {
+    const byte = this.buf[index];
+    if (byte === undefined) throw new RangeError(`TailBuffer index ${index} out of range`);
+    return byte;
+  }
+
   private alignToUtf8Start(): void {
     let i = 0;
-    while (i < this.size && (this.buf[i] & 0xc0) === 0x80) i++;
+    while (i < this.size && (this.byteAt(i) & 0xc0) === 0x80) i++;
     if (i > 0) {
       this.buf.copyWithin(0, i, this.size);
       this.size -= i;
@@ -51,8 +57,8 @@ export class TailBuffer {
     if (this.size === 0) return 0;
 
     let s = this.size - 1;
-    while (s > 0 && (this.buf[s] & 0xc0) === 0x80) s--;
-    const lead = this.buf[s];
+    while (s > 0 && (this.byteAt(s) & 0xc0) === 0x80) s--;
+    const lead = this.byteAt(s);
     let expected: number;
     if ((lead & 0x80) === 0) expected = 1;
     else if ((lead & 0xe0) === 0xc0) expected = 2;

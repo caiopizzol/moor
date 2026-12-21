@@ -1,4 +1,6 @@
 import { isAbsolute, relative as relativePath, resolve as resolvePath } from "node:path";
+import { SOCKET as SOCKET_PATH } from "./docker";
+import { isJsonObject, readJsonValue } from "./http";
 
 export const REQUIRED_COMPOSE_LABELS = {
   project: "com.docker.compose.project",
@@ -70,7 +72,7 @@ export function parseLabels(
   if (!service) missing.push(REQUIRED_COMPOSE_LABELS.service);
   if (!workingDir) missing.push(REQUIRED_COMPOSE_LABELS.workingDir);
   if (!configRaw) missing.push(REQUIRED_COMPOSE_LABELS.configFiles);
-  if (missing.length > 0) {
+  if (!project || !service || !workingDir || !configRaw) {
     return {
       ok: false,
       error: {
@@ -175,7 +177,8 @@ export function findDefaultNetwork(
   project?: string,
 ): { ok: true; name: string } | { ok: false; error: DiscoveryError } {
   const keys = networks ? Object.keys(networks) : [];
-  if (keys.length === 0) {
+  const [first] = keys;
+  if (first === undefined) {
     return {
       ok: false,
       error: {
@@ -188,14 +191,55 @@ export function findDefaultNetwork(
     const preferred = `${project}_default`;
     if (keys.includes(preferred)) return { ok: true, name: preferred };
   }
-  return { ok: true, name: keys[0] };
+  return { ok: true, name: first };
 }
 
-export function buildContextFromInspect(payload: {
+export type InspectPayload = {
   Config?: { Labels?: Record<string, string> | null };
   Mounts?: RawMount[];
   NetworkSettings?: { Networks?: Record<string, unknown> | null };
-}): DiscoveryResult {
+};
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function parseStringRecord(value: unknown): Record<string, string> | null {
+  if (!isJsonObject(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === "string") out[key] = entry;
+  }
+  return out;
+}
+
+function parseRawMount(value: unknown): RawMount | null {
+  if (!isJsonObject(value)) return null;
+  return {
+    Type: optionalString(value.Type),
+    Name: optionalString(value.Name),
+    Source: optionalString(value.Source),
+    Destination: optionalString(value.Destination),
+  };
+}
+
+export function parseInspectPayload(value: unknown): InspectPayload | null {
+  if (!isJsonObject(value)) return null;
+  const payload: InspectPayload = {};
+  if (isJsonObject(value.Config)) {
+    payload.Config = { Labels: parseStringRecord(value.Config.Labels) };
+  }
+  if (Array.isArray(value.Mounts)) {
+    payload.Mounts = value.Mounts.map(parseRawMount).filter((m): m is RawMount => m !== null);
+  }
+  if (isJsonObject(value.NetworkSettings)) {
+    const networks = value.NetworkSettings.Networks;
+    payload.NetworkSettings = { Networks: isJsonObject(networks) ? networks : null };
+  }
+  return payload;
+}
+
+export function buildContextFromInspect(payload: InspectPayload): DiscoveryResult {
   const labels = parseLabels(payload.Config?.Labels);
   if (!labels.ok) return { ok: false, error: labels.error };
   const mount = findDataMount(payload.Mounts);
@@ -210,11 +254,8 @@ export function buildContextFromInspect(payload: {
 }
 
 export type SelfInspector = () => Promise<
-  | { ok: true; payload: Parameters<typeof buildContextFromInspect>[0] }
-  | { ok: false; message: string }
+  { ok: true; payload: InspectPayload } | { ok: false; message: string }
 >;
-
-import { SOCKET as SOCKET_PATH } from "./docker";
 
 export const realSelfInspect: SelfInspector = async () => {
   const hostname = process.env.HOSTNAME;
@@ -225,7 +266,8 @@ export const realSelfInspect: SelfInspector = async () => {
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return { ok: false, message: `docker inspect -> ${res.status}` };
-    const payload = await res.json<Parameters<typeof buildContextFromInspect>[0]>();
+    const payload = parseInspectPayload(await readJsonValue(res));
+    if (!payload) return { ok: false, message: "docker inspect returned an invalid payload" };
     return { ok: true, payload };
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) };

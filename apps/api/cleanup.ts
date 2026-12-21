@@ -1,6 +1,7 @@
 import db, { requireRow } from "./db";
 import { SOCKET as SOCKET_PATH } from "./docker";
-import { parseSystemDf, type SystemDfResponse } from "./server-stats";
+import { isJsonObject } from "./http";
+import { parseSystemDf, parseSystemDfResponse, type SystemDfResponse } from "./server-stats";
 
 const SCOPES = ["build_cache", "dangling_image"] as const;
 export type CleanupScope = (typeof SCOPES)[number];
@@ -81,7 +82,7 @@ export function validateExecuteCandidates(input: unknown):
   for (const raw of input) {
     if (!raw || typeof raw !== "object")
       return { ok: false, error: "each candidate must be an object" };
-    if (!isRecord(raw)) return { ok: false, error: "each candidate must be an object" };
+    if (!isJsonObject(raw)) return { ok: false, error: "each candidate must be an object" };
     const c = raw;
     if (c.category === "build_cache") {
       out.push({ category: "build_cache" });
@@ -102,12 +103,8 @@ export function validateExecuteCandidates(input: unknown):
   return { ok: true, value: out };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isCleanupScope(value: string): value is CleanupScope {
-  return value === "build_cache" || value === "dangling_image";
+  return SCOPES.some((scope) => scope === value);
 }
 
 export function summarizeBuildCachePlan(df: SystemDfResponse): PlanCandidate | null {
@@ -140,7 +137,7 @@ export function summarizeDanglingImagesPlan(
   return out;
 }
 
-async function dockerJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function dockerJson(path: string, init?: RequestInit): Promise<unknown> {
   const res = await fetch(`http://localhost${path}`, {
     unix: SOCKET_PATH,
     signal: AbortSignal.timeout(30_000),
@@ -151,25 +148,55 @@ async function dockerJson<T>(path: string, init?: RequestInit): Promise<T> {
       `docker ${init?.method ?? "GET"} ${path} -> ${res.status}: ${await res.text()}`,
     );
   }
-  return await res.json<T>();
+  return await res.json();
+}
+
+function requireArray(value: unknown, path: string): unknown[] {
+  if (!Array.isArray(value)) throw new Error(`docker ${path}: expected a JSON array`);
+  return value;
+}
+
+function parseImageSummary(value: unknown): ImageSummary | null {
+  if (!isJsonObject(value) || typeof value.Id !== "string" || value.Id === "") return null;
+  if (typeof value.Size !== "number") return null;
+  return {
+    Id: value.Id,
+    Size: value.Size,
+    SharedSize: typeof value.SharedSize === "number" ? value.SharedSize : undefined,
+    Containers: typeof value.Containers === "number" ? value.Containers : undefined,
+    RepoTags: Array.isArray(value.RepoTags)
+      ? value.RepoTags.filter((tag): tag is string => typeof tag === "string")
+      : null,
+  };
 }
 
 async function fetchSystemDf(): Promise<SystemDfResponse> {
-  return dockerJson<SystemDfResponse>("/v1.44/system/df");
+  const path = "/v1.44/system/df";
+  const df = parseSystemDfResponse(await dockerJson(path));
+  if (!df) throw new Error(`docker ${path}: expected a JSON object`);
+  return df;
 }
 
 async function fetchDanglingImages(): Promise<ImageSummary[]> {
   const q = encodeURIComponent(JSON.stringify({ dangling: ["true"] }));
-  return dockerJson<ImageSummary[]>(`/v1.44/images/json?shared-size=true&filters=${q}`);
+  const path = `/v1.44/images/json?shared-size=true&filters=${q}`;
+  const images: ImageSummary[] = [];
+  for (const entry of requireArray(await dockerJson(path), path)) {
+    const image = parseImageSummary(entry);
+    if (!image) throw new Error(`docker ${path}: invalid image summary`);
+    images.push(image);
+  }
+  return images;
 }
 
 async function fetchContainerImageIds(): Promise<Set<string>> {
-  const containers = await dockerJson<Array<{ ImageID?: string }>>(
-    "/v1.44/containers/json?all=true",
-  );
+  const path = "/v1.44/containers/json?all=true";
   const out = new Set<string>();
-  for (const c of containers) {
-    if (c.ImageID) out.add(c.ImageID);
+  for (const c of requireArray(await dockerJson(path), path)) {
+    if (!isJsonObject(c) || typeof c.ImageID !== "string") {
+      throw new Error(`docker ${path}: container entry missing ImageID`);
+    }
+    if (c.ImageID !== "") out.add(c.ImageID);
   }
   return out;
 }
@@ -201,12 +228,13 @@ async function revalidateDanglingImage(id: string): Promise<number | null> {
 
 async function executeBuildCache(): Promise<ExecuteResult> {
   try {
-    const res = await dockerJson<{ SpaceReclaimed?: number }>("/v1.44/build/prune", {
+    const res = await dockerJson("/v1.44/build/prune", {
       method: "POST",
     });
     return {
       category: "build_cache",
-      reclaimed_bytes: res.SpaceReclaimed ?? 0,
+      reclaimed_bytes:
+        isJsonObject(res) && typeof res.SpaceReclaimed === "number" ? res.SpaceReclaimed : 0,
       error: null,
     };
   } catch (e) {

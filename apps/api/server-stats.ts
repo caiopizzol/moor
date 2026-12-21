@@ -1,3 +1,5 @@
+import { isJsonObject } from "./http";
+
 export type LoadInfo = {
   one_min: number;
   cores: number;
@@ -40,12 +42,12 @@ export function computeLoadPercent(load1m: number, cores: number): number {
 }
 
 export function parseLoadAvg(raw: string): number {
-  const first = raw.split(/\s+/)[0];
+  const first = raw.split(/\s+/)[0] ?? "";
   return Number.parseFloat(first);
 }
 
 export function parseProcUptime(raw: string): string {
-  const seconds = Number.parseFloat(raw.split(/\s+/)[0]);
+  const seconds = Number.parseFloat(raw.split(/\s+/)[0] ?? "");
   if (!Number.isFinite(seconds) || seconds < 0) return "";
 
   const days = Math.floor(seconds / 86400);
@@ -67,7 +69,9 @@ export function parseProcMeminfo(raw: string): MemInfo | null {
   const map = new Map<string, number>();
   for (const line of raw.split("\n")) {
     const m = line.match(/^(\w+):\s+(\d+)\s*kB/);
-    if (m) map.set(m[1], Number.parseInt(m[2], 10) * 1024);
+    const key = m?.[1];
+    const kb = m?.[2];
+    if (key !== undefined && kb !== undefined) map.set(key, Number.parseInt(kb, 10) * 1024);
   }
   const total = map.get("MemTotal");
   if (!total || total <= 0) return null;
@@ -75,6 +79,51 @@ export function parseProcMeminfo(raw: string): MemInfo | null {
   if (available === undefined) return null;
   const used = Math.max(0, total - available);
   return { totalBytes: total, usedBytes: used, percent: Math.round((used / total) * 100) };
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === "number" ? value : fallback;
+}
+
+function objectArray(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value) ? value.filter(isJsonObject) : [];
+}
+
+export function parseSystemDfResponse(value: unknown): SystemDfResponse | null {
+  if (!isJsonObject(value)) return null;
+  return {
+    LayersSize: typeof value.LayersSize === "number" ? value.LayersSize : undefined,
+    Images: objectArray(value.Images).map((image) => ({
+      Id: typeof image.Id === "string" ? image.Id : "",
+      Size: numberOr(image.Size, 0),
+      SharedSize: numberOr(image.SharedSize, 0),
+      Containers: numberOr(image.Containers, 0),
+    })),
+    Containers: objectArray(value.Containers).map((container) => ({
+      Id: typeof container.Id === "string" ? container.Id : "",
+      SizeRw: typeof container.SizeRw === "number" ? container.SizeRw : undefined,
+      SizeRootFs: typeof container.SizeRootFs === "number" ? container.SizeRootFs : undefined,
+      State: typeof container.State === "string" ? container.State : "",
+    })),
+    Volumes: objectArray(value.Volumes).map((volume) => {
+      const usage = volume.UsageData;
+      return {
+        Name: typeof volume.Name === "string" ? volume.Name : "",
+        UsageData:
+          isJsonObject(usage) &&
+          typeof usage.Size === "number" &&
+          typeof usage.RefCount === "number"
+            ? { Size: usage.Size, RefCount: usage.RefCount }
+            : null,
+      };
+    }),
+    BuildCache: objectArray(value.BuildCache).map((entry) => ({
+      ID: typeof entry.ID === "string" ? entry.ID : "",
+      Size: numberOr(entry.Size, 0),
+      InUse: entry.InUse === true,
+      Shared: entry.Shared === true,
+    })),
+  };
 }
 
 export function parseSystemDf(raw: SystemDfResponse): DockerDisk {

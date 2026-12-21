@@ -55,7 +55,7 @@ function buildHeader(rawName: string, mode: number, size: number): Uint8Array {
 
   for (let i = 0; i < 8; i++) header[148 + i] = 0x20;
   let sum = 0;
-  for (let i = 0; i < BLOCK_SIZE; i++) sum += header[i];
+  for (const byte of header) sum += byte;
   const chk = (sum & 0o777777).toString(8).padStart(6, "0");
   for (let i = 0; i < 6; i++) header[148 + i] = chk.charCodeAt(i);
   header[154] = 0;

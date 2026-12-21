@@ -1,4 +1,4 @@
-import { writeLog } from "./log";
+import { writeError, writeLog } from "./log";
 import db, { requireRow } from "./db";
 import { execInContainer, killExec } from "./docker";
 import { getDrainState, isActive as isDrainActive } from "./drain";
@@ -33,6 +33,15 @@ function matchesCron(schedule: string, date: Date): boolean {
   if (parts.length !== 5) return false;
 
   const [minPat, hourPat, domPat, monPat, dowPat] = parts;
+  if (
+    minPat === undefined ||
+    hourPat === undefined ||
+    domPat === undefined ||
+    monPat === undefined ||
+    dowPat === undefined
+  ) {
+    return false;
+  }
   const minute = date.getMinutes();
   const hour = date.getHours();
   const dom = date.getDate();
@@ -53,6 +62,7 @@ function matchField(pattern: string, value: number, _min: number, _max: number):
 
   for (const part of pattern.split(",")) {
     const [rangePart, stepStr] = part.split("/");
+    if (rangePart === undefined) continue;
     const step = stepStr ? Number(stepStr) : 1;
 
     if (rangePart === "*") {
@@ -62,6 +72,7 @@ function matchField(pattern: string, value: number, _min: number, _max: number):
 
     if (rangePart.includes("-")) {
       const [a, b] = rangePart.split("-").map(Number);
+      if (a === undefined || b === undefined) continue;
       if (value >= a && value <= b && (value - a) % step === 0) return true;
       continue;
     }
@@ -144,7 +155,9 @@ export async function tickInner() {
     }
 
     if (!project.container_id) continue;
-    void runCron(cron, project.container_id);
+    runCron(cron, project.container_id).catch((e: unknown) => {
+      writeError(`[cron] run failed cron=${cron.id}:`, e);
+    });
   }
 }
 

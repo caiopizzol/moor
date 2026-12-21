@@ -1,3 +1,5 @@
+import { isJsonObject } from "./http";
+
 export type StatsResponse = {
   running: true;
   cpu_percent: number;
@@ -63,6 +65,92 @@ export type DockerStatsPayload = {
   };
   pids_stats?: { current?: number };
 };
+
+function num(value: unknown): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+function nullableNum(value: unknown): number | null | undefined {
+  return value === null ? null : num(value);
+}
+
+function parseCpuStats(value: unknown): DockerStatsPayload["cpu_stats"] {
+  if (!isJsonObject(value)) return undefined;
+  const usage = isJsonObject(value.cpu_usage) ? value.cpu_usage : undefined;
+  const percpu = usage?.percpu_usage;
+  return {
+    cpu_usage: usage
+      ? {
+          total_usage: num(usage.total_usage),
+          percpu_usage: Array.isArray(percpu)
+            ? percpu.filter((n): n is number => typeof n === "number")
+            : undefined,
+        }
+      : undefined,
+    system_cpu_usage: nullableNum(value.system_cpu_usage),
+    online_cpus: nullableNum(value.online_cpus),
+  };
+}
+
+function parsePreCpuStats(value: unknown): DockerStatsPayload["precpu_stats"] {
+  if (!isJsonObject(value)) return undefined;
+  const usage = isJsonObject(value.cpu_usage) ? value.cpu_usage : undefined;
+  return {
+    cpu_usage: usage ? { total_usage: num(usage.total_usage) } : undefined,
+    system_cpu_usage: nullableNum(value.system_cpu_usage),
+  };
+}
+
+function parseMemoryStats(value: unknown): DockerStatsPayload["memory_stats"] {
+  if (!isJsonObject(value)) return undefined;
+  const stats = isJsonObject(value.stats) ? value.stats : undefined;
+  return {
+    usage: num(value.usage),
+    limit: num(value.limit),
+    stats: stats
+      ? {
+          total_inactive_file: num(stats.total_inactive_file),
+          inactive_file: num(stats.inactive_file),
+        }
+      : undefined,
+  };
+}
+
+function parseNetworks(value: unknown): DockerStatsPayload["networks"] {
+  if (!isJsonObject(value)) return undefined;
+  const out: NonNullable<DockerStatsPayload["networks"]> = {};
+  for (const [name, iface] of Object.entries(value)) {
+    if (!isJsonObject(iface)) continue;
+    out[name] = { rx_bytes: num(iface.rx_bytes), tx_bytes: num(iface.tx_bytes) };
+  }
+  return out;
+}
+
+function parseBlkioStats(value: unknown): DockerStatsPayload["blkio_stats"] {
+  if (!isJsonObject(value)) return undefined;
+  const entries = value.io_service_bytes_recursive;
+  if (!Array.isArray(entries)) return { io_service_bytes_recursive: null };
+  return {
+    io_service_bytes_recursive: entries.filter(isJsonObject).map((entry) => ({
+      op: typeof entry.op === "string" ? entry.op : undefined,
+      value: num(entry.value),
+    })),
+  };
+}
+
+export function parseDockerStatsPayload(value: unknown): DockerStatsPayload | null {
+  if (!isJsonObject(value)) return null;
+  const pids = isJsonObject(value.pids_stats) ? value.pids_stats : undefined;
+  return {
+    read: typeof value.read === "string" ? value.read : undefined,
+    cpu_stats: parseCpuStats(value.cpu_stats),
+    precpu_stats: parsePreCpuStats(value.precpu_stats),
+    memory_stats: parseMemoryStats(value.memory_stats),
+    networks: parseNetworks(value.networks),
+    blkio_stats: parseBlkioStats(value.blkio_stats),
+    pids_stats: pids ? { current: num(pids.current) } : undefined,
+  };
+}
 
 export function isStoppedPayload(payload: DockerStatsPayload): boolean {
   if (payload.read === "0001-01-01T00:00:00Z") return true;

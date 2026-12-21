@@ -89,6 +89,9 @@ export function parseRepoUrl(
     return { ok: false, reason: "github_url path must be /owner/repo (optional .git)" };
   }
   const [, owner, repo] = pathMatch;
+  if (owner === undefined || repo === undefined) {
+    return { ok: false, reason: "github_url path must be /owner/repo (optional .git)" };
+  }
   const hostname = u.host.toLowerCase();
   return {
     ok: true,
@@ -184,9 +187,6 @@ export async function performCheck(
 
   const hostname = normalizeHostname(parsed.hostname);
   const candidates = listCredentialsByHostname(hostname);
-  if (candidates.length === 0) {
-    return { ok: false, code: "source_credential_required", hostname };
-  }
   if (candidates.length > 1) {
     return {
       ok: false,
@@ -195,7 +195,10 @@ export async function performCheck(
       candidates: candidates.map((c: CredentialMetadata) => ({ id: c.id, label: c.label })),
     };
   }
-  const sole = candidates[0];
+  const [sole] = candidates;
+  if (!sole) {
+    return { ok: false, code: "source_credential_required", hostname };
+  }
   const stored = getStoredCredentialById(sole.id);
   if (!stored) {
     return { ok: false, code: "source_credential_required", hostname };
