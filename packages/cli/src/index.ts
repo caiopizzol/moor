@@ -137,6 +137,7 @@ switch (command) {
   case "mcp":
     mcpCommand(args.slice(1));
     break;
+  case undefined:
   case "--help":
   case "-h":
   case "help":

@@ -153,7 +153,7 @@ export async function updateCommand(
     action === "status"
       ? "/api/server/update-status"
       : `/api/server/update/audit${limit === undefined ? "" : `?limit=${limit}`}`;
-  const result = await requestJson<unknown>(
+  const result = await requestJson(
     () => apiGet(path),
     json,
     `Failed to get update ${action}`,

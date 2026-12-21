@@ -36,7 +36,7 @@ beforeEach(async () => {
         path: new URL(req.url).pathname,
         method: req.method,
         auth: req.headers.get("Authorization"),
-        body: req.method === "GET" ? null : await req.json<unknown>(),
+        body: req.method === "GET" ? null : await req.json(),
       });
       return respond();
     },
@@ -306,6 +306,20 @@ test("human credential output rejects malformed metadata without partial stdout"
           JSON.stringify(input),
         ),
       ).toEqual({
+        exitCode: 1,
+        stdout: "",
+        stderr: "Error: Invalid credential response\n",
+      });
+      expect(requests).toHaveLength(1);
+    }
+  }
+});
+test("human credential list rejects responses without a rows array", async () => {
+  for (const body of [metadata, { rows: metadata }, {}, [metadata], null]) {
+    for (const kind of ["source", "registry"]) {
+      requests.length = 0;
+      respond = () => Response.json(body);
+      expect(await run([kind, "list"])).toEqual({
         exitCode: 1,
         stdout: "",
         stderr: "Error: Invalid credential response\n",

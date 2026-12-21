@@ -7,10 +7,10 @@ export type MoorApiClientOptions = {
 };
 
 export type MoorApiClient = {
-  get: <T = unknown>(path: string, init?: RequestInit) => Promise<T | undefined>;
-  post: <T = unknown>(path: string, body?: unknown, init?: RequestInit) => Promise<T | undefined>;
-  put: <T = unknown>(path: string, body: unknown, init?: RequestInit) => Promise<T | undefined>;
-  delete: <T = unknown>(path: string, init?: RequestInit) => Promise<T | undefined>;
+  get: (path: string, init?: RequestInit) => Promise<unknown>;
+  post: (path: string, body?: unknown, init?: RequestInit) => Promise<unknown>;
+  put: (path: string, body: unknown, init?: RequestInit) => Promise<unknown>;
+  delete: (path: string, init?: RequestInit) => Promise<unknown>;
 };
 
 export class MoorApiError extends Error {
@@ -30,12 +30,12 @@ export function createMoorApiClient(options: MoorApiClientOptions): MoorApiClien
   const apiKey = options.apiKey;
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
-  async function request<T>(
+  async function request(
     method: string,
     path: string,
     body?: unknown,
     init?: RequestInit,
-  ): Promise<T | undefined> {
+  ): Promise<unknown> {
     const hasBody = body !== undefined;
     const headers = new Headers(init?.headers);
     headers.set("Authorization", `Bearer ${apiKey}`);
@@ -55,18 +55,14 @@ export function createMoorApiClient(options: MoorApiClientOptions): MoorApiClien
     }
 
     if (res.status === 204) return undefined;
-    return await res.json<T>();
+    return await res.json();
   }
 
   return {
-    get: <T = unknown>(path: string, init?: RequestInit) =>
-      request<T>("GET", path, undefined, init),
-    post: <T = unknown>(path: string, body?: unknown, init?: RequestInit) =>
-      request<T>("POST", path, body, init),
-    put: <T = unknown>(path: string, body: unknown, init?: RequestInit) =>
-      request<T>("PUT", path, body, init),
-    delete: <T = unknown>(path: string, init?: RequestInit) =>
-      request<T>("DELETE", path, undefined, init),
+    get: (path: string, init?: RequestInit) => request("GET", path, undefined, init),
+    post: (path: string, body?: unknown, init?: RequestInit) => request("POST", path, body, init),
+    put: (path: string, body: unknown, init?: RequestInit) => request("PUT", path, body, init),
+    delete: (path: string, init?: RequestInit) => request("DELETE", path, undefined, init),
   };
 }
 

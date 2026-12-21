@@ -108,7 +108,7 @@ export async function cleanupCommand(
     body = parsed;
     candidates = parsed.candidates;
   }
-  const response = await requestJson<unknown>(
+  const response = await requestJson(
     () => apiPost(`/api/server/cleanup/${verb}`, body),
     json,
     `Failed to ${verb} cleanup`,

@@ -1,13 +1,13 @@
 import { readFile } from "node:fs/promises";
-import type {
-  DeleteEnvVarsResponse,
-  EnvVar,
-  MergeEnvVarsResponse,
-  Project,
-} from "../../../contract/src/index";
 import { apiGet, apiPost, findProject } from "../client";
-import { requestProjects } from "../project-response";
-import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
+import { type ProjectRecord, requestProjects } from "../project-response";
+import {
+  type CommandOutput,
+  defaultCommandOutput,
+  isRecord,
+  requestJson,
+  writeError,
+} from "../protocol";
 
 export const ENV_USAGE = `Usage:
   moor env list <project> [--json]
@@ -77,7 +77,7 @@ async function envList(args: string[], output: EnvOutput): Promise<number> {
 
   const project = await getProject(parsed.project, parsed.json, output);
   if (!project) return 1;
-  const result = await requestJson<EnvVar[]>(
+  const result = await requestJson(
     () => apiGet(`/api/projects/${project.id}/envs`),
     parsed.json,
     "Failed to get environment variables",
@@ -89,13 +89,16 @@ async function envList(args: string[], output: EnvOutput): Promise<number> {
     output.stdout(`${JSON.stringify(result.value)}\n`);
     return 0;
   }
-  if (result.value.length === 0) {
+  const variables = result.value;
+  if (!Array.isArray(variables) || !variables.every(isEnvVarEntry)) {
+    writeError(output, "Invalid environment variables response", parsed.json);
+    return 1;
+  }
+  if (variables.length === 0) {
     output.stdout("No environment variables set.\n");
     return 0;
   }
-  for (const variable of result.value) {
-    output.stdout(`${variable.key}=${variable.value}\n`);
-  }
+  for (const variable of variables) output.stdout(`${variable.key}=${variable.value}\n`);
   return 0;
 }
 
@@ -196,7 +199,7 @@ async function envSet(args: string[], output: EnvOutput): Promise<number> {
 
   const project = await getProject(parsed.project, parsed.json, output);
   if (!project) return 1;
-  const result = await requestJson<MergeEnvVarsResponse>(
+  const result = await requestJson(
     () => apiPost(`/api/projects/${project.id}/envs`, { vars }),
     parsed.json,
     "Failed to set environment variables",
@@ -208,8 +211,13 @@ async function envSet(args: string[], output: EnvOutput): Promise<number> {
     output.stdout(`${JSON.stringify(result.value)}\n`);
     return 0;
   }
-  for (const key of result.value.updated_keys) output.stdout(`Set ${key}\n`);
-  if (result.value.restarted) output.stdout(`${project.name} restarted.\n`);
+  const merged = result.value;
+  if (!isMergeEnvVarsResult(merged)) {
+    writeError(output, "Invalid environment variables response", parsed.json);
+    return 1;
+  }
+  for (const key of merged.updated_keys) output.stdout(`Set ${key}\n`);
+  if (merged.restarted) output.stdout(`${project.name} restarted.\n`);
   return 0;
 }
 
@@ -221,7 +229,8 @@ async function envDelete(args: string[], output: EnvOutput): Promise<number> {
   const json = args.includes("--json");
   const positional = args.filter((arg) => arg !== "--json");
   const invalid = positional.find((arg) => arg.startsWith("-") || !arg.trim());
-  if (invalid !== undefined || positional.length < 2) {
+  const [selector, ...keys] = positional;
+  if (invalid !== undefined || selector === undefined || keys.length === 0) {
     writeError(
       output,
       invalid !== undefined
@@ -231,10 +240,10 @@ async function envDelete(args: string[], output: EnvOutput): Promise<number> {
     );
     return 1;
   }
-  const project = await getProject(positional[0], json, output);
+  const project = await getProject(selector, json, output);
   if (!project) return 1;
-  const result = await requestJson<DeleteEnvVarsResponse>(
-    () => apiPost(`/api/projects/${project.id}/envs/delete`, { keys: positional.slice(1) }),
+  const result = await requestJson(
+    () => apiPost(`/api/projects/${project.id}/envs/delete`, { keys }),
     json,
     "Failed to delete environment variables",
     output,
@@ -248,12 +257,27 @@ async function getProject(
   selector: string,
   json: boolean,
   output: EnvOutput,
-): Promise<Project | undefined> {
+): Promise<ProjectRecord | undefined> {
   const projects = await requestProjects(json, output);
   if (!projects.ok) return;
   const project = findProject(projects.value, selector);
   if (!project) writeError(output, `Project "${selector}" not found`, json);
   return project;
+}
+
+function isEnvVarEntry(value: unknown): value is { key: string; value: string } {
+  return isRecord(value) && typeof value.key === "string" && typeof value.value === "string";
+}
+
+function isMergeEnvVarsResult(
+  value: unknown,
+): value is { updated_keys: string[]; restarted: boolean } {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.updated_keys) &&
+    value.updated_keys.every((key) => typeof key === "string") &&
+    typeof value.restarted === "boolean"
+  );
 }
 
 function parseEnvJson(text: string): Record<string, string> {

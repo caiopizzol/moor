@@ -154,6 +154,70 @@ describe("logs command", () => {
     expect(capture.stderr).toEqual(['{"error":"--json cannot be used with --follow"}\n']);
   });
 
+  test("follow advances the cursor and exits nonzero on a malformed poll payload", async () => {
+    for (const malformed of [
+      Response.json({ logs: 42, lastTimestamp: 60 }),
+      Response.json({ logs: "again\n" }),
+      Response.json({ logs: "again\n", lastTimestamp: "60" }),
+      Response.json(null),
+      new Response("not JSON"),
+    ]) {
+      const polls = [
+        Response.json({ logs: "", lastTimestamp: 42, state: "ok" }),
+        Response.json({ logs: "next\n", lastTimestamp: 50, state: "ok" }),
+        malformed,
+      ];
+      const requests = configureClient((url) => {
+        if (url.pathname === "/api/projects") return Response.json([{ id: 7, name: "api" }]);
+        if (url.searchParams.has("tail")) {
+          return Response.json({ logs: "ready\n", lastTimestamp: 42, state: "ok" });
+        }
+        const next = polls.shift();
+        if (!next) throw new Error("Unexpected extra poll");
+        return next;
+      });
+      const capture = captureOutput();
+      const waits: number[] = [];
+
+      const exitCode = await logsCommand(["api", "-f"], {
+        ...capture.output,
+        wait: async (ms) => {
+          waits.push(ms);
+        },
+      });
+
+      expect(exitCode).toBe(1);
+      expect(capture.stdout).toEqual(["ready\n", "next\n"]);
+      expect(capture.stderr).toHaveLength(1);
+      expect(capture.stderr[0]).toStartWith("Error: Invalid logs response");
+      expect(waits).toEqual([2000, 2000, 2000]);
+      expect(requests.map((request) => request.path)).toEqual([
+        "/api/projects",
+        "/api/projects/7/logs?tail=100",
+        "/api/projects/7/logs?since=42",
+        "/api/projects/7/logs?since=42",
+        "/api/projects/7/logs?since=50",
+      ]);
+    }
+  });
+
+  test("human logs reject a malformed initial payload", async () => {
+    for (const body of [{ logs: 42 }, null, { logs: "ready\n", lastTimestamp: -1 }]) {
+      configureClient((url) =>
+        url.pathname === "/api/projects"
+          ? Response.json([{ id: 7, name: "api" }])
+          : Response.json(body),
+      );
+      const capture = captureOutput();
+
+      const exitCode = await logsCommand(["api"], capture.output);
+
+      expect(exitCode).toBe(1);
+      expect(capture.stdout).toEqual([]);
+      expect(capture.stderr).toEqual(["Error: Invalid logs response\n"]);
+    }
+  });
+
   test("keeps missing client configuration machine-readable", async () => {
     delete process.env.MOOR_URL;
     process.env.MOOR_API_KEY = "test-key";

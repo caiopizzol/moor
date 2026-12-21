@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, expectTypeOf, test } from "bun:test";
 import { createMoorApiClient, type FetchLike, type MoorApiError } from "./client";
 
 describe("createMoorApiClient", () => {
@@ -14,13 +14,16 @@ describe("createMoorApiClient", () => {
       fetch: mockFetch,
     });
 
-    const result = await client.post<{ ok: true }>("/api/projects", { name: "app" });
+    const result = await client.post("/api/projects", { name: "app" });
 
     expect(result).toEqual({ ok: true });
-    expect(calls[0].input).toBe("https://moor.example/api/projects");
-    expect(calls[0].init?.method).toBe("POST");
-    expect(calls[0].init?.body).toBe(JSON.stringify({ name: "app" }));
-    const headers = new Headers(calls[0].init?.headers);
+    expect(calls).toHaveLength(1);
+    const [call] = calls;
+    if (!call) throw new Error("Expected one fetch call");
+    expect(call.input).toBe("https://moor.example/api/projects");
+    expect(call.init?.method).toBe("POST");
+    expect(call.init?.body).toBe(JSON.stringify({ name: "app" }));
+    const headers = new Headers(call.init?.headers);
     expect(headers.get("Authorization")).toBe("Bearer secret");
     expect(headers.get("Content-Type")).toBe("application/json");
     expect(headers.get("Accept")).toBe("application/json");
@@ -33,7 +36,21 @@ describe("createMoorApiClient", () => {
       fetch: async () => new Response(null, { status: 204 }),
     });
 
-    expect(client.delete<void>("/api/projects/1")).resolves.toBeUndefined();
+    expect(client.delete("/api/projects/1")).resolves.toBeUndefined();
+  });
+
+  test("returns parsed bodies as unknown without asserting their shape", async () => {
+    const client = createMoorApiClient({
+      baseUrl: "https://moor.example",
+      apiKey: "secret",
+      fetch: async () => Response.json(["not", "a", "project"]),
+    });
+
+    expectTypeOf(client.get).returns.resolves.toBeUnknown();
+    expectTypeOf(client.post).returns.resolves.toBeUnknown();
+    expectTypeOf(client.put).returns.resolves.toBeUnknown();
+    expectTypeOf(client.delete).returns.resolves.toBeUnknown();
+    expect(await client.get("/api/projects/1")).toEqual(["not", "a", "project"]);
   });
 
   test("turns JSON error bodies into MoorApiError", async () => {

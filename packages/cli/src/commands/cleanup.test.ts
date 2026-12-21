@@ -39,7 +39,7 @@ beforeEach(async () => {
         path: new URL(req.url).pathname,
         method: req.method,
         auth: req.headers.get("Authorization"),
-        body: await req.json<unknown>(),
+        body: await req.json(),
       });
       return response();
     },

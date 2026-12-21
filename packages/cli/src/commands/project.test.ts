@@ -94,6 +94,24 @@ describe("project inspection commands", () => {
     expect(capture.stdout.join("")).toContain("api   running");
   });
 
+  test("human project table rejects rows with malformed display fields", async () => {
+    for (const row of [
+      { ...project, status: null },
+      { ...project, docker_image: 42 },
+      { ...project, github_url: ["repo"] },
+      { ...project, domain: {} },
+    ]) {
+      configureClient(() => Response.json([project, row]));
+      const capture = captureOutput();
+
+      const exitCode = await projectListCommand([], capture.output);
+
+      expect(exitCode).toBe(1);
+      expect(capture.stdout).toEqual([]);
+      expect(capture.stderr).toEqual(["Error: Invalid project response\n"]);
+    }
+  });
+
   test("gets a numeric project ID and emits compact JSON", async () => {
     const paths = configureClient(() => Response.json([project]));
     const capture = captureOutput();

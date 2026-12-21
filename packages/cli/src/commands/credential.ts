@@ -55,7 +55,7 @@ export async function credentialCommand(
   const options = new Map<string, string>();
   for (let index = 2; index < args.length; index++) {
     const option = args[index];
-    if (option === "--json") continue;
+    if (option === undefined || option === "--json") continue;
     if (!allowed.includes(option)) return fail("Unexpected argument; see --help");
     if (options.has(option)) return fail(`${option} may be used only once`);
     const value = args[++index];
@@ -113,17 +113,14 @@ export async function credentialCommand(
     }
     request = () => apiPost(`${endpoint}/check`, body);
   }
-  const result = await requestJson<unknown>(request, json, "Credential request failed", output);
+  const result = await requestJson(request, json, "Credential request failed", output);
   if (!result.ok) return 1;
   if (json) output.stdout(`${JSON.stringify(result.value)}\n`);
   else {
     try {
       if (verb === "check") output.stdout(`${JSON.stringify(result.value, null, 2)}\n`);
       else {
-        const rows =
-          verb === "list" && isRecord(result.value) && "rows" in result.value
-            ? result.value.rows
-            : [result.value];
+        const rows = verb === "list" ? listRows(result.value) : [result.value];
         if (!Array.isArray(rows)) return fail("Invalid credential response");
         const lines = rows.map((row) => renderCredential(row, kind));
         output.stdout(`${lines.length ? lines.join("\n") : `No ${kind} credentials.`}\n`);
@@ -133,6 +130,10 @@ export async function credentialCommand(
     }
   }
   return 0;
+}
+
+function listRows(value: unknown): unknown {
+  return isRecord(value) ? value.rows : undefined;
 }
 
 function renderCredential(value: unknown, kind: "source" | "registry"): string {

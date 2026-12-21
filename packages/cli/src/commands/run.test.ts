@@ -97,7 +97,7 @@ async function fixture(
         method: req.method,
         path: url.pathname + url.search,
         auth: req.headers.get("Authorization"),
-        ...(req.method === "POST" ? { body: await req.json<unknown>() } : {}),
+        ...(req.method === "POST" ? { body: await req.json() } : {}),
       });
       if (url.pathname === "/api/projects")
         return Response.json([

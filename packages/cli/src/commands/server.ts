@@ -1,5 +1,11 @@
 import { apiGet, apiPost } from "../client";
-import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
+import {
+  type CommandOutput,
+  defaultCommandOutput,
+  isRecord,
+  requestJson,
+  writeError,
+} from "../protocol";
 import { cleanupCommand } from "./cleanup";
 import { updateCommand } from "./update";
 
@@ -77,7 +83,7 @@ export async function serverCommand(
     if (positional.length !== 1 || seen.size > 0) {
       return fail("Usage: moor server backup [--json]");
     }
-    const result = await requestJson<unknown>(
+    const result = await requestJson(
       () => apiPost("/api/server/backup", {}),
       json,
       "Failed to back up database",
@@ -100,7 +106,7 @@ export async function serverCommand(
   if (action !== "enable" && seen.size > 0) {
     return fail("--reason and --ttl-minutes are only supported by drain enable");
   }
-  const result = await requestJson<unknown>(
+  const result = await requestJson(
     () =>
       action === "status"
         ? apiGet("/api/server/drain")
@@ -115,16 +121,15 @@ export async function serverCommand(
 }
 
 function isBackupResult(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const fields = Object.fromEntries(Object.entries(value));
+  if (!isRecord(value)) return false;
   return (
-    typeof fields.path === "string" &&
-    fields.path.trim().length > 0 &&
-    typeof fields.sizeBytes === "number" &&
-    Number.isFinite(fields.sizeBytes) &&
-    fields.sizeBytes >= 0 &&
-    typeof fields.durationMs === "number" &&
-    Number.isFinite(fields.durationMs) &&
-    fields.durationMs >= 0
+    typeof value.path === "string" &&
+    value.path.trim().length > 0 &&
+    typeof value.sizeBytes === "number" &&
+    Number.isFinite(value.sizeBytes) &&
+    value.sizeBytes >= 0 &&
+    typeof value.durationMs === "number" &&
+    Number.isFinite(value.durationMs) &&
+    value.durationMs >= 0
   );
 }

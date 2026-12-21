@@ -69,7 +69,7 @@ function isRun(value: unknown): value is RunRecord {
 function tail(value: string, cap: number): string {
   const bytes = new TextEncoder().encode(value);
   let start = Math.max(0, bytes.length - cap);
-  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  while (((bytes[start] ?? 0) & 0xc0) === 0x80) start++;
   return new TextDecoder().decode(bytes.subarray(start));
 }
 
@@ -95,7 +95,7 @@ export async function runCommand(
   let seenOption = false;
   for (let index = 1; index < args.length; index++) {
     const arg = args[index];
-    if (arg === "--json") continue;
+    if (arg === undefined || arg === "--json") continue;
     if (action !== "stop" && arg === option) {
       if (seenOption) return fail(`Duplicate option: ${option}`);
       seenOption = true;
@@ -132,7 +132,7 @@ export async function runCommand(
       return fail("Run ID must be a positive safe integer");
     path = `/api/runs/${id}`;
   }
-  const response = await requestJson<unknown>(
+  const response = await requestJson(
     () => (action === "stop" ? apiPost(`${path}/stop`, {}) : apiGet(path)),
     json,
     action === "stop" ? "Failed to stop run" : "Failed to get runs",

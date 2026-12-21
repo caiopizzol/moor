@@ -36,7 +36,7 @@ beforeEach(async () => {
         path,
         method: req.method,
         auth: req.headers.get("Authorization"),
-        body: req.method === "GET" ? null : await req.json<unknown>(),
+        body: req.method === "GET" ? null : await req.json(),
       });
       return path === "/api/projects" ? Response.json(projects) : respond();
     },

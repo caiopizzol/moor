@@ -10,7 +10,7 @@ export const defaultCommandOutput: CommandOutput = {
   stderr: (text) => process.stderr.write(text),
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -73,12 +73,12 @@ export async function formatResponseError(
   return formatError(message, response.status, true);
 }
 
-export async function requestJson<T>(
+export async function requestJson(
   request: () => Promise<Response>,
   json: boolean,
   humanError: string,
   output: CommandOutput,
-): Promise<{ ok: true; value: T } | { ok: false }> {
+): Promise<{ ok: true; value: unknown } | { ok: false }> {
   const configError = clientConfigError();
   if (configError) {
     writeError(output, configError, json);
@@ -99,7 +99,7 @@ export async function requestJson<T>(
   }
 
   try {
-    return { ok: true, value: await response.json<T>() };
+    return { ok: true, value: await response.json() };
   } catch (error) {
     writeError(output, error instanceof Error ? error.message : String(error), json);
     return { ok: false };

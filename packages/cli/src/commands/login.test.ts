@@ -1,5 +1,6 @@
 import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 import {
   existsSync,
   mkdtempSync,
@@ -35,7 +36,7 @@ function startServer(fetcher?: (req: Request) => Response | Promise<Response>) {
       requests.push(path);
       if (fetcher) return fetcher(req);
       if (path === "/api/auth/token") {
-        const { password } = await req.json<{ password: string }>();
+        const { password } = z.object({ password: z.string() }).parse(await req.json());
         return password === "test-password"
           ? Response.json({ token: "test-session" })
           : Response.json({ error: "Invalid password" }, { status: 401 });

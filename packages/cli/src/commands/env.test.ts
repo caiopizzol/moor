@@ -106,6 +106,32 @@ describe("env list command", () => {
     expect(humanCapture.stderr).toEqual([]);
   });
 
+  test("human env list and set reject malformed success payloads", async () => {
+    configureClientEnv();
+    for (const [args, body] of [
+      [["list", "app"], { rows: [] }],
+      [["list", "app"], [{ key: "A", value: 1 }]],
+      [["set", "app", "A=1"], { updated_keys: "A", restarted: false }],
+      [["set", "app", "A=1"], { updated_keys: ["A"] }],
+    ] satisfies Array<[string[], unknown]>) {
+      Object.assign(globalThis, {
+        fetch: async (input: string | URL | Request): Promise<Response> => {
+          const url = new URL(
+            typeof input === "string" || input instanceof URL ? input : input.url,
+          );
+          return url.pathname === "/api/projects"
+            ? Response.json([{ id: 7, name: "app", status: "running" }])
+            : Response.json(body);
+        },
+      });
+      const capture = captureOutput();
+
+      expect(await envCommand(args, capture.output)).toBe(1);
+      expect(capture.stdout).toEqual([]);
+      expect(capture.stderr).toEqual(["Error: Invalid environment variables response\n"]);
+    }
+  });
+
   test("emits an empty JSON array instead of human prose", async () => {
     configureClientEnv();
     Object.assign(globalThis, {

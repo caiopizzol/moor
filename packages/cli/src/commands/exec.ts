@@ -1,7 +1,13 @@
 import { apiPost, findProject } from "../client";
 import { parseProjectArguments } from "../project-arguments";
 import { requestProjects } from "../project-response";
-import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
+import {
+  type CommandOutput,
+  defaultCommandOutput,
+  isRecord,
+  requestJson,
+  writeError,
+} from "../protocol";
 
 const USAGE = `Usage: moor exec <project> [--json] -- <shell command>
        moor exec <project> <shell command>
@@ -38,7 +44,7 @@ export async function execCommand(
     writeError(output, `Project "${parsed.selector}" not found`, json);
     return 1;
   }
-  const response = await requestJson<{ exitCode: number; stdout: string; stderr: string }>(
+  const response = await requestJson(
     () => apiPost(`/api/projects/${project.id}/exec`, { command }),
     json,
     "Failed to execute command",
@@ -47,7 +53,8 @@ export async function execCommand(
   if (!response.ok) return 1;
   const result = response.value;
   if (
-    !result ||
+    !isRecord(result) ||
+    typeof result.exitCode !== "number" ||
     !Number.isInteger(result.exitCode) ||
     result.exitCode < 0 ||
     result.exitCode > 255 ||
