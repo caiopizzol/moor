@@ -11,7 +11,12 @@ function propertyName(node) {
 
 const isNullLiteral = (node) => node.type === "Literal" && node.raw === "null";
 
-function writtenText(node) {
+function writtenText(node, constants, seen = new Set()) {
+  if (node.type === "Identifier") {
+    const init = constants.get(node.name);
+    if (!init || seen.has(node.name)) return "";
+    return writtenText(init, constants, new Set(seen).add(node.name));
+  }
   if (node.type === "Literal") {
     const { value } = node;
     if (typeof value === "string") return value;
@@ -23,11 +28,11 @@ function writtenText(node) {
     return node.quasis
       .map((quasi, index) => {
         const value = node.expressions[index];
-        return (quasi.value.cooked ?? "") + (value ? writtenText(value) : "");
+        return (quasi.value.cooked ?? "") + (value ? writtenText(value, constants, seen) : "");
       })
       .join("");
   if (node.type === "BinaryExpression" && node.operator === "+")
-    return writtenText(node.left) + writtenText(node.right);
+    return writtenText(node.left, constants, seen) + writtenText(node.right, constants, seen);
   if (
     node.type === "CallExpression" &&
     node.callee.type === "MemberExpression" &&
@@ -37,14 +42,16 @@ function writtenText(node) {
     const [separator] = node.arguments;
     return node.callee.object.elements
       .filter((element) => element?.type !== "SpreadElement")
-      .map((element) => (element && !isNullLiteral(element) ? writtenText(element) : ""))
-      .join(separator ? writtenText(separator) : "");
+      .map((element) =>
+        element && !isNullLiteral(element) ? writtenText(element, constants, seen) : "",
+      )
+      .join(separator ? writtenText(separator, constants, seen) : "");
   }
   return "";
 }
 
-const outputLines = (node) =>
-  writtenText(node)
+const outputLines = (node, constants) =>
+  writtenText(node, constants)
     .split("\n")
     .filter((line) => line.trim() !== "").length;
 
@@ -72,14 +79,28 @@ const noHandCopiedOutput = {
     },
   },
   create(context) {
+    const constants = new Map();
+    const expectations = [];
     return {
+      VariableDeclaration(node) {
+        for (const declarator of node.declarations) {
+          if (declarator.id.type !== "Identifier") continue;
+          const { name } = declarator.id;
+          const single = node.kind === "const" && declarator.init && !constants.has(name);
+          constants.set(name, single ? declarator.init : null);
+        }
+      },
       CallExpression(node) {
         if (node.callee.type !== "MemberExpression") return;
         if (!EXACT_MATCHERS.has(propertyName(node.callee) ?? "")) return;
         if (!onExpect(node.callee.object)) return;
         const [expected] = node.arguments;
-        if (expected && outputLines(expected) >= COPIED_LINES)
-          context.report({ messageId: "copied", node: expected });
+        if (expected) expectations.push(expected);
+      },
+      "Program:exit"() {
+        for (const expected of expectations)
+          if (outputLines(expected, constants) >= COPIED_LINES)
+            context.report({ messageId: "copied", node: expected });
       },
     };
   },

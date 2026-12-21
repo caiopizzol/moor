@@ -16,7 +16,11 @@ const noComments = {
               messageId: "comment",
               loc: comment.loc,
               fix(fixer) {
-                return fixer.removeRange([comment.range[0], comment.range[1]]);
+                const spansLines = comment.loc.start.line !== comment.loc.end.line;
+                return fixer.replaceTextRange(
+                  [comment.range[0], comment.range[1]],
+                  spansLines ? "\n" : " ",
+                );
               },
             });
         }

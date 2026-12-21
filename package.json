@@ -15,7 +15,7 @@
     "test": "bun test",
     "lint": "vp lint",
     "typecheck": "tsc --noEmit -p tsconfig.json && bun run --workspaces --if-present typecheck",
-    "check": "sh check-suppressions.sh && sh check-markdown.sh && vp check && vp lint --max-warnings=0 && bun run typecheck && bun run test",
+    "check": "sh check-suppressions.sh && sh check-markdown.sh && vp fmt --check && vp lint --max-warnings=0 && bun run typecheck && bun run test",
     "lint:fix": "vp lint --fix",
     "format": "vp fmt",
     "prepare": "test ! -d node_modules/vite-plus || vp config --no-agent"

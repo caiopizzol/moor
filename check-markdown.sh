@@ -2,10 +2,19 @@
 list=markdown-limits.txt
 [ -f "$list" ] || { echo "$list is missing. List each Markdown file as '<line limit> <path>'." >&2; exit 1; }
 
+staged=
+[ "$1" = "--staged" ] && staged=1
+
+if [ -n "$staged" ]; then
+  files=$(git -c core.quotePath=false ls-files --cached -- '*.md' '*.mdx')
+else
+  files=$(git -c core.quotePath=false ls-files --cached --others --exclude-standard -- '*.md' '*.mdx')
+fi || { echo "check-markdown: git ls-files failed." >&2; exit 2; }
+
 generated=
 if [ -f release-please-config.json ]; then
-  generated=$(node -e '
-    const c = JSON.parse(require("fs").readFileSync("release-please-config.json", "utf8"));
+  generated=$(bun -e '
+    const c = JSON.parse(await Bun.file("release-please-config.json").text());
     for (const [dir, pkg] of Object.entries(c.packages ?? {})) {
       const name = pkg["changelog-path"] ?? c["changelog-path"] ?? "CHANGELOG.md";
       console.log(dir === "." ? name : `${dir}/${name}`);
@@ -14,11 +23,16 @@ if [ -f release-please-config.json ]; then
 fi
 
 problems() {
-  git -c core.quotePath=false ls-files --cached --others --exclude-standard -- '*.md' '*.mdx' | while IFS= read -r file; do
+  printf '%s\n' "$files" | while IFS= read -r file; do
+    [ -n "$file" ] || continue
     [ -f "$file" ] || continue
     printf '%s\n' "$generated" | grep -Fxq -- "$file" && continue
-    limit=$(awk -v f="$file" 'substr($0, index($0, " ") + 1) == f { print $1 }' "$list")
-    lines=$(awk 'END { print NR }' < "$file")
+    limit=$(awk -v f="$file" '{ entry = $0; sub(/^[ \t]*[^ \t]+[ \t]+/, "", entry); sub(/[ \t]+$/, "", entry); if (entry == f) print $1 }' "$list")
+    if [ -n "$staged" ]; then
+      lines=$(git show ":$file" | awk 'END { print NR }')
+    else
+      lines=$(awk 'END { print NR }' < "$file")
+    fi
     if [ -z "$limit" ]; then
       echo "$file is not in $list."
     elif [ "$(printf '%s\n' "$limit" | wc -l)" -gt 1 ]; then
