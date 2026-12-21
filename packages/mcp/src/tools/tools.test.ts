@@ -236,6 +236,183 @@ describe("project tools", () => {
     ]);
   });
 
+  test("moor_deploy_preflight approves a new Docker image without side effects", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({
+        name: "new-app",
+        docker_image: "nginx:alpine",
+        update_existing: false,
+      });
+      return json({
+        ready: true,
+        action: "create",
+        project_name: "new-app",
+        project_id: null,
+        checks: [
+          { name: "request", ok: true },
+          { name: "project", ok: true, action: "create" },
+          { name: "source", ok: true, kind: "docker_image", image: "nginx:alpine" },
+        ],
+        blockers: [],
+        next_action: "Call moor_deploy with update_existing=false.",
+      });
+    });
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "new-app",
+      docker_image: "nginx:alpine",
+    });
+
+    expect(isErrorResult(result)).toBe(false);
+    expect(structuredContent(result)).toMatchObject({
+      ready: true,
+      action: "create",
+      project_name: "new-app",
+      blockers: [],
+    });
+    expect(toolText(result)).toContain("Deployment ready: new-app (create)");
+    expect(api.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/deploy/preflight",
+        body: { name: "new-app", docker_image: "nginx:alpine", update_existing: false },
+      },
+    ]);
+  });
+
+  test("preflight forwards the requested domain and save-only setting and renders local blockers", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    const input = {
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      domain: "app.test",
+      source_credential_id: 42,
+      run: false,
+    };
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({ ...input, update_existing: false });
+      return json({
+        ready: false,
+        action: "create",
+        project_name: input.name,
+        project_id: null,
+        checks: [{ name: "source", ok: false, code: "credential_not_found" }],
+        blockers: [
+          {
+            code: "credential_not_found",
+            message: "Source credential 42 was not found.",
+            source_credential_id: 42,
+          },
+        ],
+        next_action: "Source credential 42 was not found.",
+      });
+    });
+    const result = await server.call("moor_deploy_preflight", input);
+    expect(isErrorResult(result)).toBe(true);
+    expect(structuredContent(result)).toMatchObject({
+      ready: false,
+      blockers: [{ code: "credential_not_found", source_credential_id: 42 }],
+    });
+    expect(toolText(result)).toContain("Source credential 42 was not found.");
+    expect(api.calls).toHaveLength(1);
+  });
+
+  test("moor_deploy_preflight blocks an existing project unless update is explicit", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({ name: "app", docker_image: "nginx:alpine", update_existing: false });
+      return json({
+        ready: false,
+        action: "update",
+        project_name: "app",
+        project_id: 7,
+        checks: [
+          { name: "request", ok: true },
+          { name: "project", ok: false, code: "project_exists", project_id: 7 },
+          { name: "source", ok: true, kind: "docker_image", image: "nginx:alpine" },
+        ],
+        next_action: 'Project "app" already exists. Pass update_existing: true to update it.',
+        blockers: [
+          {
+            code: "project_exists",
+            message: 'Project "app" already exists. Pass update_existing: true to update it.',
+            project_id: 7,
+          },
+        ],
+      });
+    });
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "app",
+      docker_image: "nginx:alpine",
+    });
+
+    expect(isErrorResult(result)).toBe(true);
+    expect(structuredContent(result)).toMatchObject({
+      ready: false,
+      action: "update",
+      project_id: 7,
+      blockers: [{ code: "project_exists", project_id: 7 }],
+    });
+    expect(api.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/deploy/preflight",
+        body: { name: "app", docker_image: "nginx:alpine", update_existing: false },
+      },
+    ]);
+  });
+
+  test("moor_deploy_preflight approves a checked private source and explicit update", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({
+        name: "private-app",
+        github_url: "https://github.com/acme/private-app",
+        branch: "main",
+        source_credential_id: 8,
+        update_existing: true,
+      });
+      return json({
+        ready: true,
+        action: "update",
+        project_name: "private-app",
+        project_id: 12,
+        checks: [
+          { name: "request", ok: true },
+          { name: "project", ok: true, action: "update", project_id: 12 },
+          {
+            name: "source",
+            ok: true,
+            kind: "github",
+            hostname: "github.com",
+            source_credential_id: 8,
+          },
+        ],
+        blockers: [],
+        next_action: "Call moor_deploy with update_existing=true.",
+      });
+    });
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      branch: "main",
+      source_credential_id: 8,
+      update_existing: true,
+    });
+
+    expect(isErrorResult(result)).toBe(false);
+    expect(structuredContent(result)).toMatchObject({
+      ready: true,
+      action: "update",
+      project_id: 12,
+      blockers: [],
+    });
+    expect(toolText(result)).toContain("Call moor_deploy with update_existing=true");
+  });
+
   test("project create validates names before making API calls", async () => {
     const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
 
@@ -359,17 +536,18 @@ describe("project tools", () => {
       ),
     );
 
-    await Promise.resolve(
-      expect(
-        server.call("moor_deploy", {
-          name: "app",
-          github_url: "https://github.com/owner/app",
-          source_credential_id: 42,
-        }),
-      ).rejects.toThrow(
-        '[run] {"ok":false,"code":"credential_not_active","source_credential_id":42,"state":"failed"}',
-      ),
-    );
+    const result = await server.call("moor_deploy", {
+      name: "app",
+      github_url: "https://github.com/owner/app",
+      source_credential_id: 42,
+    });
+    expect(isErrorResult(result)).toBe(true);
+    expect(toolText(result)).toContain("deploy failed: code=credential_not_active");
+    expect(structuredContent(result)).toMatchObject({
+      code: "credential_not_active",
+      source_credential_id: 42,
+      state: "failed",
+    });
     expect(api.calls).toHaveLength(1);
   });
 
@@ -377,6 +555,7 @@ describe("project tools", () => {
     const { api, server, setSse } = createHarness(projectRegistrar);
     setSse({
       logs: "pull complete\nstarted\n",
+      run: { run_id: 42, project_id: 10, status: "running" },
       deploy: {
         action: "created",
         project_id: 10,
@@ -394,6 +573,16 @@ describe("project tools", () => {
     });
 
     expect(toolText(result)).toMatchSnapshot();
+    expect(structuredContent(result)).toEqual({
+      success: true,
+      action: "created",
+      project_id: 10,
+      project_name: "app",
+      env_keys: [],
+      run: true,
+      env_changes_pending_restart: false,
+      run_id: 42,
+    });
     expect(api.calls).toEqual([
       {
         method: "POST",
@@ -444,6 +633,120 @@ describe("project tools", () => {
     });
     expect(api.calls).toHaveLength(1);
   });
+
+  test("moor_deploy can return as soon as the run id is available", async () => {
+    const { api, server, setSse } = createHarness(registerProjectTools);
+    setSse({
+      logs: "",
+      deploy: {
+        action: "created",
+        project_id: 10,
+        project_name: "app",
+        env_keys: [],
+        run: true,
+        env_changes_pending_restart: false,
+      },
+      run: { run_id: 42, project_id: 10, status: "running" },
+    });
+    api.on("POST", "/api/deploy", () => new Response("event: deploy\n"));
+
+    const result = await server.call("moor_deploy", {
+      name: "app",
+      docker_image: "nginx:alpine",
+      wait: false,
+    });
+
+    expect(toolText(result)).toContain("Deployment accepted as run 42");
+    expect(structuredContent(result)).toEqual({
+      success: true,
+      action: "created",
+      project_id: 10,
+      project_name: "app",
+      env_keys: [],
+      run: true,
+      env_changes_pending_restart: false,
+      run_id: 42,
+      waited: false,
+    });
+  });
+
+  test("moor_deploy parses the API's non-blocking 202 response", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy", () =>
+      json(
+        {
+          action: "created",
+          project_id: 10,
+          project_name: "app",
+          env_keys: [],
+          run: true,
+          env_changes_pending_restart: false,
+          run_id: 42,
+          status: "running",
+        },
+        { status: 202 },
+      ),
+    );
+
+    const result = await server.call("moor_deploy", {
+      name: "app",
+      docker_image: "nginx:alpine",
+      wait: false,
+    });
+
+    expect(toolText(result)).toContain("Deployment accepted as run 42");
+    expect(structuredContent(result)).toMatchObject({ run_id: 42, waited: false });
+  });
+
+  test("agent smoke loop deploys asynchronously and polls the same run", async () => {
+    const { api, server } = createHarness((mcp, client) => {
+      registerProjectTools(mcp, client);
+      registerRunTools(mcp, client);
+    });
+    api.on("POST", "/api/deploy", () =>
+      json(
+        {
+          action: "created",
+          project_id: 10,
+          project_name: "app",
+          env_keys: [],
+          run: true,
+          env_changes_pending_restart: false,
+          run_id: 42,
+          status: "running",
+        },
+        { status: 202 },
+      ),
+    );
+    api.on("GET", "/api/runs/42", () =>
+      json({
+        id: 42,
+        project_id: 10,
+        cron_id: null,
+        started_at: "2026-12-21T18:00:00Z",
+        finished_at: "2026-12-21T18:00:03Z",
+        exit_code: 0,
+        stdout: "container started\n",
+        stderr: "",
+        duration_ms: 3000,
+      }),
+    );
+
+    const accepted = await server.call("moor_deploy", {
+      name: "app",
+      docker_image: "nginx:alpine",
+      wait: false,
+    });
+    const inspected = await server.call("moor_run_get", { run_id: 42 });
+
+    expect(toolText(accepted)).toContain("Deployment accepted as run 42");
+    expect(toolText(inspected)).toContain("build_or_manual success");
+    expect(toolText(inspected)).toContain("container started");
+    expect(api.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /api/deploy",
+      "GET /api/runs/42",
+    ]);
+  });
 });
 
 describe("run and log tools", () => {
@@ -482,6 +785,27 @@ describe("run and log tools", () => {
         "[run] drain mode active",
       ),
     );
+  });
+
+  test("a completed rebuild reports its run id without replaying the start status", async () => {
+    const { api, server, setSse } = createHarness(registerRunTools);
+    api.on("POST", "/api/projects/7/run", () => new Response("event: run\n"));
+    setSse({ logs: "Built", run: { run_id: 42, project_id: 7, status: "running" } });
+    const result = await server.call("moor_rebuild", { project: "app" });
+    expect(toolText(result)).toContain("run_id=42");
+    expect(toolText(result)).not.toContain("running");
+    expect(structuredContent(result)).toEqual({ run_id: 42 });
+  });
+
+  test("moor_rebuild parses the API's non-blocking 202 response", async () => {
+    const { api, server } = createHarness(registerRunTools);
+    api.on("POST", "/api/projects/7/run?wait=false", () =>
+      json({ run_id: 42, project_id: 7, status: "running" }, { status: 202 }),
+    );
+
+    const result = await server.call("moor_rebuild", { project: "app", wait: false });
+    expect(toolText(result)).toContain("Deployment accepted as run 42");
+    expect(structuredContent(result)).toEqual({ run_id: 42, project_id: 7, status: "running" });
   });
 
   test("moor_rebuild returns structured build failures as tool errors", async () => {
@@ -699,6 +1023,30 @@ describe("exec tools", () => {
 });
 
 describe("env, cron, volume, and file tools", () => {
+  test("moor_env_list hides secret values unless explicitly requested", async () => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("GET", "/api/projects/7/envs", () =>
+      json([
+        { key: "DATABASE_URL", value: "postgres://secret" },
+        { key: "PUBLIC_MODE", value: "safe" },
+      ]),
+    );
+
+    const result = await server.call("moor_env_list", { project: "app" });
+
+    expect(toolText(result)).toBe("DATABASE_URL=(configured)\nPUBLIC_MODE=(configured)");
+    expect(structuredContent(result)).toEqual({
+      project: "app",
+      rows: [
+        { key: "DATABASE_URL", configured: true },
+        { key: "PUBLIC_MODE", configured: true },
+      ],
+    });
+    expect(
+      toolText(await server.call("moor_env_list", { project: "app", include_values: true })),
+    ).toBe("DATABASE_URL=postgres://secret\nPUBLIC_MODE=safe");
+  });
+
   test("moor_env_set requires vars", async () => {
     const { server } = createHarness(registerEnvTools);
 
@@ -724,6 +1072,11 @@ describe("env, cron, volume, and file tools", () => {
       },
     ]);
     expect(toolText(result)).toBe("Set B on app. Container restarted.");
+    expect(structuredContent(result)).toEqual({
+      project: "app",
+      updated_keys: ["B"],
+      restarted: true,
+    });
   });
 
   test("moor_env_delete delegates a running-project restart to the API", async () => {
@@ -789,6 +1142,21 @@ describe("env, cron, volume, and file tools", () => {
     expect(api.calls).toHaveLength(0);
   });
 
+  test("cron list returns schedules for a project", async () => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("GET", "/api/projects/7/crons", () =>
+      json([{ id: 4, name: "nightly", schedule: "0 3 * * *", enabled: 1 }]),
+    );
+
+    const result = await server.call("moor_cron_list", { project: "app" });
+
+    expect(api.calls).toEqual([{ method: "GET", path: "/api/projects/7/crons" }]);
+    expect(structuredContent(result)).toEqual({
+      project: "app",
+      crons: [{ id: 4, name: "nightly", schedule: "0 3 * * *", enabled: 1 }],
+    });
+  });
+
   test("cron create forwards a multi-hour timeout", async () => {
     const { api, server } = createHarness(registerEnvTools);
     api.on("POST", "/api/projects/7/crons", () =>
@@ -802,7 +1170,7 @@ describe("env, cron, volume, and file tools", () => {
       }),
     );
 
-    await server.call("moor_cron_create", {
+    const result = await server.call("moor_cron_create", {
       project: "app",
       name: "pipeline",
       schedule: "30 7 * * *",
@@ -819,6 +1187,11 @@ describe("env, cron, volume, and file tools", () => {
         command: "run-pipeline",
         timeout_ms: 21_600_000,
       },
+    });
+    expect(structuredContent(result)).toMatchObject({
+      id: 4,
+      name: "pipeline",
+      schedule: "30 7 * * *",
     });
   });
 
@@ -1018,6 +1391,110 @@ describe("credential tools", () => {
       reason: "choose a credential",
       candidates: [1, 2],
     });
+  });
+
+  test("private source workflow checks, adds, rechecks, deploys, and polls", async () => {
+    const { api, server } = createHarness((mcp, client) => {
+      registerCredentialTools(mcp, client);
+      registerProjectTools(mcp, client);
+      registerRunTools(mcp, client);
+    });
+    let checkCount = 0;
+    api.on("POST", "/api/server/source-credentials/check", (body) => {
+      checkCount += 1;
+      if (checkCount === 1) {
+        return json(
+          { ok: false, code: "source_credential_required", hostname: "github.com" },
+          { status: 401 },
+        );
+      }
+      expect(body).toEqual({
+        github_url: "https://github.com/acme/private-app",
+        source_credential_id: 8,
+      });
+      return json({ ok: true, reachable: true, default_branch: "main" });
+    });
+    api.on("POST", "/api/server/source-credentials", () =>
+      json(
+        {
+          id: 8,
+          hostname: "github.com",
+          label: "work",
+          username: "x-access-token",
+          secret: { configured: true, kind: "github_fine_grained_pat" },
+          state: "active",
+          expires_at: null,
+          last_checked_at: null,
+          last_check_status: null,
+          created_at: "2026-12-21T18:00:00Z",
+          updated_at: "2026-12-21T18:00:00Z",
+        },
+        { status: 201 },
+      ),
+    );
+    api.on("POST", "/api/deploy", () =>
+      json(
+        {
+          action: "created",
+          project_id: 10,
+          project_name: "private-app",
+          env_keys: [],
+          run: true,
+          env_changes_pending_restart: false,
+          run_id: 42,
+          status: "running",
+        },
+        { status: 202 },
+      ),
+    );
+    api.on("GET", "/api/runs/42", () =>
+      json({
+        id: 42,
+        project_id: 10,
+        cron_id: null,
+        started_at: "2026-12-21T18:00:00Z",
+        finished_at: "2026-12-21T18:00:03Z",
+        exit_code: 0,
+        stdout: "private image built\n",
+        stderr: "",
+        duration_ms: 3000,
+      }),
+    );
+
+    const missing = await server.call("moor_source_credential_check", {
+      github_url: "https://github.com/acme/private-app",
+    });
+    expect(isErrorResult(missing)).toBe(true);
+    expect(structuredContent(missing)).toEqual({
+      ok: false,
+      code: "source_credential_required",
+      hostname: "github.com",
+    });
+
+    const added = await server.call("moor_source_credential_add", {
+      hostname: "github.com",
+      label: "work",
+      username: "x-access-token",
+      secret: "github_pat_test-only",
+    });
+    expect(toolText(added)).toContain("Added source credential");
+
+    const checked = await server.call("moor_source_credential_check", {
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: 8,
+    });
+    expect(structuredContent(checked)).toMatchObject({ ok: true, reachable: true });
+
+    const accepted = await server.call("moor_deploy", {
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: 8,
+      wait: false,
+    });
+    const inspected = await server.call("moor_run_get", { run_id: 42 });
+    expect(toolText(accepted)).toContain("Deployment accepted as run 42");
+    expect(toolText(inspected)).toContain("build_or_manual success");
+    expect(toolText(inspected)).toContain("private image built");
   });
 
   test("registry credential update validates that at least one field changes", async () => {

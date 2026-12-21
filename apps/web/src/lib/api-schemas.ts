@@ -97,6 +97,7 @@ export const runSchema: z.ZodType<Run> = z.object({
   finished_at_ms: nullableNumber,
   stdout_total_bytes: nullableNumber,
   stderr_total_bytes: nullableNumber,
+  status: z.enum(["running", "success", "failed"]),
   cron_name: nullableString.optional(),
   cron_command: nullableString.optional(),
 });

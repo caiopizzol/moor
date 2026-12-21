@@ -3,6 +3,7 @@
 exports[`project tools moor_deploy renders create plus run output 1`] = `
 "Created project app (id=10).
 
+Deployment run id: 42. Use moor_run_get to poll it.
 Build/run output:
 pull complete
 started

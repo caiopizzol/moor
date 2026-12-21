@@ -1,4 +1,4 @@
-import type { DeploySummary } from "../../../contract/src/index";
+import type { DeploySummary, RunStartedEvent } from "../../../contract/src/index";
 import type { ProjectRecord } from "../api-schemas";
 import type {
   RegisteredTool,
@@ -37,11 +37,12 @@ export type SseReadResult = {
   error?: string;
   structuredError?: { code: string; message: string };
   deploy?: DeploySummary;
+  run?: RunStartedEvent;
 };
 
 export type ToolContext = {
   apiResponse: ApiResponseClient;
   resolveProject(this: void, name: string): Promise<ProjectRecord>;
   readErrorMessage(this: void, res: Response): Promise<string>;
-  readSSE(this: void, res: Response): Promise<SseReadResult>;
+  readSSE(this: void, res: Response, options?: { stopAfterRun?: boolean }): Promise<SseReadResult>;
 };

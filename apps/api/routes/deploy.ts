@@ -5,6 +5,8 @@ import type {
   UpdateProjectRequest,
 } from "../../../packages/contract/src/index";
 import { validateGithubRepoUrl } from "../../../packages/contract/src/index";
+import { activeBuildRuns } from "../build-runs";
+import { createDeployPreflightPlan } from "../deploy-preflight";
 import {
   validateFileContent,
   validateFileMode,
@@ -17,6 +19,7 @@ import {
   acquireProjectNameLifecycleLock,
   type DeployProjectInput,
   deployProject,
+  drainProjectAction,
   type Project,
   type ProjectActionResult,
 } from "../deploy";
@@ -44,20 +47,61 @@ export async function handleDeploy(
   url: URL,
   deps: DeployRouteDeps = defaultDeps,
 ): Promise<Response | null> {
-  if (url.pathname !== "/api/deploy") return null;
-  if (req.method !== "POST") return null;
+  const preflightOnly = url.pathname === "/api/deploy/preflight";
+  if (req.method !== "POST" || (!preflightOnly && url.pathname !== "/api/deploy")) return null;
 
   const parsed = await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
-  if (!isDeployRequest(parsed.value)) {
-    return errorResponse(validateDeployInput(parsed.value) ?? "Invalid deploy request", 400);
+  const input = { ...parsed.value };
+  for (const key of ["github_url", "docker_image"] as const) {
+    if (typeof input[key] === "string" && !input[key].trim()) delete input[key];
   }
-  const input = parsed.value;
+  if (preflightOnly) {
+    return Response.json(createDeployPreflightPlan(input, validateDeployInput));
+  }
+  if (!isDeployRequest(input)) {
+    return errorResponse(validateDeployInput(input) ?? "Invalid deploy request", 400);
+  }
   const shouldRun = input.run !== false;
+  const shouldWait = input.wait !== false;
 
   if (shouldRun) {
     const drained = deps.requireNotDraining();
     if (drained) return drained;
+  }
+
+  const preflight = createDeployPreflightPlan(input, validateDeployInput, {
+    checkDrain: false,
+  });
+  if (!preflight.ready) {
+    const blocker = preflight.blockers[0];
+    if (!blocker) return errorResponse("Deployment preflight failed", 400);
+    if (blocker.code === "project_exists") return errorResponse(blocker.message, 409);
+    if (blocker.code === "deployment_in_progress") {
+      return Response.json(
+        {
+          ok: false,
+          ...blocker,
+          project_name: preflight.project_name,
+          status: "building",
+        },
+        { status: 409 },
+      );
+    }
+    if (blocker.code === "domain_in_use") {
+      return errorResponse(`${blocker.message} Refusing before Caddy reload.`, 409);
+    }
+    if (blocker.code === "source_required" || blocker.code === "invalid_request") {
+      return errorResponse(blocker.message, 400);
+    }
+    return Response.json(
+      {
+        ok: false,
+        ...blocker,
+        error: `[run] ${JSON.stringify(blocker)}`,
+      },
+      { status: 400 },
+    );
   }
 
   const releaseNameLock = await acquireProjectNameLifecycleLock(input.name);
@@ -78,6 +122,24 @@ export async function handleDeploy(
       return errorResponse(
         `Project "${input.name}" already exists. Pass update_existing: true to update it.`,
         409,
+      );
+    }
+    if (
+      existing &&
+      shouldRun &&
+      Array.from(activeBuildRuns.values()).some((run) => run.projectId === existing.id)
+    ) {
+      return Response.json(
+        {
+          ok: false,
+          code: "deployment_in_progress",
+          project_id: existing.id,
+          project_name: existing.name,
+          status: "building",
+          message:
+            "A deployment is already running for this project. Inspect its latest run before retrying.",
+        },
+        { status: 409 },
       );
     }
     if (!existing) {
@@ -219,6 +281,18 @@ export async function handleDeploy(
     if (result.kind === "json") {
       return deployStreamResponse(summary, eventStream("done", result.body));
     }
+    if (!shouldWait && result.runId !== undefined) {
+      streamOwnsLocks = true;
+      drainProjectAction(result, releaseLocks);
+      return Response.json(
+        {
+          ...summary,
+          run_id: result.runId,
+          status: "running",
+        },
+        { status: 202 },
+      );
+    }
     const response = deployStreamResponse(summary, result.stream, result.completion, releaseLocks);
     streamOwnsLocks = true;
     return response;
@@ -280,6 +354,16 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
   const entrypointError = validateStringArray(input.entrypoint, "entrypoint");
   if (entrypointError) return entrypointError;
   if (input.run !== undefined && typeof input.run !== "boolean") return "run must be a boolean";
+  if (input.wait !== undefined && typeof input.wait !== "boolean") return "wait must be a boolean";
+  if (
+    input.source_credential_id !== undefined &&
+    input.source_credential_id !== null &&
+    (typeof input.source_credential_id !== "number" ||
+      !Number.isSafeInteger(input.source_credential_id) ||
+      input.source_credential_id <= 0)
+  ) {
+    return "source_credential_id must be a positive integer or null";
+  }
   if (input.update_existing !== undefined && typeof input.update_existing !== "boolean") {
     return "update_existing must be a boolean";
   }

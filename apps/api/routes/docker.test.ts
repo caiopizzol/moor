@@ -31,6 +31,53 @@ function insertProject(name: string): { id: number } {
   );
 }
 
+test("a queued nonblocking rebuild can be cancelled before it starts Docker", async () => {
+  const { acquireProjectLifecycleLock } = await import("../deploy");
+  const { activeBuildRuns } = await import("../build-runs");
+  const { handleRuns } = await import("./runs");
+  const project = insertProject("queued-rebuild");
+  db.query("UPDATE projects SET docker_image = NULL, github_url = ? WHERE id = ?").run(
+    "https://github.com/acme/demo",
+    project.id,
+  );
+  const release = await acquireProjectLifecycleLock(project.id);
+  try {
+    const response = await call("POST", `/api/projects/${project.id}/run?wait=false`);
+    expect(response.status).toBe(202);
+    const { run_id } = z
+      .object({
+        run_id: z.number(),
+        project_id: z.literal(project.id),
+        status: z.literal("running"),
+      })
+      .parse(await response.json());
+    expect(activeBuildRuns.has(run_id)).toBe(true);
+    const build = await call("POST", `/api/projects/${project.id}/build`);
+    expect(build.status).toBe(409);
+    expect(await build.json()).toMatchObject({
+      code: "deployment_in_progress",
+      project_id: project.id,
+    });
+    expect(db.query("SELECT id FROM runs WHERE project_id = ?").all(project.id)).toEqual([
+      { id: run_id },
+    ]);
+    const stop = new Request(`http://localhost/api/runs/${run_id}/stop`, { method: "POST" });
+    const stopped = await handleRuns(stop, new URL(stop.url));
+    expect(await stopped?.json()).toMatchObject({ ok: true, result: "cancelled" });
+    expect(activeBuildRuns.has(run_id)).toBe(false);
+    expect(db.query("SELECT exit_code FROM runs WHERE id = ?").get(run_id)).toEqual({
+      exit_code: 130,
+    });
+  } finally {
+    release();
+  }
+  const after = await acquireProjectLifecycleLock(project.id);
+  after();
+  expect(db.query("SELECT status FROM projects WHERE id = ?").get(project.id)).toEqual({
+    status: "running",
+  });
+});
+
 describe("#34 POST /exec timeout_ms validation", () => {
   beforeEach(() => {
     db.query("DELETE FROM projects").run();

@@ -1,7 +1,10 @@
-import { DeploySummarySchema, StructuredErrorSchema } from "./api-schemas";
+import { DeploySummarySchema, StructuredErrorSchema, RunStartedSchema } from "./api-schemas";
 import type { SseReadResult } from "./tools/context";
 
-export async function readSSE(res: Response): Promise<SseReadResult> {
+export async function readSSE(
+  res: Response,
+  options: { stopAfterRun?: boolean } = {},
+): Promise<SseReadResult> {
   const reader = res.body?.getReader();
   if (!reader) return { logs: "" };
 
@@ -12,6 +15,7 @@ export async function readSSE(res: Response): Promise<SseReadResult> {
   let error: string | undefined;
   let structuredError: SseReadResult["structuredError"];
   let deploy: SseReadResult["deploy"];
+  let run: SseReadResult["run"];
 
   while (true) {
     const { done, value } = await reader.read();
@@ -34,10 +38,23 @@ export async function readSSE(res: Response): Promise<SseReadResult> {
         } else if (currentEvent === "deploy") {
           const parsed = DeploySummarySchema.safeParse(data);
           if (parsed.success) deploy = parsed.data;
+        } else if (currentEvent === "run") {
+          const parsed = RunStartedSchema.safeParse(data);
+          if (parsed.success) run = parsed.data;
+          if (parsed.success && options.stopAfterRun) {
+            await reader.cancel("run id received");
+            return { logs, error, structuredError, deploy, run };
+          }
         }
         currentEvent = "";
       }
     }
   }
-  return { logs, error, structuredError, deploy };
+  return {
+    logs,
+    error,
+    structuredError,
+    deploy,
+    ...(run ? { run } : {}),
+  };
 }

@@ -3,7 +3,7 @@ process.env.MOOR_DB_PATH = ":memory:";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 const { default: db, requireRow } = await import("./db");
-const { autoDetectPorts } = await import("./ports");
+const { autoDetectPorts, findAvailableHostPort } = await import("./ports");
 
 function insertProject(name: string): number {
   return requireRow(
@@ -15,9 +15,14 @@ function insertProject(name: string): number {
   ).id;
 }
 
-function imageExposes(ports: string[]): () => void {
-  const handler = async (): Promise<Response> =>
-    Response.json({ Config: { ExposedPorts: Object.fromEntries(ports.map((p) => [p, {}])) } });
+function imageExposes(ports: string[], containers: unknown[] = []): () => void {
+  const handler = async (input: string | URL | Request): Promise<Response> => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname === "/v1.44/containers/json") return Response.json(containers);
+    return Response.json({
+      Config: { ExposedPorts: Object.fromEntries(ports.map((p) => [p, {}])) },
+    });
+  };
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(handler, { preconnect: () => {} }),
   );
@@ -59,6 +64,45 @@ describe("autoDetectPorts error handling", () => {
     ]);
   });
 
+  test("reserves Docker publications while keeping the replaced container's bindings", async () => {
+    const id = insertProject("app");
+    db.query("UPDATE projects SET container_id = 'own' WHERE id = ?").run(id);
+    db.query(
+      "INSERT INTO port_mappings (project_id, host_port, container_port) VALUES (?, 8081, 8080)",
+    ).run(id);
+    restoreFetch = imageExposes(
+      ["8081/tcp", "8080/tcp", "9090/tcp"],
+      [
+        { Id: "own", Ports: [{ Type: "tcp", PublicPort: 8081 }] },
+        {
+          Id: "other",
+          Ports: [
+            { Type: "tcp", PublicPort: 8082 },
+            { Type: "udp", PublicPort: 9090 },
+          ],
+        },
+      ],
+    );
+    const ports = await autoDetectPorts(id, "app:latest", true);
+    expect(ports.map((p) => [p.container_port, p.host_port])).toEqual([
+      [8080, 8081],
+      [8081, 8083],
+      [9090, 9090],
+    ]);
+  });
+
+  test("moves an existing mapping held by another Docker container", async () => {
+    const id = insertProject("other");
+    db.query(
+      "INSERT INTO port_mappings (project_id, host_port, container_port) VALUES (?, 8080, 8080)",
+    ).run(id);
+    restoreFetch = imageExposes(
+      ["8080/tcp"],
+      [{ Id: "elsewhere", Ports: [{ Type: "tcp", PublicPort: 8080 }] }],
+    );
+    expect(await autoDetectPorts(id, "app:latest", true)).toMatchObject([{ host_port: 8081 }]);
+  });
+
   test("rethrows a database write failure instead of skipping the port", async () => {
     restoreFetch = imageExposes(["8080/tcp"]);
 
@@ -66,4 +110,8 @@ describe("autoDetectPorts error handling", () => {
 
     expect(error.message).toContain("FOREIGN KEY constraint failed");
   });
+});
+
+test("skips a host port published by another Docker container", () => {
+  expect(findAvailableHostPort(39000, new Set([39000]))).toBe(39001);
 });

@@ -32,6 +32,29 @@ import type { UpgradeServer } from "./terminal";
 
 const clientDist = join(import.meta.dir, "..", "web", "dist");
 
+type ApiRoute = (req: Request, url: URL) => Promise<Response | null>;
+
+const apiRoutes: ApiRoute[] = [
+  handleDeploy,
+  handleProjects,
+  handleVolumes,
+  handleFiles,
+  handleExec,
+  handleDocker,
+  handleCrons,
+  handleEnvs,
+  handlePorts,
+  handleRuns,
+  handleTerminalSessions,
+  handleCaddy,
+  handleCleanup,
+  handleProjectHistory,
+  handleContainerStats,
+  handleRegistryCredentials,
+  handleSourceCredentials,
+  handleServer,
+];
+
 function originMatchesHost(origin: string, host: string): boolean {
   try {
     return new URL(origin).host.toLowerCase() === host.toLowerCase();
@@ -89,25 +112,11 @@ export async function handleRequest(
         return wsRes ?? new Response("Upgrade failed", { status: 500 });
       }
 
-      const res =
-        (await handleDeploy(req, url)) ??
-        (await handleProjects(req, url)) ??
-        (await handleVolumes(req, url)) ??
-        (await handleFiles(req, url)) ??
-        (await handleExec(req, url)) ??
-        (await handleDocker(req, url)) ??
-        (await handleCrons(req, url)) ??
-        (await handleEnvs(req, url)) ??
-        (await handlePorts(req, url)) ??
-        (await handleRuns(req, url)) ??
-        (await handleTerminalSessions(req, url)) ??
-        (await handleCaddy(req, url)) ??
-        (await handleCleanup(req, url)) ??
-        (await handleProjectHistory(req, url)) ??
-        (await handleContainerStats(req, url)) ??
-        (await handleRegistryCredentials(req, url)) ??
-        (await handleSourceCredentials(req, url)) ??
-        (await handleServer(req, url));
+      let res: Response | null = null;
+      for (const route of apiRoutes) {
+        res = await route(req, url);
+        if (res) break;
+      }
 
       if (res) return res;
     } catch (e) {

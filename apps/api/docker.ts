@@ -184,6 +184,32 @@ export async function findDefaultNetworkName(
   return requiredString(value[0], "Name");
 }
 
+export async function getPublishedHostPorts(
+  excludeContainerId?: string | null,
+  fetchImpl: DockerFetch = dockerFetch,
+): Promise<Set<number>> {
+  const res = await fetchImpl("/v1.44/containers/json");
+  if (!res.ok) throw new Error(`Container list failed: ${res.status}`);
+  const value = await readJsonValue(res);
+  if (!Array.isArray(value)) throw new Error("Invalid container list");
+  const ports = new Set<number>();
+  for (const container of value) {
+    if (!isJsonObject(container) || (excludeContainerId && container.Id === excludeContainerId))
+      continue;
+    if (!Array.isArray(container.Ports)) continue;
+    for (const mapping of container.Ports) {
+      if (
+        isJsonObject(mapping) &&
+        mapping.Type === "tcp" &&
+        typeof mapping.PublicPort === "number"
+      ) {
+        ports.add(mapping.PublicPort);
+      }
+    }
+  }
+  return ports;
+}
+
 function parseBuildLine(line: string): { text: string; error?: boolean } | null {
   try {
     const parsed: unknown = JSON.parse(line);

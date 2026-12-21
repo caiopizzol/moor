@@ -1,11 +1,15 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import type { Project, ProjectActionResult } from "../deploy";
+import { z } from "zod";
+import type { DeployDeps, Project, ProjectActionResult } from "../deploy";
 
 const { default: db, requireRow } = await import("../db");
-const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
+const { BuildRun } = await import("../build-runs");
+const { acquireProjectNameLifecycleLock, deployProject, withProjectLifecycleLock } =
+  await import("../deploy");
 const { handleDeploy } = await import("./deploy");
+const { handleRuns } = await import("./runs");
 
 function sseStream(text: string): ReadableStream<Uint8Array> {
   return new ReadableStream({
@@ -39,10 +43,257 @@ async function call(
   return response;
 }
 
+async function preflightCall(body: Record<string, unknown>): Promise<Response> {
+  const req = new Request("http://localhost/api/deploy/preflight", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const response = await handleDeploy(req, new URL(req.url));
+  if (!response) throw new Error("handleDeploy returned null");
+  return response;
+}
+
+async function getRun(runId: number): Promise<Record<string, unknown>> {
+  const req = new Request(`http://localhost/api/runs/${runId}`, { method: "GET" });
+  const response = await handleRuns(req, new URL(req.url));
+  if (!response) throw new Error("handleRuns returned null");
+  return z.record(z.string(), z.unknown()).parse(await response.json());
+}
+
+async function waitForTerminalRun(runId: number): Promise<Record<string, unknown>> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const run = await getRun(runId);
+    if (run.status !== "running") return run;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error(`run ${runId} did not finish`);
+}
+
+function realDeployDeps(options: { gate?: Promise<void>; failure?: string }): Partial<DeployDeps> {
+  return {
+    pullImageStreaming: async (_image, onLine) => {
+      onLine("pull complete\n");
+      if (options.gate) await options.gate;
+      if (options.failure) throw new Error(options.failure);
+    },
+    createAndStartContainer: async () => "container-agent-smoke",
+    autoDetectPorts: async () => [],
+    syncCaddyRoutes: async () => {},
+  };
+}
+
 describe("POST /api/deploy", () => {
   beforeEach(() => {
     db.query("DELETE FROM projects").run();
+    db.query("DELETE FROM source_credentials").run();
     db.query("DELETE FROM drain_state").run();
+  });
+
+  test("POST /api/deploy/preflight returns a ready create plan without side effects", async () => {
+    const response = await preflightCall({ name: "app", docker_image: "nginx:alpine" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ready: true,
+      action: "create",
+      project_name: "app",
+      project_id: null,
+      blockers: [],
+    });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("POST /api/deploy/preflight reports project conflicts and invalid requests", async () => {
+    db.query(
+      "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
+    ).run();
+
+    const conflict = await preflightCall({ name: "app", docker_image: "nginx:new" });
+    expect(await conflict.json()).toMatchObject({
+      ready: false,
+      action: "update",
+      blockers: [{ code: "project_exists" }],
+    });
+
+    const invalid = await preflightCall({
+      name: "bad",
+      github_url: "https://github.com/owner/repo/tree/main",
+    });
+    const invalidBody = z
+      .object({ ready: z.boolean(), blockers: z.array(z.object({ code: z.string() })) })
+      .parse(await invalid.json());
+    expect(invalidBody.ready).toBe(false);
+    expect(invalidBody.blockers[0]?.code).toBe("invalid_request");
+    expect(db.query("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
+  });
+
+  test("preflight allows an explicit source switch on an existing project", async () => {
+    db.query(
+      "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
+    ).run();
+    const toGithub = await preflightCall({
+      name: "app",
+      github_url: "https://github.com/acme/app",
+      update_existing: true,
+      run: false,
+    });
+    expect(await toGithub.json()).toMatchObject({ ready: true, action: "update" });
+
+    db.query("UPDATE projects SET github_url = ?, docker_image = NULL WHERE name = 'app'").run(
+      "https://github.com/acme/app",
+    );
+    const toDocker = await preflightCall({
+      name: "app",
+      docker_image: "nginx:new",
+      update_existing: true,
+      run: false,
+    });
+    expect(await toDocker.json()).toMatchObject({ ready: true, action: "update" });
+  });
+
+  test("empty optional sources preserve the existing project source", async () => {
+    const github_url = "https://github.com/acme/repo";
+    for (const source of [{ github_url }, { docker_image: "alpine" }]) {
+      db.query("DELETE FROM projects").run();
+      expect((await call({ name: "app", ...source, run: false })).status).toBe(200);
+      const update = {
+        name: "app",
+        update_existing: true,
+        github_url: "",
+        docker_image: "",
+        run: false,
+      };
+      expect(await (await preflightCall(update)).json()).toMatchObject({ ready: true });
+      expect((await call(update)).status).toBe(200);
+      expect(
+        db.query("SELECT github_url, docker_image FROM projects WHERE name = 'app'").get(),
+      ).toMatchObject(source);
+    }
+  });
+
+  test("a blank optional source does not conflict with an explicit source on create", async () => {
+    const input = { name: "app", github_url: "   ", docker_image: "alpine", run: false };
+    expect(await (await preflightCall(input)).json()).toMatchObject({ ready: true });
+    expect((await call(input)).status).toBe(200);
+    expect(
+      db.query("SELECT github_url, docker_image FROM projects WHERE name = 'app'").get(),
+    ).toEqual({ github_url: null, docker_image: "alpine" });
+  });
+
+  test("source-less updates allow saving or starting a cached image", async () => {
+    db.query("INSERT INTO projects (name) VALUES ('app')").run();
+    const update = { name: "app", update_existing: true };
+    expect(await (await preflightCall(update)).json()).toMatchObject({
+      ready: false,
+      blockers: [{ code: "source_required" }],
+    });
+    const saved = { ...update, run: false, env: { MODE: "demo" } };
+    expect(await (await preflightCall(saved)).json()).toMatchObject({ ready: true });
+    expect((await call(saved)).status).toBe(200);
+    db.query("UPDATE projects SET image_tag = 'app:cached' WHERE name = 'app'").run();
+    expect(await (await preflightCall(update)).json()).toMatchObject({ ready: true });
+    const response = await call(update, {
+      requireNotDraining: () => null,
+      runProject: async (project) => {
+        expect(project.image_tag).toBe("app:cached");
+        return { kind: "json", body: { message: "Container started" } };
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Container started");
+  });
+
+  test("a redacted URL still uses the stored legacy credential during preflight", async () => {
+    db.query("INSERT INTO projects (name, github_url) VALUES ('app', ?)").run(
+      "https://user:legacy-token@github.com/acme/repo",
+    );
+    const input = {
+      name: "app",
+      github_url: "https://github.com/acme/repo",
+      update_existing: true,
+    };
+    expect(await (await preflightCall(input)).json()).toMatchObject({ ready: true });
+    const conflict = await preflightCall({ ...input, source_credential_id: 42 });
+    const body = await conflict.json();
+    expect(body).toMatchObject({
+      ready: false,
+      blockers: [{ code: "embedded_credentials_conflict" }],
+    });
+    expect(JSON.stringify(body)).not.toContain("legacy-token");
+  });
+
+  test("preflight and deployment reject invalid or missing credential ids before saving", async () => {
+    const input = { name: "app", github_url: "https://github.com/acme/repo", run: false };
+    for (const id of [0, -1, 1.5, "7", {}]) {
+      const invalid = { ...input, source_credential_id: id };
+      expect(await (await preflightCall(invalid)).json()).toMatchObject({
+        ready: false,
+        blockers: [{ code: "invalid_request" }],
+      });
+      expect((await call(invalid)).status).toBe(400);
+    }
+    const missing = { ...input, source_credential_id: 99999 };
+    expect(await (await preflightCall(missing)).json()).toMatchObject({
+      ready: false,
+      blockers: [{ code: "credential_not_found" }],
+    });
+    expect((await call(missing)).status).toBe(400);
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+    expect(
+      await (await preflightCall({ ...input, source_credential_id: null })).json(),
+    ).toMatchObject({ ready: true });
+  });
+
+  test("POST /api/deploy/preflight catches an inactive pinned source credential", async () => {
+    const credential = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
+        )
+        .get(),
+    );
+
+    const deferred = await preflightCall({
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: credential.id,
+      run: false,
+    });
+    expect(await deferred.json()).toMatchObject({ ready: true, blockers: [] });
+    const response = await preflightCall({
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: credential.id,
+    });
+    expect(await response.json()).toMatchObject({
+      ready: false,
+      blockers: [{ code: "credential_not_active", source_credential_id: credential.id }],
+    });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("POST /api/deploy rejects an inactive pinned source before mutating the project", async () => {
+    const credential = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
+        )
+        .get(),
+    );
+
+    const response = await call({
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: credential.id,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      code: "credential_not_active",
+      source_credential_id: credential.id,
+    });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
   });
 
   test("creates project configuration and runs it through one request", async () => {
@@ -67,7 +318,7 @@ describe("POST /api/deploy", () => {
         return {
           kind: "stream",
           stream: sseStream(
-            'event: log\ndata: "pull complete\\n"\n\nevent: done\ndata: "Container started"\n\n',
+            `event: run\ndata: {"run_id":101,"project_id":${project.id},"status":"running"}\n\nevent: log\ndata: "pull complete\\n"\n\nevent: done\ndata: "Container started"\n\n`,
           ),
         } satisfies ProjectActionResult;
       },
@@ -82,6 +333,9 @@ describe("POST /api/deploy", () => {
     if (!runCall) throw new Error("expected one runProject call");
     expect(body).toContain(
       `event: deploy\ndata: {"action":"created","project_id":${runCall.project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
+    );
+    expect(body).toContain(
+      `event: run\ndata: {"run_id":101,"project_id":${runCall.project.id},"status":"running"}`,
     );
     expect(body).toContain('event: log\ndata: "pull complete\\n"');
     expect(runCall.noCache).toBe(false);
@@ -108,6 +362,122 @@ describe("POST /api/deploy", () => {
       content: "enabled=true",
       mode: "0600",
     });
+  });
+
+  test("returns 202 with a run id while draining the deployment in the background", async () => {
+    let releaseRun: () => void = () => {};
+    const runGate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    let runStarted = false;
+    const response = await call(
+      { name: "app", docker_image: "nginx:alpine", wait: false },
+      {
+        requireNotDraining: () => null,
+        runProject: async () => ({
+          kind: "stream",
+          runId: 42,
+          stream: new ReadableStream<Uint8Array>({
+            async start(controller) {
+              runStarted = true;
+              controller.enqueue(new TextEncoder().encode('event: run\ndata: {"run_id":42}\n\n'));
+              await runGate;
+              controller.close();
+            },
+          }),
+        }),
+      },
+    );
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      project_name: "app",
+      run_id: 42,
+      status: "running",
+    });
+    expect(runStarted).toBe(true);
+    releaseRun();
+  });
+
+  test("supports the complete accepted, poll, and success loop", async () => {
+    let releasePull: () => void = () => {};
+    const pullGate = new Promise<void>((resolve) => {
+      releasePull = resolve;
+    });
+    const response = await call(
+      { name: "agent-app", docker_image: "nginx:alpine", wait: false },
+      {
+        requireNotDraining: () => null,
+        runProject: (project, input) =>
+          deployProject(project, input, realDeployDeps({ gate: pullGate })),
+      },
+    );
+
+    expect(response.status).toBe(202);
+    const accepted = z
+      .object({ run_id: z.number(), project_id: z.number() })
+      .parse(await response.json());
+    expect(accepted.run_id).toBeGreaterThan(0);
+    expect(accepted.project_id).toBeGreaterThan(0);
+
+    const running = await getRun(accepted.run_id);
+    expect(running.status).toBe("running");
+    expect(running.finished_at).toBeNull();
+
+    releasePull();
+    const completed = await waitForTerminalRun(accepted.run_id);
+    expect(completed.status).toBe("success");
+    expect(completed.exit_code).toBe(0);
+    expect(completed.stdout).toContain("pull complete");
+  });
+
+  test("preserves a failed deployment for inspection instead of hiding it in acceptance", async () => {
+    const response = await call(
+      { name: "failed-app", docker_image: "nginx:alpine", wait: false },
+      {
+        requireNotDraining: () => null,
+        runProject: (project, input) =>
+          deployProject(project, input, realDeployDeps({ failure: "image pull failed" })),
+      },
+    );
+
+    expect(response.status).toBe(202);
+    const accepted = z.object({ run_id: z.number() }).parse(await response.json());
+    const failed = await waitForTerminalRun(accepted.run_id);
+    expect(failed.status).toBe("failed");
+    expect(failed.exit_code).toBe(1);
+    expect(failed.stderr).toContain("image pull failed");
+  });
+
+  test("rejects a second deployment while a build run is active", async () => {
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
+        )
+        .get(),
+    );
+    const active = new BuildRun(project.id);
+    try {
+      const response = await call({
+        name: "app",
+        docker_image: "nginx:new",
+        update_existing: true,
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        ok: false,
+        code: "deployment_in_progress",
+        project_id: project.id,
+        project_name: "app",
+        status: "building",
+        message:
+          "A deployment is already running for this project. Inspect its latest run before retrying.",
+      });
+    } finally {
+      active.finalize(0);
+    }
   });
 
   test("rejects drain before creating or updating configuration", async () => {

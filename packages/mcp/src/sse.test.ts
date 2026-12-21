@@ -5,7 +5,7 @@ test("readSSE parses deploy metadata and the following run events across chunks"
   const chunks = [
     'event: deploy\ndata: {"action":"created","project_id":10,',
     '"project_name":"app","env_keys":["NODE_ENV"],"run":true,',
-    '"env_changes_pending_restart":false}\n\nevent: log\ndata: "pull complete\\n"\n\n',
+    '"env_changes_pending_restart":false}\n\nevent: run\ndata: {"run_id":42,"project_id":10,"status":"running"}\n\nevent: log\ndata: "pull complete\\n"\n\n',
     'event: structured-error\ndata: {"code":"source_credential_required",',
     '"message":"credential required"}\n\nevent: error\ndata: "clone failed"\n\n',
   ];
@@ -34,17 +34,19 @@ test("readSSE parses deploy metadata and the following run events across chunks"
       run: true,
       env_changes_pending_restart: false,
     },
+    run: { run_id: 42, project_id: 10, status: "running" },
   });
 });
 
-test("readSSE drops deploy and structured-error payloads that do not match their schema", async () => {
+test("readSSE skips malformed metadata and keeps reading until a valid run", async () => {
   const body = [
     'event: deploy\ndata: {"action":"created","project_id":10,"project_name":"app"}\n\n',
     'event: structured-error\ndata: {"code":"git_error"}\n\n',
+    'event: run\ndata: {"run_id": "wrong"}\n\n',
     'event: log\ndata: "done\\n"\n\n',
   ].join("");
 
-  const result = await readSSE(new Response(body));
+  const result = await readSSE(new Response(body), { stopAfterRun: true });
 
   expect(result).toEqual({
     logs: "done\n",

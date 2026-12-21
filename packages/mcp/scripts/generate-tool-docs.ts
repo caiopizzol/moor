@@ -78,6 +78,34 @@ const domains: { name: string; register: typeof registerProjectTools }[] = [
   { name: "Cleanup", register: registerCleanupTools },
 ];
 
+const CORE_TOOL_NAMES = new Set([
+  "moor_status",
+  "moor_project_get",
+  "moor_deploy_preflight",
+  "moor_deploy",
+  "moor_logs",
+  "moor_rebuild",
+  "moor_restart",
+  "moor_runs",
+  "moor_run_get",
+  "moor_run_stop",
+  "moor_exec",
+  "moor_env_list",
+  "moor_env_set",
+  "moor_env_delete",
+  "moor_cron_list",
+  "moor_cron_create",
+  "moor_cron_update",
+  "moor_cron_delete",
+  "moor_cron_run",
+  "moor_source_credentials_list",
+  "moor_source_credential_get",
+  "moor_source_credential_add",
+  "moor_source_credential_update",
+  "moor_source_credential_delete",
+  "moor_source_credential_check",
+]);
+
 const sections: { domain: string; tools: CapturedTool[] }[] = [];
 let total = 0;
 for (const { name, register } of domains) {
@@ -93,12 +121,19 @@ function renderMarkdown(): string {
     `The server registers ${total} tools. Regenerate this section with \`bun run docs\` after changing any tool.`,
   );
   lines.push("");
-  for (const { domain, tools } of sections) {
-    lines.push(`### ${domain}`);
+  const allTools = sections.flatMap(({ tools }) => tools);
+  for (const category of [
+    { title: "Core agent loop", tools: allTools.filter((tool) => CORE_TOOL_NAMES.has(tool.name)) },
+    {
+      title: "Advanced administration",
+      tools: allTools.filter((tool) => !CORE_TOOL_NAMES.has(tool.name)),
+    },
+  ]) {
+    lines.push(`### ${category.title}`);
     lines.push("");
     lines.push("| Tool | Title | Description |");
     lines.push("| --- | --- | --- |");
-    for (const t of tools) {
+    for (const t of category.tools) {
       const desc = t.description.replace(/\|/g, "\\|");
       const title = t.title.replace(/\|/g, "\\|");
       lines.push(`| \`${t.name}\` | ${title} | ${desc} |`);

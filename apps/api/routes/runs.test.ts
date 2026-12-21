@@ -104,7 +104,7 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     expect(row.stderr).toBeUndefined();
     expect(row.stdout_bytes).toBe(50_000);
     expect(row.stderr_bytes).toBe(1_000);
-
+    expect(row.status).toBe("success");
     expect(row.id).toBeDefined();
     expect(row.exit_code).toBe(0);
     expect(row.started_at).toBeDefined();
@@ -127,12 +127,13 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
        VALUES (?, NULL, datetime('now'), NULL, NULL, NULL, NULL)`,
     ).run(pid);
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = runsOf(z.object({ stdout_bytes: z.number(), stderr_bytes: z.number() })).parse(
-      await res.json(),
-    );
+    const body = runsOf(
+      z.object({ stdout_bytes: z.number(), stderr_bytes: z.number(), status: z.string() }),
+    ).parse(await res.json());
     const [row] = body.runs;
     expect(row?.stdout_bytes).toBe(0);
     expect(row?.stderr_bytes).toBe(0);
+    expect(row?.status).toBe("running");
   });
 
   test("list joins cron name/command for cron runs", async () => {
@@ -166,8 +167,9 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     const pid = makeProject("a");
     const rid = makeRun(pid, { stdout: "full output here" });
     const res = await call("GET", `/api/runs/${rid}`);
-    const body = z.object({ stdout: z.string() }).parse(await res.json());
+    const body = z.object({ stdout: z.string(), status: z.string() }).parse(await res.json());
     expect(body.stdout).toBe("full output here");
+    expect(body.status).toBe("success");
   });
 });
 

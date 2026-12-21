@@ -1,7 +1,24 @@
 import { z } from "zod";
-import { isJsonObject, validateGithubUrl } from "../../../contract/src/index";
-import { ProjectListSchema, readJsonResponse } from "../api-schemas";
-import type { ToolContext, ToolServer } from "./context";
+import { type DeploySummary, isJsonObject, validateGithubUrl } from "../../../contract/src/index";
+import {
+  AcceptedDeploySchema,
+  readStructuredApiError,
+  ProjectListSchema,
+  readJsonResponse,
+} from "../api-schemas";
+import type { SseReadResult, ToolContext, ToolServer } from "./context";
+
+const DeployPreflightPlanSchema = z.object({
+  ready: z.boolean(),
+  action: z.enum(["create", "update"]),
+  project_name: z.string(),
+  project_id: z.number().nullable(),
+  checks: z.array(
+    z.looseObject({ name: z.string(), ok: z.boolean(), code: z.string().optional() }),
+  ),
+  blockers: z.array(z.looseObject({ code: z.string(), message: z.string() })),
+  next_action: z.string(),
+});
 
 const CreatedProjectSchema = z.looseObject({ id: z.number() });
 
@@ -329,11 +346,64 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
   );
 
   server.registerTool(
+    "moor_deploy_preflight",
+    {
+      title: "Preflight Deployment",
+      description:
+        "Check local configuration, domain conflicts, and pinned credentials before deploying. Set run=false for a configuration-only update. Returns a structured plan with request validity, project conflicts, source credential readiness, blockers, and the next action. It does not pull or build the source. Use moor_source_credential_check when repository reachability needs verification.",
+      inputSchema: z.object({
+        name: z
+          .string()
+          .regex(
+            /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/,
+            "name must start with an alphanumeric character; allowed chars: a-z, A-Z, 0-9, _, -",
+          )
+          .describe("Project name"),
+        github_url: z.string().optional().describe("GitHub repository URL"),
+        docker_image: z.string().optional().describe("Docker image reference"),
+        branch: z
+          .string()
+          .optional()
+          .describe("Branch to deploy. Use moor_source_credential_check to verify remote access."),
+        domain: z.string().optional().describe("Public domain to check for conflicts"),
+        run: z.boolean().optional().describe("Whether the deployment will build and start"),
+        source_credential_id: z
+          .number()
+          .int()
+          .positive()
+          .nullable()
+          .optional()
+          .describe("Credential ID to check locally, or null to detach"),
+        update_existing: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Allow deployment to update an existing project"),
+      }),
+    },
+    async (input) => {
+      const response = await apiResponse.post("/api/deploy/preflight", input);
+      if (!response.ok)
+        throw new Error(`Failed: ${response.status} ${await readErrorMessage(response)}`);
+      const plan = await readJsonResponse(
+        response,
+        "/api/deploy/preflight",
+        DeployPreflightPlanSchema,
+      );
+      return {
+        content: [{ type: "text", text: renderDeployPreflight(plan) }],
+        structuredContent: plan,
+        ...(plan.ready ? {} : { isError: true }),
+      };
+    },
+  );
+
+  server.registerTool(
     "moor_deploy",
     {
       title: "Deploy Project",
       description:
-        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
+        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Returns metadata and a stable run_id in structuredContent, with build output as text. Use moor_run_get(run_id) to poll or inspect the deployment. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
       inputSchema: z.object({
         name: z
           .string()
@@ -463,6 +533,13 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
           .describe(
             "Build/pull and start after create/update. Default true. Setting false leaves the container untouched; if envs changed while the container is running, the change will not apply until the next run/restart.",
           ),
+        wait: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe(
+            "Wait for the deployment to finish. Default true. Set false to return as soon as run_id is available, then poll with moor_run_get.",
+          ),
         update_existing: z
           .boolean()
           .optional()
@@ -471,9 +548,41 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
       }),
     },
     async (input) => {
-      const response = await apiResponse.post("/api/deploy", input);
-      if (!response.ok) throw new Error(await readErrorMessage(response));
-      const { logs, error, structuredError, deploy } = await readSSE(response);
+      const { wait, ...deployInput } = input;
+      const response = await apiResponse.post(
+        "/api/deploy",
+        wait === false ? { ...deployInput, wait: false } : deployInput,
+      );
+      if (!response.ok) {
+        const structured = await readStructuredApiError(response);
+        if (structured) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `deploy failed: code=${structured.code} message=${structured.message}`,
+              },
+            ],
+            structuredContent: structured,
+            isError: true,
+          };
+        }
+        throw new Error(await readErrorMessage(response));
+      }
+      let logs = "";
+      let error: string | undefined;
+      let structuredError: { code: string; message: string } | undefined;
+      let deploy: DeploySummary | undefined;
+      let run: SseReadResult["run"];
+      if (response.status === 202) {
+        const accepted = await readJsonResponse(response, "/api/deploy", AcceptedDeploySchema);
+        deploy = accepted;
+        run = accepted;
+      } else {
+        ({ logs, error, structuredError, deploy, run } = await readSSE(response, {
+          stopAfterRun: wait === false,
+        }));
+      }
       if (!deploy) throw new Error("Deploy response did not include project metadata");
       if (error && !structuredError) throw new Error(`[run] ${error}`);
 
@@ -490,8 +599,12 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
             "Note: project is running; env changes will not take effect until the next run or restart.",
           );
         }
+      } else if (wait === false && run) {
+        lines.push("");
+        lines.push(`Deployment accepted as run ${run.run_id}. Poll it with moor_run_get.`);
       } else {
         lines.push("");
+        if (run) lines.push(`Deployment run id: ${run.run_id}. Use moor_run_get to poll it.`);
         lines.push("Build/run output:");
         lines.push(logs || "(no output)");
       }
@@ -504,7 +617,31 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
           isError: true,
         };
       }
-      return { content: [{ type: "text", text: lines.join("\n") }] };
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        structuredContent: {
+          success: true,
+          ...deploy,
+          ...(run ? { run_id: run.run_id } : {}),
+          ...(wait === false && run ? { waited: false } : {}),
+        },
+      };
     },
   );
+}
+
+function renderDeployPreflight(plan: z.infer<typeof DeployPreflightPlanSchema>): string {
+  const lines = [
+    `Deployment ${plan.ready ? "ready" : "blocked"}: ${plan.project_name} (${plan.action})`,
+    `Project id: ${plan.project_id ?? "new"}`,
+    ...plan.checks.map((check) =>
+      check.ok ? `${check.name}: ok` : `${check.name}: failed (${check.code ?? "unknown"})`,
+    ),
+  ];
+  if (plan.blockers.length > 0) {
+    lines.push("Blockers:");
+    for (const blocker of plan.blockers) lines.push(`- ${blocker.message}`);
+  }
+  if (plan.next_action) lines.push(`Next: ${plan.next_action}`);
+  return lines.join("\n");
 }

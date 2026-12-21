@@ -19,20 +19,15 @@ Confirm `moor --version` works, read `moor --help`, then read the relevant comma
 | `moor run list scraper --json`                | Find build and cron run history.                                 |
 | `moor run get 11 --json`                      | Inspect a returned run ID and its stored output.                 |
 
+Deploy waits for the container by default. For a long build, use `--no-wait` or `moor_deploy({ name: "scraper", docker_image: "nginx:alpine", wait: false })`. Poll the accepted `run_id` with `moor run get 11` or `moor_run_get({ run_id: 11 })`, replacing 11 with the returned ID. Check status and exit code before declaring success.
+
 Rebuild when source or the Dockerfile changed. Restart when the current image is still appropriate, such as after configuration changes or to recover a stopped container. Read the mutation's response before adding a restart: environment updates can already restart the container.
 
 Project selectors accept names or numeric IDs; an exact name wins when both match. Inspect the selected project before changing it. Only mutate workloads the user's request authorizes.
 
 ## A worked flow
 
-These are separate steps, not a script to run blindly. Replace `OWNER/REPO` with the intended repository, choose the project name, and inspect each result before continuing.
-
-First inspect existing projects. Creating a project with a colliding name should not silently become an update:
-
-```sh
-moor project list --json
-moor project deploy --help
-```
+Inspect existing projects with `moor project list --json` and review `moor project deploy --help`. Replace `OWNER/REPO` below. For MCP, call `moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO", run: true })` before deploying. It checks local configuration, conflicts, and pinned credentials. Use `moor_source_credential_check({ github_url: "https://github.com/OWNER/REPO", source_credential_id: 8 })` to verify remote access with your selected credential ID.
 
 Deploy with environment values supplied through stdin. This example contains only a non-secret setting; use the same input channel for secrets, keeping them out of arguments and shared logs:
 
@@ -96,8 +91,13 @@ Use the [CLI reference](../packages/cli/README.md) and command help when the tas
 - **Long-running commands:** `job start` reads command input from a file or stdin; use its returned `run_id` with `job status` or `job stop`. These async execution IDs are separate from build/cron run IDs.
 - **Schedules:** `cron list/create/update` configure jobs; `cron run` triggers one and returns a run ID for `run get`, not `job status`. Cancellation of tracked build/cron runs uses `run stop`.
 - **Persistent configuration:** deploy accepts named volumes, injected files, resource limits, and command/entrypoint overrides. Existing mounts and omitted injected files are retained during updates; these flags do not provide removal operations. Only one input can consume stdin in a deploy.
-- **Private sources:** use the `credential source` or `credential registry` help for file-based onboarding and rotation. Source credentials support an access check; registry storage does not test authentication. Never put credentials in arguments.
+- **Private sources** — Use a protected file with the CLI, or use an authorized MCP client to add a credential. MCP receives the token. Never print it or put it in shell arguments. Replace the example IDs with the IDs returned by the add and deploy calls.
+  1. `moor_source_credential_add({ hostname: "github.com", label: "work", username: "x-access-token", secret: "<token>" })`
+  2. `moor_source_credential_check({ github_url: "https://github.com/OWNER/REPO", source_credential_id: 8 })`. Continue only if the check succeeds.
+  3. `moor_deploy({ name: "scraper", github_url: "https://github.com/OWNER/REPO", source_credential_id: 8, wait: false })`, then `moor_run_get({ run_id: 11 })`.
 - **Observability:** `stats` reports host usage and `history` reports stored project samples and events.
 - **Host maintenance:** `server drain`, `server backup`, `server cleanup`, and `server update` have distinct effects. Read their help and obtain authorization for the intended mutation. Cleanup requires a reviewed plan; backups are server-local SQLite snapshots, not volume or offsite backups. Update acceptance returns an `audit_id` to inspect with `server update audit` after reconnecting.
 
 The CLI deliberately does not mirror every MCP tool. If the installed help lacks a required operation, report that gap rather than inventing a command. Further additions should follow demonstrated workflow gaps.
+
+The [MCP reference](../packages/mcp/README.md) groups the core workflow and advanced administration separately. For local smoke checks, build `fixtures/agent-smoke`, run it with a disposable `SMOKE_SECRET`, inspect heartbeat logs, and schedule `test -n "$SMOKE_SECRET"` to verify secret access without logging the value.

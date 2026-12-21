@@ -1,5 +1,5 @@
 import db from "./db";
-import { getImageExposedPorts } from "./docker";
+import { getImageExposedPorts, getPublishedHostPorts } from "./docker";
 import { writeWarn } from "./log";
 
 export type PortMapping = {
@@ -19,14 +19,17 @@ export class NoAvailablePortError extends Error {
   }
 }
 
-export function findAvailableHostPort(containerPort: number): number {
+export function findAvailableHostPort(
+  containerPort: number,
+  publishedHostPorts: ReadonlySet<number>,
+): number {
   let port = containerPort;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 100 && port <= 65535; i++) {
     if (!RESERVED_HOST_PORTS.has(port)) {
       const existing = db
         .query("SELECT id FROM port_mappings WHERE host_port = ? AND protocol = 'tcp'")
         .get(port);
-      if (!existing) return port;
+      if (!existing && !publishedHostPorts.has(port)) return port;
     }
     port++;
   }
@@ -42,18 +45,30 @@ export async function autoDetectPorts(
     const existing = getProjectPorts(projectId);
     if (existing.length > 0) return existing;
   }
-
-  db.query("DELETE FROM port_mappings WHERE project_id = ?").run(projectId);
-
-  const exposedPorts = await getImageExposedPorts(imageTag);
-  if (exposedPorts.length === 0) return [];
-
+  const pending = new Set(await getImageExposedPorts(imageTag));
+  const project = db
+    .query<{ container_id: string | null }, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT container_id FROM projects WHERE id = ?",
+    )
+    .get(projectId);
+  const publishedHostPorts = pending.size
+    ? await getPublishedHostPorts(project?.container_id)
+    : new Set<number>();
+  for (const row of getProjectPorts(projectId)) {
+    if (
+      row.protocol === "tcp" &&
+      !publishedHostPorts.has(row.host_port) &&
+      pending.delete(row.container_port)
+    )
+      continue;
+    db.query("DELETE FROM port_mappings WHERE id = ?").run(row.id);
+  }
   const insert = db.query(
-    "INSERT OR IGNORE INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, ?, ?, 'tcp')",
+    "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, ?, ?, 'tcp')",
   );
-  for (const containerPort of exposedPorts) {
+  for (const containerPort of pending) {
     try {
-      const hostPort = findAvailableHostPort(containerPort);
+      const hostPort = findAvailableHostPort(containerPort, publishedHostPorts);
       insert.run(projectId, hostPort, containerPort);
     } catch (e) {
       if (!(e instanceof NoAvailablePortError)) throw e;

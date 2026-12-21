@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ActiveWorkCounts, DeploySummary } from "../../contract/src/index";
+import type { ActiveWorkCounts, DeploySummary, RunStartedEvent } from "../../contract/src/index";
 
 export function summarizeIssues(error: z.ZodError): string {
   return error.issues
@@ -69,3 +69,29 @@ export const StructuredErrorSchema = z.object({
   code: z.string(),
   message: z.string(),
 });
+
+export const RunStartedSchema: z.ZodType<RunStartedEvent> = z.object({
+  run_id: z.number().int().positive(),
+  project_id: z.number().int().positive(),
+  status: z.literal("running"),
+});
+
+export const AcceptedDeploySchema = z.intersection(DeploySummarySchema, RunStartedSchema);
+
+const ApiFailureSchema = z.looseObject({
+  code: z.string(),
+  message: z.string().optional(),
+  error: z.string().optional(),
+});
+
+export async function readStructuredApiError(response: Response) {
+  const parsed = ApiFailureSchema.safeParse(
+    await response
+      .clone()
+      .json()
+      .catch(() => null),
+  );
+  if (!parsed.success) return null;
+  const body = parsed.data;
+  return { ...body, message: body.message ?? body.error ?? `HTTP ${response.status}` };
+}

@@ -1,6 +1,6 @@
 import { writeError, writeLog } from "./log";
 import { classifyBuildError } from "./build-error-classifier";
-import { BuildRun } from "./build-runs";
+import { activeBuildRuns, BuildRun } from "./build-runs";
 import { syncCaddyRoutes } from "./caddy";
 import { parseStringArray, type ResolvedFile } from "./container-config";
 import db from "./db";
@@ -69,7 +69,29 @@ export type ProjectActionResult =
       kind: "stream";
       stream: ReadableStream<Uint8Array>;
       completion?: Promise<void>;
+      runId?: number;
     };
+
+export function drainProjectAction(
+  result: Extract<ProjectActionResult, { kind: "stream" }>,
+  finalize?: () => void,
+): void {
+  void (async () => {
+    try {
+      await result.stream.pipeTo(new WritableStream());
+    } catch (error) {
+      writeError("[deploy] background stream failed", error);
+    } finally {
+      try {
+        await result.completion;
+      } catch (error) {
+        writeError("[deploy] background deployment failed", error);
+      } finally {
+        finalize?.();
+      }
+    }
+  })();
+}
 
 export type DeployProjectInput = {
   noCache: boolean;
@@ -81,6 +103,7 @@ export type RestartProjectInput = {
 };
 
 export type BuildRunLike = {
+  readonly id: number;
   readonly abort: AbortController;
   appendStdout(text: string): void;
   appendStderr(text: string): void;
@@ -298,6 +321,28 @@ async function createStartAndRecord(
   return containerId;
 }
 
+function activeBuildConflict(project: Project): ProjectActionResult | null {
+  for (const active of activeBuildRuns.values()) {
+    if (active.projectId === project.id) {
+      return {
+        kind: "json",
+        body: {
+          ok: false,
+          code: "deployment_in_progress",
+          project_id: project.id,
+          project_name: project.name,
+          status: "building",
+          message:
+            "A deployment is already running for this project. Inspect its latest run before retrying.",
+        },
+        status: 409,
+      };
+    }
+  }
+
+  return null;
+}
+
 export async function deployProject(
   project: Project,
   input: DeployProjectInput,
@@ -307,6 +352,8 @@ export async function deployProject(
 
   const drained = deps.requireNotDraining();
   if (drained) return { kind: "response", response: drained };
+  const conflict = activeBuildConflict(project);
+  if (conflict) return conflict;
 
   const noCache = input.noCache;
   const dockerImage = project.docker_image;
@@ -356,6 +403,8 @@ export async function deployProject(
           : ""),
   );
 
+  const run = deps.createBuildRun(project.id);
+
   let streamClosed = false;
   let keepalive: ReturnType<typeof setInterval> | null = null;
   let markComplete: () => void = () => {};
@@ -394,21 +443,19 @@ export async function deployProject(
       }, 5000);
 
       const runLifecycle = async () => {
-        const drained = deps.requireNotDraining();
-        if (drained) {
-          send("error", await responseErrorMessage(drained));
+        if (run.abort.signal.aborted) {
+          send("error", "cancelled by user");
           return;
         }
+        const drained = deps.requireNotDraining();
+        if (drained) throw new Error(await responseErrorMessage(drained));
 
         const currentProject = refreshProjectLifecycleState(project, deps);
-        if (!currentProject) {
-          send("error", "Not found");
-          return;
-        }
+        if (!currentProject) throw new Error("Not found");
 
         deps.setProjectRecordedStatus(project.id, status, currentProject.container_id);
 
-        const run = deps.createBuildRun(project.id);
+        send("run", { run_id: run.id, project_id: project.id, status: "running" });
 
         const log = (line: string) => {
           send("log", line);
@@ -494,9 +541,15 @@ export async function deployProject(
       try {
         if (input.lifecycleLockHeld) await runLifecycle();
         else await withProjectLifecycleLocks(project, runLifecycle);
-        safeClose();
+      } catch (error) {
+        const message = redactCredentialsInText(
+          error instanceof Error ? error.message : "Deployment failed",
+        );
+        run.appendStderr(`${message}\n`);
+        run.finalize(1);
+        send("error", message);
       } finally {
-        if (keepalive !== null) clearInterval(keepalive);
+        safeClose();
         markComplete();
       }
     },
@@ -506,7 +559,7 @@ export async function deployProject(
     },
   });
 
-  return { kind: "stream", stream, completion };
+  return { kind: "stream", stream, completion, runId: run.id };
 }
 
 export async function buildProject(
@@ -517,6 +570,8 @@ export async function buildProject(
 
   const drained = deps.requireNotDraining();
   if (drained) return { kind: "response", response: drained };
+  const conflict = activeBuildConflict(project);
+  if (conflict) return conflict;
 
   writeLog(
     `[build] project=${project.name} github_url=${redactCredentials(project.github_url) ?? ""}`,

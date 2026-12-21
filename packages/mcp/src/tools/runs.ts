@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { readJsonResponse } from "../api-schemas";
+import { readJsonResponse, readStructuredApiError, RunStartedSchema } from "../api-schemas";
 import { appendStream, deriveRunStatus, deriveRunType, formatMsShort } from "../format";
 import type { ToolContext, ToolServer } from "./context";
 
@@ -100,20 +100,48 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Rebuild Project",
       description:
-        "Rebuild a project from source (git pull + docker build) and restart the container. Returns the build output when it finishes. While a build is in flight, the most recent moor_runs entry has finished_at=null — call moor_run_get on its id to tail the live output. Use moor_rebuild for code, Dockerfile, or base-image changes. For env vars / resource limits / port / volume / restart-policy changes, or to recover a crashed container from the existing image, use moor_restart — it skips the build and is much faster.",
+        "Rebuild a project from source (git pull + docker build) and restart the container. Returns the build output and stable run_id. Use moor_run_get(run_id) to poll status or inspect output while it runs. Use moor_rebuild for code, Dockerfile, or base-image changes. For env vars / resource limits / port / volume / restart-policy changes, or to recover a crashed container from the existing image, use moor_restart — it skips the build and is much faster.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         no_cache: z.boolean().optional().default(false).describe("Build without Docker cache"),
+        wait: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe(
+            "Wait for the build and container start. Set false to return a run_id immediately.",
+          ),
       }),
     },
-    async ({ project, no_cache }) => {
+    async ({ project, no_cache, wait }) => {
       const p = await resolveProject(project);
-      const query = no_cache ? "?nocache=true" : "";
+      const params = new URLSearchParams();
+      if (no_cache) params.set("nocache", "true");
+      if (!wait) params.set("wait", "false");
+      const query = params.toString() ? `?${params.toString()}` : "";
       const res = await apiResponse.post(`/api/projects/${p.id}/run${query}`);
-
-      if (!res.ok) throw new Error(`[run] ${await readErrorMessage(res)}`);
-      const { logs, error, structuredError } = await readSSE(res);
-
+      if (!res.ok) {
+        const structured = await readStructuredApiError(res);
+        if (structured) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `rebuild failed: code=${structured.code} message=${structured.message}`,
+              },
+            ],
+            structuredContent: structured,
+            isError: true,
+          };
+        }
+        throw new Error(`[run] ${await readErrorMessage(res)}`);
+      }
+      if (res.status === 202) {
+        const accepted = await readJsonResponse(res, "/run", RunStartedSchema);
+        const text = `Deployment accepted as run ${accepted.run_id}. Poll it with moor_run_get.`;
+        return { content: [{ type: "text", text }], structuredContent: accepted };
+      }
+      const { logs, error, structuredError, run } = await readSSE(res);
       if (structuredError) {
         return {
           content: [
@@ -127,7 +155,13 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
         };
       }
       if (error) throw new Error(error);
-      return { content: [{ type: "text", text: logs || "Rebuild complete." }] };
+      const text = [run ? `run_id=${run.run_id}` : undefined, logs || "Rebuild complete."]
+        .filter((line): line is string => line !== undefined)
+        .join("\n");
+      return {
+        content: [{ type: "text", text }],
+        ...(run ? { structuredContent: { run_id: run.run_id } } : {}),
+      };
     },
   );
 

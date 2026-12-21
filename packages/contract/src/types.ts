@@ -52,6 +52,7 @@ export type DeployRequest = Omit<CreateProjectRequest, "github_url" | "docker_im
   files?: CreateProjectFileRequest[];
   env?: Record<string, string>;
   run?: boolean;
+  wait?: boolean;
   update_existing?: boolean;
 };
 
@@ -62,6 +63,12 @@ export type DeploySummary = {
   env_keys: string[];
   run: boolean;
   env_changes_pending_restart: boolean;
+};
+
+export type RunStartedEvent = {
+  run_id: number;
+  project_id: number;
+  status: "running";
 };
 
 export type DeleteProjectResponse =
@@ -110,6 +117,7 @@ export type Run = {
   finished_at_ms: number | null;
   stdout_total_bytes: number | null;
   stderr_total_bytes: number | null;
+  status: "running" | "success" | "failed";
   cron_name?: string | null;
   cron_command?: string | null;
 };

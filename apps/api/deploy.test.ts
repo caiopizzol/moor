@@ -38,6 +38,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
 
 function makeRun(ops: string[]): BuildRunLike {
   return {
+    id: 101,
     abort: new AbortController(),
     appendStdout: (text) => ops.push(`stdout:${text}`),
     appendStderr: (text) => ops.push(`stderr:${text}`),
@@ -236,9 +237,9 @@ describe("deployProject orchestration", () => {
     expect(ops).toEqual([
       "drain",
       "resolve:https://github.com/owner/repo:none",
+      "run:create:1",
       "drain",
       "status:building:null",
-      "run:create:1",
       "build:https://github.com/owner/repo.git:main:Dockerfile:moor/app:latest:nocache=true:aborted=false",
       "stdout:build line\n",
       "run:streamingDone",
@@ -281,9 +282,9 @@ describe("deployProject orchestration", () => {
     expect(ops).toEqual([
       "drain",
       "resolve:https://github.com/owner/repo:none",
+      "run:create:1",
       "drain",
       "status:building:null",
-      "run:create:1",
       "build:throw",
       "stderr:Docker build failed\n",
       "run:finalize:1",
@@ -527,8 +528,29 @@ describe("project lifecycle serialization", () => {
     await activeLifecycle;
     const sse = await readStream(deployed.stream);
 
-    expect(ops).toEqual(["drain", "resolve:https://github.com/owner/repo:none", "drain"]);
+    expect(ops).toEqual([
+      "drain",
+      "resolve:https://github.com/owner/repo:none",
+      "run:create:1",
+      "drain",
+      "stderr:moor is draining\n",
+      "run:finalize:1",
+    ]);
     expect(sse).toContain('event: error\ndata: "moor is draining"');
+  });
+
+  test("finalizes an accepted run if the queued project disappeared", async () => {
+    const ops: string[] = [];
+    const result = await deployProject(
+      makeProject(),
+      { noCache: false },
+      makeDeps(ops, {
+        getProjectLifecycleState: () => null,
+      }),
+    );
+    if (result.kind !== "stream") throw new Error("expected accepted run");
+    expect(await readStream(result.stream)).toContain("Not found");
+    expect(ops.slice(-2)).toEqual(["stderr:Not found\n", "run:finalize:1"]);
   });
 
   test("serializes overlapping restarts for the same project", async () => {

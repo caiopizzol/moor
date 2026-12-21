@@ -27,6 +27,7 @@ Options:
   --volume <name>:<target> Add a named volume at an absolute container path (repeatable)
   --update-existing        Update a project with the same name
   --no-run                 Save configuration without building or starting
+  --no-wait                Return once the deployment run is accepted
   --json                   Emit one {event,data} JSON object per line`;
 
 type DeployOutput = CommandOutput & {
@@ -67,6 +68,10 @@ export function parseDeployArgs(args: string[]): ParsedDeployArgs {
     }
     if (arg === "--no-run") {
       input.run = false;
+      continue;
+    }
+    if (arg === "--no-wait") {
+      input.wait = false;
       continue;
     }
     if (arg === "--json") {
@@ -263,6 +268,34 @@ export async function deployCommand(
     return 1;
   }
 
+  if (response.status === 202) {
+    try {
+      const accepted: unknown = await response.json();
+      if (!isDeploySummary(accepted) || !isRunStartedEvent(accepted)) {
+        throw new Error("Deploy response did not include project metadata or run id");
+      }
+      if (parsed.json) {
+        output.stdout(`${JSON.stringify({ event: "deploy", data: accepted })}\n`);
+        output.stdout(
+          `${JSON.stringify({
+            event: "run",
+            data: { run_id: accepted.run_id, project_id: accepted.project_id, status: "running" },
+          })}\n`,
+        );
+      } else {
+        output.stdout(
+          `${accepted.action === "created" ? "Created" : "Updated"} project ${accepted.project_name} (id=${accepted.project_id}).\n`,
+        );
+        output.stdout(`Deployment accepted as run ${accepted.run_id}.\n`);
+      }
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      output.stderr(`${formatError(message, undefined, parsed.json)}\n`);
+      return 1;
+    }
+  }
+
   let failed = false;
   let sawDeploy = false;
   let sawStructuredError = false;
@@ -289,6 +322,8 @@ export async function deployCommand(
               "Note: project is running; env changes take effect on the next run or restart.\n",
             );
           }
+        } else if (event === "run" && isRunStartedEvent(data)) {
+          output.stdout(`Deployment run id: ${data.run_id}.\n`);
         } else if (event === "log" && typeof data === "string") output.stdout(data);
         else if (event === "done" && typeof data === "string") output.stdout(`${data}\n`);
         else if (event === "structured-error" && isStructuredError(data)) {
@@ -351,4 +386,16 @@ function isStructuredError(value: unknown): value is { code: string; message: st
   if (Array.isArray(value)) return false;
   const error: { code?: unknown; message?: unknown } = value;
   return typeof error.code === "string" && typeof error.message === "string";
+}
+
+function isRunStartedEvent(
+  value: unknown,
+): value is { run_id: number; project_id: number; status: "running" } {
+  if (typeof value !== "object" || value === null) return false;
+  const event: { run_id?: unknown; project_id?: unknown; status?: unknown } = value;
+  return (
+    typeof event.run_id === "number" &&
+    typeof event.project_id === "number" &&
+    event.status === "running"
+  );
 }
