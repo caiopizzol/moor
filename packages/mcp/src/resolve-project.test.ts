@@ -53,7 +53,11 @@ describe("resolveProjectFrom", () => {
   test("does not match an id selector beyond the safe integer range", async () => {
     const api = apiReturning(Response.json([projectRow(9007199254740992, "huge")]));
 
-    await expect(resolveProjectFrom(api, "9007199254740993")).rejects.toThrow(
+    const error = await resolveProjectFrom(api, "9007199254740993").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error instanceof Error ? error.message : error).toBe(
       'Project "9007199254740993" not found',
     );
   });

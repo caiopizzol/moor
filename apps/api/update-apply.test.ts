@@ -121,7 +121,11 @@ describe("realLaunchRespawner create response", () => {
           network: "moor_default",
         });
 
-        await expect(launch).rejects.toThrow(
+        const error = await launch.then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(error instanceof Error ? error.message : error).toBe(
           "create moor-respawner-9: Docker response missing string field Id",
         );
         expect(paths).toEqual(["/v1.44/images/create", "/v1.44/containers/create"]);
