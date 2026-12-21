@@ -1,6 +1,6 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 const { default: db } = await import("./db");
 const { disableDrain, getDrainState } = await import("./drain");
@@ -13,6 +13,7 @@ const {
   contextFilePath,
   isValidDigest,
   isValidServiceName,
+  realLaunchRespawner,
 } = await import("./update-apply");
 
 import type { DiscoveryResult, MountRecord } from "./compose-context";
@@ -92,6 +93,43 @@ describe("#80 PR #4 buildUpdateContextJson", () => {
     const parsed: unknown = JSON.parse(buildUpdateContextJson(ctx));
     expect(parsed).toEqual(ctx);
   });
+});
+
+describe("realLaunchRespawner create response", () => {
+  for (const [label, created] of [
+    ["a missing", {}],
+    ["an empty", { Id: "" }],
+  ] as const) {
+    test(`rejects ${label} container Id before starting`, async () => {
+      const paths: string[] = [];
+      const handler = async (input: string | URL | Request): Promise<Response> => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        paths.push(url.pathname);
+        if (url.pathname === "/v1.44/images/create") return new Response("");
+        if (url.pathname === "/v1.44/containers/create") return Response.json(created);
+        return new Response("unexpected", { status: 500 });
+      };
+      const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+        Object.assign(handler, { preconnect: () => {} }),
+      );
+      try {
+        const launch = realLaunchRespawner({
+          audit_id: 9,
+          respawner_image: "moor:respawner",
+          working_dir: "/root/moor",
+          data_mount: { type: "bind", source: "/srv/moor", destination: "/app/data" },
+          network: "moor_default",
+        });
+
+        await expect(launch).rejects.toThrow(
+          "create moor-respawner-9: Docker response missing string field Id",
+        );
+        expect(paths).toEqual(["/v1.44/images/create", "/v1.44/containers/create"]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  }
 });
 
 describe("#80 PR #4 file-path helpers", () => {
