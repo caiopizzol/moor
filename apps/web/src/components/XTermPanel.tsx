@@ -93,7 +93,6 @@ export function XTermPanel({ handle, interactive, onData, onResize }: Props) {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // Fallback for non-secure contexts (HTTP)
       const ta = document.createElement("textarea");
       ta.value = text;
       ta.style.position = "fixed";

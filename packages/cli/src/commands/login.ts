@@ -1,3 +1,4 @@
+import { writeError, writeLog } from "../log";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 import { clearLogin, loginUrl, readLogin, saveLogin, type LoginConfig } from "../config";
@@ -46,8 +47,8 @@ async function revoke(config: LoginConfig): Promise<void> {
 }
 
 export async function loginCommand(args: string[]): Promise<number> {
-  if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) {
-    console.log(LOGIN_HELP);
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    writeLog(LOGIN_HELP);
     return 0;
   }
   try {
@@ -93,20 +94,20 @@ export async function loginCommand(args: string[]): Promise<number> {
       }
       throw error;
     }
-    console.log(`Logged in to ${baseUrl}. Session expires in 30 days.`);
+    writeLog(`Logged in to ${baseUrl}. Session expires in 30 days.`);
     if (process.env.MOOR_URL || process.env.MOOR_API_KEY) {
-      console.log("MOOR_URL / MOOR_API_KEY override saved login. Unset both to use this session.");
+      writeLog("MOOR_URL / MOOR_API_KEY override saved login. Unset both to use this session.");
     }
     return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Login failed.");
+    writeError(error instanceof Error ? error.message : "Login failed.");
     return 1;
   }
 }
 
 export async function logoutCommand(args: string[]): Promise<number> {
-  if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) {
-    console.log(
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    writeLog(
       "Usage: moor logout\n\nRevoke and remove the saved login. Environment API keys are unaffected.",
     );
     return 0;
@@ -116,10 +117,10 @@ export async function logoutCommand(args: string[]): Promise<number> {
     const config = readLogin();
     if (config) await revoke(config);
     clearLogin();
-    console.log("Logged out. Environment API keys are unaffected.");
+    writeLog("Logged out. Environment API keys are unaffected.");
     return 0;
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Logout failed.");
+    writeError(error instanceof Error ? error.message : "Logout failed.");
     return 1;
   }
 }

@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -71,7 +72,7 @@ describe("stop CLI", () => {
     const result = await run(["7", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr)).toEqual({
+    expect(parseJsonUnknown(result.stderr)).toEqual({
       error: "Docker unavailable",
       code: "DOCKER",
       status: 500,
@@ -86,7 +87,7 @@ describe("stop CLI", () => {
       const result = await run([...args, "--json"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(typeof JSON.parse(result.stderr).error).toBe("string");
+      expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     }
     expect(calls).toEqual([]);
   });
@@ -100,7 +101,7 @@ describe("stop CLI", () => {
   test("missing project never stops another project", async () => {
     const result = await run(["missing", "--json"]);
     expect(result.exitCode).toBe(1);
-    expect(JSON.parse(result.stderr).error).toContain("not found");
+    expect(parseJsonRecord(result.stderr).error).toContain("not found");
     expect(calls.map((call) => call.method)).toEqual(["GET"]);
   });
   test("malformed listings fail without mutation", async () => {

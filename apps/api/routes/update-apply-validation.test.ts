@@ -29,7 +29,7 @@ test("update apply rejects malformed and nonobject bodies before orchestration",
   for (const body of ["{", " ", "null", "[]", "42", "true", '"text"']) {
     const response = await request(body);
     expect(response.status).toBe(400);
-    expect(typeof (await response.json()).error).toBe("string");
+    expect(typeof (await response.json<{ error?: unknown }>()).error).toBe("string");
   }
   expect(calls).toEqual([]);
 });

@@ -328,12 +328,13 @@ function parseEnvJson(text: string): Record<string, string> {
   if (Object.values(value).some((entry) => typeof entry !== "string")) {
     throw new Error("expected every environment value to be a string");
   }
-  return value as Record<string, string>;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, String(entry)]));
 }
 
 function isDeploySummary(value: unknown): value is DeploySummary {
   if (typeof value !== "object" || value === null) return false;
-  const summary = value as Partial<DeploySummary>;
+  if (Array.isArray(value)) return false;
+  const summary: Partial<DeploySummary> = value;
   return (
     (summary.action === "created" || summary.action === "updated") &&
     typeof summary.project_id === "number" &&
@@ -347,6 +348,7 @@ function isDeploySummary(value: unknown): value is DeploySummary {
 
 function isStructuredError(value: unknown): value is { code: string; message: string } {
   if (typeof value !== "object" || value === null) return false;
-  const error = value as { code?: unknown; message?: unknown };
+  if (Array.isArray(value)) return false;
+  const error: { code?: unknown; message?: unknown } = value;
   return typeof error.code === "string" && typeof error.message === "string";
 }

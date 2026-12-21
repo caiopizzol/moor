@@ -1,7 +1,6 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { ToolContext } from "./context";
-export function registerCredentialTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+export function registerCredentialTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, readErrorMessage } = client;
 
   server.registerTool(
@@ -17,11 +16,11 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
     async ({ domain }) => {
       const res = await apiResponse.post("/api/dns-check", { domain });
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as {
+      const data = await res.json<{
         resolves: boolean;
         ip: string | null;
         serverIp: string | null;
-      };
+      }>();
       const lines = [
         `Domain: ${domain}`,
         `Resolves: ${data.resolves ? "yes" : "no"}`,
@@ -61,7 +60,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
     async () => {
       const res = await apiResponse.get("/api/server/registry-credentials");
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as { rows: RegistryCredentialMetadata[] };
+      const data = await res.json<{ rows: RegistryCredentialMetadata[] }>();
       const text =
         data.rows.length === 0
           ? "No registry credentials configured. The pull path falls back to anonymous for every registry."
@@ -91,10 +90,10 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       const res = await apiResponse.get(`/api/server/registry-credentials/${id}`);
       if (res.status === 404) throw new Error(`credential id=${id} not found`);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = (await res.json()) as RegistryCredentialMetadata;
+      const row = await res.json<RegistryCredentialMetadata>();
       return {
         content: [{ type: "text", text: renderCredentialLine(row) }],
-        structuredContent: row as unknown as Record<string, unknown>,
+        structuredContent: row,
       };
     },
   );
@@ -128,7 +127,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
         secret,
       });
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = (await res.json()) as RegistryCredentialMetadata;
+      const row = await res.json<RegistryCredentialMetadata>();
       return {
         content: [
           {
@@ -136,7 +135,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
             text: `Added credential for ${row.hostname} (id=${row.id}, kind=${row.secret.kind}).`,
           },
         ],
-        structuredContent: row as unknown as Record<string, unknown>,
+        structuredContent: row,
       };
     },
   );
@@ -166,7 +165,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       const res = await apiResponse.put(`/api/server/registry-credentials/${id}`, patch);
       if (res.status === 404) throw new Error(`credential id=${id} not found`);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = (await res.json()) as RegistryCredentialMetadata;
+      const row = await res.json<RegistryCredentialMetadata>();
       const rotated: string[] = [];
       if (username !== undefined) rotated.push("username");
       if (secret !== undefined) rotated.push("secret");
@@ -177,7 +176,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
             text: `Updated credential id=${id} (${row.hostname}): rotated ${rotated.join(" + ")}. kind=${row.secret.kind}.`,
           },
         ],
-        structuredContent: row as unknown as Record<string, unknown>,
+        structuredContent: row,
       };
     },
   );
@@ -204,7 +203,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
         throw new Error(
           `Failed to fetch credential: ${getRes.status} ${await readErrorMessage(getRes)}`,
         );
-      const row = (await getRes.json()) as RegistryCredentialMetadata;
+      const row = await getRes.json<RegistryCredentialMetadata>();
       if (confirm_hostname !== row.hostname) {
         throw new Error(
           `confirm_hostname "${confirm_hostname}" does not match resolved hostname "${row.hostname}". Refusing to delete.`,
@@ -252,7 +251,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
     async () => {
       const res = await apiResponse.get("/api/server/source-credentials");
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as { rows: SourceCredentialMetadata[] };
+      const data = await res.json<{ rows: SourceCredentialMetadata[] }>();
       const text =
         data.rows.length === 0
           ? "No source credentials configured. Public repos work anonymously."
@@ -282,10 +281,10 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       const res = await apiResponse.get(`/api/server/source-credentials/${id}`);
       if (res.status === 404) throw new Error(`source credential id=${id} not found`);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = (await res.json()) as SourceCredentialMetadata;
+      const row = await res.json<SourceCredentialMetadata>();
       return {
         content: [{ type: "text", text: renderSourceCredentialLine(row) }],
-        structuredContent: row as unknown as Record<string, unknown>,
+        structuredContent: row,
       };
     },
   );
@@ -329,7 +328,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       if (expires_at !== undefined) body.expires_at = expires_at;
       const res = await apiResponse.post("/api/server/source-credentials", body);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = (await res.json()) as SourceCredentialMetadata;
+      const row = await res.json<SourceCredentialMetadata>();
       return {
         content: [
           {
@@ -337,7 +336,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
             text: `Added source credential for ${row.hostname} label="${row.label}" (id=${row.id}, kind=${row.secret.kind}).`,
           },
         ],
-        structuredContent: row as unknown as Record<string, unknown>,
+        structuredContent: row,
       };
     },
   );
@@ -376,7 +375,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       const res = await apiResponse.put(`/api/server/source-credentials/${id}`, patch);
       if (res.status === 404) throw new Error(`source credential id=${id} not found`);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = (await res.json()) as SourceCredentialMetadata;
+      const row = await res.json<SourceCredentialMetadata>();
       const fields: string[] = [];
       if (username !== undefined) fields.push("username");
       if (secret !== undefined) fields.push("secret");
@@ -389,7 +388,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
             text: `Updated source credential id=${id} (${row.hostname}, ${row.label}): rotated ${fields.join(" + ")}. kind=${row.secret.kind}.`,
           },
         ],
-        structuredContent: row as unknown as Record<string, unknown>,
+        structuredContent: row,
       };
     },
   );
@@ -416,7 +415,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
         throw new Error(
           `Failed to fetch credential: ${getRes.status} ${await readErrorMessage(getRes)}`,
         );
-      const row = (await getRes.json()) as SourceCredentialMetadata;
+      const row = await getRes.json<SourceCredentialMetadata>();
       if (confirm_label !== row.label) {
         throw new Error(
           `confirm_label "${confirm_label}" does not match resolved label "${row.label}". Refusing to delete.`,
@@ -426,7 +425,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
         `/api/server/source-credentials/${id}?confirm_label=${encodeURIComponent(row.label)}`,
       );
       if (delRes.status === 409) {
-        const body = (await delRes.json()) as { projects: string[] };
+        const body = await delRes.json<{ projects: string[] }>();
         throw new Error(
           `credential_in_use: ${body.projects.length} project(s) still reference id=${id}: ${body.projects.join(", ")}`,
         );
@@ -476,26 +475,26 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       if (branch !== undefined) body.branch = branch;
       if (source_credential_id !== undefined) body.source_credential_id = source_credential_id;
       const res = await apiResponse.post("/api/server/source-credentials/check", body);
-      const json = (await res.json()) as Record<string, unknown>;
+      const json = await res.json<Record<string, unknown>>();
       if (res.ok) {
-        const def = json.default_branch ? ` default_branch=${json.default_branch}` : "";
-        const head = json.head_sha ? ` head_sha=${String(json.head_sha).slice(0, 12)}` : "";
+        const def = json.default_branch
+          ? ` default_branch=${formatValue(json.default_branch)}`
+          : "";
+        const head = json.head_sha ? ` head_sha=${formatValue(json.head_sha).slice(0, 12)}` : "";
         const auto = json.auto_selected_credential_id
-          ? ` auto_selected=${json.auto_selected_credential_id}`
+          ? ` auto_selected=${formatValue(json.auto_selected_credential_id)}`
           : "";
         return {
           content: [{ type: "text", text: `reachable${def}${head}${auto}` }],
           structuredContent: json,
         };
       }
-      // Non-OK: surface the structured failure shape directly. The agent
-      // can branch on `code` to decide what to do next (ask for a PAT,
-      // pick from candidates, etc.).
+
       return {
         content: [
           {
             type: "text",
-            text: `check failed: code=${json.code}${json.reason ? ` reason=${json.reason}` : ""}`,
+            text: `check failed: code=${formatValue(json.code)}${json.reason ? ` reason=${formatValue(json.reason)}` : ""}`,
           },
         ],
         structuredContent: json,
@@ -503,4 +502,11 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       };
     },
   );
+}
+
+function formatValue(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return JSON.stringify(value);
 }

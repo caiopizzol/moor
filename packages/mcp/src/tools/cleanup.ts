@@ -1,8 +1,7 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { formatBytes } from "../format";
-import type { ToolContext } from "./context";
-export function registerCleanupTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+export function registerCleanupTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, readErrorMessage } = client;
 
   server.registerTool(
@@ -21,7 +20,7 @@ export function registerCleanupTools(server: McpServer, client: ToolContext): vo
     async ({ scope }) => {
       const res = await apiResponse.post("/api/server/cleanup/plan", { scope });
       if (!res.ok) throw new Error(`plan failed: ${res.status} ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as {
+      const data = await res.json<{
         candidates: Array<
           | { category: "build_cache"; reclaimable_bytes: number; label: string }
           | {
@@ -33,7 +32,7 @@ export function registerCleanupTools(server: McpServer, client: ToolContext): vo
             }
         >;
         total_reclaimable_bytes: number;
-      };
+      }>();
       if (data.candidates.length === 0) {
         return { content: [{ type: "text", text: "Nothing to clean up." }] };
       }
@@ -54,10 +53,7 @@ export function registerCleanupTools(server: McpServer, client: ToolContext): vo
           );
         }
       }
-      // Emit candidates_json so the agent doesn't have to reconstruct identifiers
-      // from the prose lines above. The execute side ignores extra fields, so
-      // passing the whole candidate objects (label, reclaimable_bytes, etc.) is
-      // safe — server re-validates eligibility and computes actual freed bytes.
+
       lines.push("", "candidates_json:", JSON.stringify(data.candidates, null, 2));
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },
@@ -86,7 +82,7 @@ export function registerCleanupTools(server: McpServer, client: ToolContext): vo
     async ({ candidates }) => {
       const res = await apiResponse.post("/api/server/cleanup/execute", { candidates });
       if (!res.ok) throw new Error(`execute failed: ${res.status} ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as {
+      const data = await res.json<{
         audit_id: number;
         total_reclaimed_bytes: number;
         results: Array<
@@ -98,7 +94,7 @@ export function registerCleanupTools(server: McpServer, client: ToolContext): vo
               error: string | null;
             }
         >;
-      };
+      }>();
       const lines = [
         `audit_id=${data.audit_id} total_reclaimed=${formatBytes(data.total_reclaimed_bytes)}`,
         "",

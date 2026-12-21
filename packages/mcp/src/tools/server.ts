@@ -1,8 +1,7 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { type DrainState, formatBytes, renderDrainState } from "../format";
-import type { ToolContext } from "./context";
-export function registerServerTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+export function registerServerTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
@@ -15,7 +14,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
     async () => {
       const res = await apiResponse.get("/api/server/stats");
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
-      const s = (await res.json()) as {
+      const s = await res.json<{
         hostname: string;
         os: string;
         uptime: string;
@@ -41,7 +40,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
           };
           build_cache: { bytes: number; reclaimable_bytes: number; count: number };
         } | null;
-      };
+      }>();
       const lines = [
         `Host: ${s.hostname}`,
         `OS: ${s.os}`,
@@ -98,7 +97,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
       const res = await apiResponse.get("/api/server/drain");
       if (!res.ok)
         throw new Error(`drain status failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as DrainStatusResponse;
+      const s = await res.json<DrainStatusResponse>();
       const lines = renderDrainState(s.state);
       lines.push(
         `active: builds=${s.active_work.builds_in_flight} execs=${s.active_work.execs_in_flight} crons=${s.active_work.crons_in_flight} terminals=${s.active_work.terminals_open}`,
@@ -142,7 +141,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
       });
       if (!res.ok)
         throw new Error(`drain enable failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as DrainStateResponse;
+      const s = await res.json<DrainStateResponse>();
       return { content: [{ type: "text", text: renderDrainState(s.state).join("\n") }] };
     },
   );
@@ -158,7 +157,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
       const res = await apiResponse.post("/api/server/drain/disable", {});
       if (!res.ok)
         throw new Error(`drain disable failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as DrainStateResponse;
+      const s = await res.json<DrainStateResponse>();
       return { content: [{ type: "text", text: renderDrainState(s.state).join("\n") }] };
     },
   );
@@ -174,7 +173,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
       const res = await apiResponse.post("/api/server/backup", {});
       if (!res.ok)
         throw new Error(`db backup failed: ${res.status} ${await readErrorMessage(res)}`);
-      const r = (await res.json()) as { path: string; sizeBytes: number; durationMs: number };
+      const r = await res.json<{ path: string; sizeBytes: number; durationMs: number }>();
       const mb = (r.sizeBytes / (1024 * 1024)).toFixed(2);
       return {
         content: [
@@ -201,7 +200,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
       const p = await resolveProject(project);
       const res = await apiResponse.get(`/api/projects/${p.id}/container-stats`);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as {
+      const s = await res.json<{
         running: boolean;
         cpu_percent: number;
         memory_bytes: number;
@@ -212,7 +211,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
         block_read_bytes: number;
         block_write_bytes: number;
         pids: number;
-      };
+      }>();
       if (!s.running) {
         return {
           content: [{ type: "text", text: `${p.name}: not running (zeroed counters returned).` }],
@@ -252,7 +251,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
         `/api/projects/${p.id}/stats/history?from=${from}&to=${to}`,
       );
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const h = (await res.json()) as {
+      const h = await res.json<{
         from_ms: number;
         to_ms: number;
         events: Array<{ occurred_at_ms: number; source: string; action: string }>;
@@ -267,7 +266,7 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
           event_counts: Record<string, number>;
           has_gap: boolean;
         };
-      };
+      }>();
       const s = h.summary;
       const windowH = Math.round(((h.to_ms - h.from_ms) / 3_600_000) * 10) / 10;
       const lines = [

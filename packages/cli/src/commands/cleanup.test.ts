@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -38,7 +39,7 @@ beforeEach(async () => {
         path: new URL(req.url).pathname,
         method: req.method,
         auth: req.headers.get("Authorization"),
-        body: await req.json(),
+        body: await req.json<unknown>(),
       });
       return response();
     },
@@ -77,7 +78,7 @@ test("cleanup plan makes one non-executing authenticated request in both modes",
     });
   }
   expect(requests).toEqual(
-    Array(2).fill({
+    Array<(typeof requests)[number]>(2).fill({
       path: "/api/server/cleanup/plan",
       method: "POST",
       auth: "Bearer test-key",
@@ -96,7 +97,7 @@ test("cleanup execute forwards reviewed disk and stdin files without planning or
     ).toEqual({ exitCode: 0, stdout: `${JSON.stringify(success)}\n`, stderr: "" });
   }
   expect(requests).toEqual(
-    Array(2).fill({
+    Array<(typeof requests)[number]>(2).fill({
       path: "/api/server/cleanup/execute",
       method: "POST",
       auth: "Bearer test-key",
@@ -146,14 +147,14 @@ test("cleanup syntax and config preflight precede file reads and HTTP", async ()
     const result = await run(["cleanup", ...args, "--json"], "not JSON");
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).not.toContain("Cleanup file");
+    expect(parseJsonRecord(result.stderr).error).not.toContain("Cleanup file");
   }
   const config = await run(
     ["cleanup", "execute", "--file", "/does-not-exist", "--json"],
     "",
     false,
   );
-  expect(JSON.parse(config.stderr).error).toBe("MOOR_URL is not set");
+  expect(parseJsonRecord(config.stderr).error).toBe("MOOR_URL is not set");
   expect(config.exitCode).toBe(1);
   expect(requests).toEqual([]);
 });
@@ -171,7 +172,7 @@ test("cleanup file envelope validation fails before deletion requests", async ()
     const result = await run(["cleanup", "execute", "--file", "-", "--json"], input);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain("nonempty candidates array");
+    expect(parseJsonRecord(result.stderr).error).toContain("nonempty candidates array");
   }
   const unreadable = await run([
     "cleanup",
@@ -180,7 +181,7 @@ test("cleanup file envelope validation fails before deletion requests", async ()
     join(directory, "missing"),
     "--json",
   ]);
-  expect(JSON.parse(unreadable.stderr).error).toBe("Unable to read cleanup file");
+  expect(parseJsonRecord(unreadable.stderr).error).toBe("Unable to read cleanup file");
   expect(requests).toEqual([]);
 });
 
@@ -193,7 +194,7 @@ test("cleanup API errors preserve details and never retry or claim success", asy
     );
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr)).toEqual({
+    expect(parseJsonUnknown(result.stderr)).toEqual({
       error: "audit failed",
       code: "DB_ERROR",
       status: 500,
@@ -218,7 +219,7 @@ test("cleanup rejects malformed or incomplete execute outcomes", async () => {
     const result = await run(["cleanup", "execute", "--file", "-", "--json"], JSON.stringify(plan));
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain("Partial deletion may have occurred");
+    expect(parseJsonRecord(result.stderr).error).toContain("Partial deletion may have occurred");
   }
 });
 
@@ -238,7 +239,7 @@ test("cleanup accepts empty plans but rejects malformed plans and invalid JSON",
   const result = await run(["cleanup", "execute", "--file", "-", "--json"], JSON.stringify(plan));
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(typeof JSON.parse(result.stderr).error).toBe("string");
+  expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
 });
 
 test("cleanup help wins over invalid arguments and warns about irreversible scope", async () => {
@@ -268,7 +269,7 @@ test("cleanup rejects malformed category-specific plan candidates", async () => 
     const result = await run(["cleanup", "plan", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain("Invalid cleanup plan response");
+    expect(parseJsonRecord(result.stderr).error).toContain("Invalid cleanup plan response");
   }
 });
 
@@ -277,7 +278,7 @@ test("cleanup rejects inconsistent totals before printing success", async () => 
   const execute = await run(["cleanup", "execute", "--file", "-", "--json"], JSON.stringify(plan));
   expect(execute.exitCode).toBe(1);
   expect(execute.stdout).toBe("");
-  expect(JSON.parse(execute.stderr).error).toContain("Partial deletion may have occurred");
+  expect(parseJsonRecord(execute.stderr).error).toContain("Partial deletion may have occurred");
   response = () => Response.json({ ...plan, total_reclaimable_bytes: 999 });
   const planned = await run(["cleanup", "plan", "--json"]);
   expect(planned.exitCode).toBe(1);

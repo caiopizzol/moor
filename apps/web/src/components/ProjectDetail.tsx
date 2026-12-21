@@ -42,31 +42,28 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
       const active = runs.filter((r) => r.cron_id && !r.finished_at);
       const seen = new Set<number>();
       const deduped = active.filter((r) => {
-        if (seen.has(r.cron_id!)) return false;
-        seen.add(r.cron_id!);
+        if (r.cron_id === null) return false;
+        if (seen.has(r.cron_id)) return false;
+        seen.add(r.cron_id);
         return true;
       });
       setActiveCronRuns(deduped);
-    } catch {
-      // ignore
-    }
+    } catch {}
   }, [project.id]);
 
   const loadTerminalSessions = useCallback(async () => {
     try {
       const { sessions } = await api.terminalSessions.list(project.id);
       setTerminalSessions(sessions);
-    } catch {
-      // ignore
-    }
+    } catch {}
   }, [project.id]);
 
   useEffect(() => {
-    loadActiveCrons();
-    loadTerminalSessions();
+    void loadActiveCrons();
+    void loadTerminalSessions();
     const interval = setInterval(() => {
-      loadActiveCrons();
-      loadTerminalSessions();
+      void loadActiveCrons();
+      void loadTerminalSessions();
     }, 5000);
     return () => clearInterval(interval);
   }, [loadActiveCrons, loadTerminalSessions]);
@@ -78,7 +75,6 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
       .catch(() => {});
   }, [project.id]);
 
-  // Reload ports when status changes (e.g. after build).
   useEffect(() => {
     loadPorts();
   }, [loadPorts, project.status]);
@@ -88,7 +84,6 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
   const isImageProject = !!project.docker_image;
   const actionLoading = action !== null;
 
-  // Display status: action overrides project.status
   const displayStatus = action || project.status;
 
   const startStreamingRun = async (noCache = false) => {
@@ -112,7 +107,10 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
         noCache,
       );
     } catch (e) {
-      setStreamingLines((prev) => [...(prev || []), `\nError: ${e}\n`]);
+      setStreamingLines((prev) => [
+        ...(prev || []),
+        `\nError: ${e instanceof Error ? e.message : String(e)}\n`,
+      ]);
       onUpdate();
       setAction(null);
     }
@@ -124,9 +122,9 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
     setAction("stopping");
     try {
       await api.projects.stop(project.id);
-      await onUpdate();
+      onUpdate();
     } catch (e) {
-      alert(`Stop failed: ${e}`);
+      alert(`Stop failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setAction(null);
     }
@@ -138,10 +136,10 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
     setStreamingLines(["Restarting container...\n"]);
     try {
       await api.projects.restart(project.id);
-      await onUpdate();
+      onUpdate();
     } catch (e) {
-      alert(`Restart failed: ${e}`);
-      await onUpdate();
+      alert(`Restart failed: ${e instanceof Error ? e.message : String(e)}`);
+      onUpdate();
     } finally {
       setAction(null);
       setStreamingLines(undefined);
@@ -157,15 +155,15 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
       try {
         await api.projects.stop(project.id);
         setStreamingLines((prev) => [...(prev || []), "Container stopped.\n\n"]);
-        await onUpdate();
+        onUpdate();
       } catch (e) {
-        alert(`Stop failed: ${e}`);
+        alert(`Stop failed: ${e instanceof Error ? e.message : String(e)}`);
         setAction(null);
         setStreamingLines(undefined);
         return;
       }
     }
-    startStreamingRun(true);
+    void startStreamingRun(true);
   };
 
   const isTransitional =
@@ -183,7 +181,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
 
   return (
     <div className="detail">
-      {/* Header Card */}
+      {}
       <div className="project-card">
         <div className="project-card-top">
           <div>
@@ -245,7 +243,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
           <div className="btn-group">
             {actionLoading ? (
               <button type="button" className="btn btn-sm" disabled>
-                {statusLabel[action as string] || "Working..."}
+                {statusLabel[action ?? ""] || "Working..."}
               </button>
             ) : isRunning ? (
               <>
@@ -332,7 +330,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
         )}
       </div>
 
-      {/* Tabs + Content */}
+      {}
       <div className="section">
         <div className="log-tabs">
           <button

@@ -3,17 +3,19 @@ process.env.MOOR_DB_PATH = ":memory:";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Project, ProjectActionResult, RestartProjectInput } from "../deploy";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { disableDrain, enableDrain } = await import("../drain");
 const { handleEnvs } = await import("./envs");
 
 function insertProject(status: "running" | "stopped" = "stopped"): Project {
-  return db
-    .query(
-      "INSERT INTO projects (name, docker_image, image_tag, branch, dockerfile, restart_policy, status, container_id) " +
-        "VALUES ('app', 'nginx:alpine', 'nginx:alpine', 'main', 'Dockerfile', 'unless-stopped', ?, ?) RETURNING *",
-    )
-    .get(status, status === "running" ? "container-id" : null) as Project;
+  return requireRow(
+    db
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, docker_image, image_tag, branch, dockerfile, restart_policy, status, container_id) " +
+          "VALUES ('app', 'nginx:alpine', 'nginx:alpine', 'main', 'Dockerfile', 'unless-stopped', ?, ?) RETURNING *",
+      )
+      .get(status, status === "running" ? "container-id" : null),
+  );
 }
 
 async function call(
@@ -39,8 +41,10 @@ async function call(
 
 function envs(projectId: number): Array<{ key: string; value: string }> {
   return db
-    .query("SELECT key, value FROM env_vars WHERE project_id = ? ORDER BY key")
-    .all(projectId) as Array<{ key: string; value: string }>;
+    .query<{ key: string; value: string }, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT key, value FROM env_vars WHERE project_id = ? ORDER BY key",
+    )
+    .all(projectId);
 }
 
 describe("POST /api/projects/:id/envs", () => {
@@ -111,13 +115,12 @@ describe("POST /api/projects/:id/envs", () => {
     });
     const url = new URL(`http://localhost/api/projects/${p.id}/envs`);
     const merging = handleEnvs(
-      {
-        method: "POST",
+      Object.assign(new Request(url, { method: "POST" }), {
         json: async () => {
           parsed();
           return { vars: { A: "new" } };
         },
-      } as Request,
+      }),
       url,
       { restartProject: async () => ({ kind: "json", body: {} }) },
     );
@@ -218,7 +221,9 @@ describe("POST /api/projects/:id/envs", () => {
 
     const putUrl = new URL(`http://localhost/api/projects/${project.id}/envs`);
     const putResponse = handleEnvs(
-      { method: "PUT", json: async () => [{ key: "C", value: "3" }] } as Request,
+      Object.assign(new Request(putUrl, { method: "PUT" }), {
+        json: async () => [{ key: "C", value: "3" }],
+      }),
       putUrl,
     );
     const deleteUrl = new URL(`http://localhost/api/projects/${project.id}/envs/A`);

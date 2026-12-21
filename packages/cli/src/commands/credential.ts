@@ -18,6 +18,10 @@ Source check tests repository access and may update the credential's stored stat
 Registry storage does not test authentication or pull images; there is no registry check command.
 Finite JSON output goes to stdout; failures go to stderr and exit 1.`;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export async function credentialCommand(
   args: string[],
   output: CommandOutput = defaultCommandOutput,
@@ -116,7 +120,10 @@ export async function credentialCommand(
     try {
       if (verb === "check") output.stdout(`${JSON.stringify(result.value, null, 2)}\n`);
       else {
-        const rows = verb === "list" ? (result.value as { rows: unknown }).rows : [result.value];
+        const rows =
+          verb === "list" && isRecord(result.value) && "rows" in result.value
+            ? result.value.rows
+            : [result.value];
         if (!Array.isArray(rows)) return fail("Invalid credential response");
         const lines = rows.map((row) => renderCredential(row, kind));
         output.stdout(`${lines.length ? lines.join("\n") : `No ${kind} credentials.`}\n`);
@@ -129,10 +136,11 @@ export async function credentialCommand(
 }
 
 function renderCredential(value: unknown, kind: "source" | "registry"): string {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new Error("Invalid credential response");
   }
-  const row = value as Record<string, unknown>;
+  const row = value;
+
   if (
     typeof row.id !== "number" ||
     !Number.isSafeInteger(row.id) ||

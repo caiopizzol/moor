@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { writeError, writeLog } from "./log";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loginCommand, logoutCommand } from "./commands/login";
@@ -20,17 +21,21 @@ import { statsCommand } from "./commands/stats";
 import { statusCommand } from "./commands/status";
 import { stopCommand } from "./commands/stop";
 
-// Read the shipped package version at runtime. import.meta.dir is src/
-// in the repository and dist/ in the published JS install, so
-// ../package.json resolves to the package root in both cases.
-const VERSION = (
-  JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as {
-    version: string;
-  }
-).version;
+const packageValue: unknown = Bun.YAML.parse(
+  readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"),
+);
+if (!isRecord(packageValue) || typeof packageValue.version !== "string") {
+  throw new Error("CLI package version is missing");
+}
+const packageInfo = packageValue;
+const VERSION = packageInfo.version;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function printHelp() {
-  console.log(`moor - CLI for Moor server management
+  writeLog(`moor - CLI for Moor server management
 
 Usage: moor <command> [options]
 
@@ -124,9 +129,9 @@ switch (command) {
     if (args[1] === "list") process.exitCode = await projectListCommand(args.slice(2));
     else if (args[1] === "get") process.exitCode = await projectGetCommand(args.slice(2));
     else if (args[1] === "deploy") process.exitCode = await deployCommand(args.slice(2));
-    else if (args[1] === "--help" || args[1] === "-h") console.log(PROJECT_USAGE);
+    else if (args[1] === "--help" || args[1] === "-h") writeLog(PROJECT_USAGE);
     else {
-      console.error(PROJECT_USAGE);
+      writeError(PROJECT_USAGE);
       process.exitCode = 1;
     }
     break;
@@ -140,10 +145,10 @@ switch (command) {
     break;
   case "--version":
   case "-v":
-    console.log(VERSION);
+    writeLog(VERSION);
     break;
   default:
-    if (command) console.error(`Unknown command: ${command}\n`);
+    if (command) writeError(`Unknown command: ${command}\n`);
     printHelp();
     process.exit(command ? 1 : 0);
 }

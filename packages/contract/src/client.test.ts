@@ -33,7 +33,7 @@ describe("createMoorApiClient", () => {
       fetch: async () => new Response(null, { status: 204 }),
     });
 
-    await expect(client.delete<void>("/api/projects/1")).resolves.toBeUndefined();
+    expect(client.delete<void>("/api/projects/1")).resolves.toBeUndefined();
   });
 
   test("turns JSON error bodies into MoorApiError", async () => {
@@ -43,7 +43,7 @@ describe("createMoorApiClient", () => {
       fetch: async () => Response.json({ error: "bad api key" }, { status: 401 }),
     });
 
-    await expect(client.get("/api/projects")).rejects.toMatchObject({
+    expect(client.get("/api/projects")).rejects.toMatchObject({
       name: "MoorApiError",
       status: 401,
       message: "bad api key",
@@ -58,7 +58,7 @@ describe("createMoorApiClient", () => {
       fetch: async () => new Response("Project not found", { status: 404 }),
     });
 
-    await expect(client.get("/api/projects/99")).rejects.toMatchObject({
+    expect(client.get("/api/projects/99")).rejects.toMatchObject({
       status: 404,
       message: "Project not found",
     } satisfies Partial<MoorApiError>);

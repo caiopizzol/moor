@@ -1,7 +1,3 @@
-// Unit tests for the centralized validation/serialization of declarative
-// container config: command/entrypoint overrides and injected file specs. These
-// are the rules every write goes through, so they're pinned directly.
-
 import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_FILE_MODE,
@@ -17,8 +13,6 @@ import {
   validateFilePath,
   validateStringArray,
 } from "./container-config";
-
-// --- command / entrypoint ---
 
 describe("validateStringArray", () => {
   test("null/undefined are allowed (means: image default)", () => {
@@ -86,8 +80,6 @@ describe("parseStringArray", () => {
   });
 });
 
-// --- file specs ---
-
 describe("validateFilePath", () => {
   test("accepts an absolute printable path", () => {
     expect(validateFilePath("/etc/ssl/cert.pem")).toBeNull();
@@ -107,8 +99,6 @@ describe("validateFilePath", () => {
   });
 
   test("rejects rootfs and kernel virtual filesystems", () => {
-    // "/" is rejected too, but by the directory rule (trailing slash), which
-    // fires before the rootfs check — either way it never reaches the tar.
     expect(validateFilePath("/")).not.toBeNull();
     expect(validateFilePath("/proc")).toContain("critical");
     expect(validateFilePath("/proc/1/mem")).toContain("/proc/");

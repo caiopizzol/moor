@@ -1,8 +1,7 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { isJsonObject, type Project, validateGithubUrl } from "../../../contract/src/index";
-import type { ToolContext } from "./context";
-export function registerProjectTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+export function registerProjectTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage, readSSE } = client;
 
   server.registerTool(
@@ -15,8 +14,8 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
     async () => {
       const res = await apiResponse.get("/api/projects");
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
-      const projects = (await res.json()) as Project[];
-      const summary = projects.map((p) => ({
+      const projects = await res.json<Project[]>();
+      const summary = projects.map((p: Project) => ({
         name: p.name,
         status: p.status,
         live_status: p.live_status ?? null,
@@ -156,10 +155,8 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       const { volumes, ...createBody } = input;
       const res = await apiResponse.post("/api/projects", createBody);
       if (!res.ok) throw new Error(`Failed to create project: ${await readErrorMessage(res)}`);
-      const project = (await res.json()) as { id: number };
+      const project = await res.json<{ id: number }>();
 
-      // Volumes are a separate endpoint so the API stays single-concern. Loop
-      // through them; if any one fails, report what landed and what didn't.
       const volumeFailures: Array<{ name: string; error: string }> = [];
       const volumeCreated: string[] = [];
       if (volumes && volumes.length > 0) {
@@ -262,7 +259,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       const p = await resolveProject(project);
       const res = await apiResponse.put(`/api/projects/${p.id}`, updates);
       if (!res.ok) throw new Error(`Failed to update project: ${await readErrorMessage(res)}`);
-      const updated = await res.json();
+      const updated: unknown = await res.json<unknown>();
       return { content: [{ type: "text", text: JSON.stringify(updated, null, 2) }] };
     },
   );
@@ -302,20 +299,18 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
         const text = await readErrorMessage(res);
         let message = text;
         try {
-          const parsed = JSON.parse(text) as unknown;
+          const parsed: unknown = JSON.parse(text);
           if (isJsonObject(parsed) && typeof parsed.message === "string") {
             message = parsed.message;
           }
-        } catch {
-          // not json
-        }
+        } catch {}
         throw new Error(`Failed to delete project: ${message}`);
       }
-      // 204 No Content (no purge or no volumes) vs 200 JSON (purge with results)
+
       if (res.status === 204) {
         return { content: [{ type: "text", text: `Deleted project ${p.name} (id=${p.id}).` }] };
       }
-      const body = (await res.json()) as { volumes_purged?: number };
+      const body = await res.json<{ volumes_purged?: number }>();
       return {
         content: [
           {

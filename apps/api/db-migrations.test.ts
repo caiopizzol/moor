@@ -2,6 +2,11 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { finalSchemaVersion, type Migration, runMigrations } from "./db-migrations";
 
+function requireRow<T>(row: T | null): T {
+  if (row === null) throw new Error("Expected SQLite row");
+  return row;
+}
+
 const BASELINE_SCHEMA_SQL = `
   CREATE TABLE projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,12 +100,20 @@ function withEmptyDatabase(run: (db: Database) => void): void {
 }
 
 function userVersion(db: Database): number {
-  const row = db.query("PRAGMA user_version").get() as { user_version: number };
+  const row = requireRow(
+    db
+      .query<{ user_version: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "PRAGMA user_version",
+      )
+      .get(),
+  );
   return row.user_version;
 }
 
 function columnNames(db: Database, table: MigrationTable): Set<string> {
-  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  const rows = db
+    .query<{ name: string }, import("bun:sqlite").SQLQueryBindings[]>(`PRAGMA table_info(${table})`)
+    .all();
   return new Set(rows.map((row) => row.name));
 }
 
@@ -166,14 +179,20 @@ describe("schema migrations", () => {
       expectColumns(db, "crons", ["timeout_ms"]);
       expectColumns(db, "exec_runs", ["started_at_ms", "finished_at_ms"]);
 
-      const project = db
-        .query("INSERT INTO projects (name) VALUES ('cron-default') RETURNING id")
-        .get() as { id: number };
-      const cron = db
-        .query(
-          "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING timeout_ms",
-        )
-        .get(project.id) as { timeout_ms: number };
+      const project = requireRow(
+        db
+          .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+            "INSERT INTO projects (name) VALUES ('cron-default') RETURNING id",
+          )
+          .get(),
+      );
+      const cron = requireRow(
+        db
+          .query<{ timeout_ms: number }, import("bun:sqlite").SQLQueryBindings[]>(
+            "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING timeout_ms",
+          )
+          .get(project.id),
+      );
       expect(cron.timeout_ms).toBe(600_000);
     });
   });
@@ -181,11 +200,16 @@ describe("schema migrations", () => {
   test("pre-versioning database with existing columns records migration versions", () => {
     withBaselineDatabase((db) => {
       addLegacyMigrationColumns(db);
-      const project = db
-        .query("INSERT INTO projects (name) VALUES ('legacy') RETURNING id")
-        .get() as {
-        id: number;
-      };
+      const project = requireRow(
+        db
+          .query<
+            {
+              id: number;
+            },
+            import("bun:sqlite").SQLQueryBindings[]
+          >("INSERT INTO projects (name) VALUES ('legacy') RETURNING id")
+          .get(),
+      );
       db.query(
         `INSERT INTO exec_runs
          (project_id, command, timeout_ms, started_at, finished_at, started_at_ms, finished_at_ms)
@@ -202,22 +226,32 @@ describe("schema migrations", () => {
       runMigrations(db);
 
       expect(userVersion(db)).toBe(finalSchemaVersion);
-      const execRun = db
-        .query("SELECT started_at_ms, finished_at_ms FROM exec_runs WHERE command = 'legacy-exec'")
-        .get() as { started_at_ms: number; finished_at_ms: number };
+      const execRun = requireRow(
+        db
+          .query<
+            { started_at_ms: number; finished_at_ms: number },
+            import("bun:sqlite").SQLQueryBindings[]
+          >("SELECT started_at_ms, finished_at_ms FROM exec_runs WHERE command = 'legacy-exec'")
+          .get(),
+      );
       expect(execRun.started_at_ms).toBe(Date.UTC(2025, 0, 1, 12, 34, 56));
       expect(execRun.finished_at_ms).toBe(Date.UTC(2025, 0, 1, 12, 35, 0));
 
-      const run = db
-        .query(
-          "SELECT started_at_ms, finished_at_ms, stdout_total_bytes, stderr_total_bytes FROM runs",
-        )
-        .get() as {
-        started_at_ms: number;
-        finished_at_ms: number;
-        stdout_total_bytes: number;
-        stderr_total_bytes: number;
-      };
+      const run = requireRow(
+        db
+          .query<
+            {
+              started_at_ms: number;
+              finished_at_ms: number;
+              stdout_total_bytes: number;
+              stderr_total_bytes: number;
+            },
+            import("bun:sqlite").SQLQueryBindings[]
+          >(
+            "SELECT started_at_ms, finished_at_ms, stdout_total_bytes, stderr_total_bytes FROM runs",
+          )
+          .get(),
+      );
       expect(run.started_at_ms).toBe(Date.UTC(2025, 0, 2, 1, 2, 3));
       expect(run.finished_at_ms).toBe(Date.UTC(2025, 0, 2, 1, 2, 4));
       expect(run.stdout_total_bytes).toBe("hello".length);

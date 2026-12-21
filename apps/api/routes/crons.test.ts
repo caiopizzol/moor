@@ -1,17 +1,12 @@
-// Integration test for the #73 wiring in the manual cron trigger
-// route. Same minimal pattern as exec.test.ts: verify the route
-// calls requireLiveContainer and respects its result, using the
-// no_container path so we don't depend on a real Docker daemon.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { handleCrons } = await import("./crons");
 
 async function errorMessage(res: Response): Promise<string> {
-  return ((await res.json()) as { error: string }).error;
+  return (await res.json<{ error: string }>()).error;
 }
 
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
@@ -33,25 +28,36 @@ describe("#73 POST /api/crons/:id/run live-check wiring", () => {
   });
 
   test("rejects with 400 no_container when target project has no container_id", async () => {
-    const p = db
-      .query("INSERT INTO projects (name, status) VALUES ('a', 'running') RETURNING id")
-      .get() as { id: number };
-    const cron = db
-      .query(
-        `INSERT INTO crons (project_id, name, schedule, command)
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status) VALUES ('a', 'running') RETURNING id",
+        )
+        .get(),
+    );
+    const cron = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          `INSERT INTO crons (project_id, name, schedule, command)
          VALUES (?, 'c', '* * * * *', 'echo') RETURNING id`,
-      )
-      .get(p.id) as { id: number };
+        )
+        .get(p.id),
+    );
 
     const res = await call("POST", `/api/crons/${cron.id}/run`);
     expect(res.status).toBe(400);
     expect(await errorMessage(res)).toBe("Project has no container; build/start it first");
-    // Manual trigger should NOT have created a run row when the live
-    // check rejected — the run row gets created inside runCron, which
-    // we never reach.
-    const runs = db.query("SELECT COUNT(*) as n FROM runs WHERE cron_id = ?").get(cron.id) as {
-      n: number;
-    };
+
+    const runs = requireRow(
+      db
+        .query<
+          {
+            n: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT COUNT(*) as n FROM runs WHERE cron_id = ?")
+        .get(cron.id),
+    );
     expect(runs.n).toBe(0);
   });
 });
@@ -64,9 +70,13 @@ describe("cron timeout configuration", () => {
   });
 
   test("create defaults to 10 minutes and accepts a multi-hour timeout", async () => {
-    const project = db
-      .query("INSERT INTO projects (name) VALUES ('timeouts') RETURNING id")
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name) VALUES ('timeouts') RETURNING id",
+        )
+        .get(),
+    );
 
     const defaultRes = await call("POST", `/api/projects/${project.id}/crons`, {
       name: "default",
@@ -74,7 +84,7 @@ describe("cron timeout configuration", () => {
       command: "echo default",
     });
     expect(defaultRes.status).toBe(201);
-    expect((await defaultRes.json()) as { timeout_ms: number }).toMatchObject({
+    expect(await defaultRes.json<{ timeout_ms: number }>()).toMatchObject({
       timeout_ms: 600_000,
     });
 
@@ -85,15 +95,19 @@ describe("cron timeout configuration", () => {
       timeout_ms: 6 * 60 * 60 * 1000,
     });
     expect(longRes.status).toBe(201);
-    expect((await longRes.json()) as { timeout_ms: number }).toMatchObject({
+    expect(await longRes.json<{ timeout_ms: number }>()).toMatchObject({
       timeout_ms: 21_600_000,
     });
   });
 
   test("create and update reject invalid timeouts", async () => {
-    const project = db
-      .query("INSERT INTO projects (name) VALUES ('invalid-timeout') RETURNING id")
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name) VALUES ('invalid-timeout') RETURNING id",
+        )
+        .get(),
+    );
 
     const createRes = await call("POST", `/api/projects/${project.id}/crons`, {
       name: "bad",
@@ -104,29 +118,37 @@ describe("cron timeout configuration", () => {
     expect(createRes.status).toBe(400);
     expect(await errorMessage(createRes)).toContain("timeout_ms must be an integer between");
 
-    const cron = db
-      .query(
-        "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING id",
-      )
-      .get(project.id) as { id: number };
+    const cron = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING id",
+        )
+        .get(project.id),
+    );
     const updateRes = await call("PUT", `/api/crons/${cron.id}`, { timeout_ms: 604_800_001 });
     expect(updateRes.status).toBe(400);
     expect(await errorMessage(updateRes)).toContain("timeout_ms must be an integer between");
   });
 
   test("update persists the timeout", async () => {
-    const project = db
-      .query("INSERT INTO projects (name) VALUES ('update-timeout') RETURNING id")
-      .get() as { id: number };
-    const cron = db
-      .query(
-        "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING id",
-      )
-      .get(project.id) as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name) VALUES ('update-timeout') RETURNING id",
+        )
+        .get(),
+    );
+    const cron = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING id",
+        )
+        .get(project.id),
+    );
 
     const res = await call("PUT", `/api/crons/${cron.id}`, { timeout_ms: 10_800_000 });
     expect(res.status).toBe(200);
-    expect((await res.json()) as { timeout_ms: number }).toMatchObject({ timeout_ms: 10_800_000 });
+    expect(await res.json<{ timeout_ms: number }>()).toMatchObject({ timeout_ms: 10_800_000 });
   });
 });
 
@@ -136,10 +158,15 @@ describe("cron configuration safety", () => {
     db.query("DELETE FROM runs").run();
     db.query("DELETE FROM crons").run();
     db.query("DELETE FROM projects").run();
-    projectId = (
-      db.query("INSERT INTO projects (name) VALUES ('cron-safety') RETURNING id").get() as {
-        id: number;
-      }
+    projectId = requireRow(
+      db
+        .query<
+          {
+            id: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("INSERT INTO projects (name) VALUES ('cron-safety') RETURNING id")
+        .get(),
     ).id;
   });
   const config = { name: "job", schedule: "* * * * *", command: "echo original" };
@@ -156,7 +183,7 @@ describe("cron configuration safety", () => {
         ...patch,
       });
       expect(response.status).toBe(201);
-      const row = (await response.json()) as { id: number; enabled: number };
+      const row = await response.json<{ id: number; enabled: number }>();
       expect(row.enabled).toBe(enabled);
       expect(db.query("SELECT enabled FROM crons WHERE id = ?").get(row.id)).toEqual({ enabled });
       expect(db.query("SELECT id FROM crons WHERE id = ? AND enabled = 1").get(row.id)).toEqual(
@@ -166,7 +193,7 @@ describe("cron configuration safety", () => {
   });
   test("invalid enabled values cannot create or alter a scheduled job", async () => {
     const created = await call("POST", `/api/projects/${projectId}/crons`, config);
-    const original = (await created.json()) as { id: number };
+    const original = await created.json<{ id: number }>();
     for (const enabled of [null, "false", "yes", "1", 2, -1, 0.5, [], {}]) {
       const create = await call("POST", `/api/projects/${projectId}/crons`, { ...config, enabled });
       expect(create.status).toBe(400);
@@ -183,7 +210,7 @@ describe("cron configuration safety", () => {
   });
   test("update rejects blank or non-string names and commands without partial writes", async () => {
     const response = await call("POST", `/api/projects/${projectId}/crons`, config);
-    const original = (await response.json()) as { id: number };
+    const original = await response.json<{ id: number }>();
     for (const field of ["name", "command"]) {
       for (const value of ["", " ", 42, false, null, [], {}]) {
         const result = await call("PUT", `/api/crons/${original.id}`, {
@@ -198,7 +225,7 @@ describe("cron configuration safety", () => {
   });
   test("update accepts boolean and numeric state changes while preserving command bytes", async () => {
     const response = await call("POST", `/api/projects/${projectId}/crons`, config);
-    const original = (await response.json()) as { id: number };
+    const original = await response.json<{ id: number }>();
     const command = 'printf "%s" "$VALUE"';
     for (const enabled of [false, true, 0, 1]) {
       const result = await call("PUT", `/api/crons/${original.id}`, {

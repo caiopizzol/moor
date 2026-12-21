@@ -1,12 +1,3 @@
-// Tests for #80 PR #2 marker-file ingestion. Synthetic marker JSON in
-// a per-test tmpdir; in-memory SQLite for the audit table. No Docker.
-//
-// MOOR_DB_PATH MUST be `:memory:` even though we have a tmpdir — the
-// db module is a singleton across the whole bun test process, so a
-// file-backed DB colocated with the tmpdir races with #98's tests
-// (the first afterAll rmSync's the active DB path; subsequent
-// queries from the other file fail with disk I/O errors).
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -17,7 +8,7 @@ const testRoot = mkdtempSync(join(tmpdir(), "moor-update-marker-test-"));
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const { disableDrain, enableDrain, getDrainState } = await import("./drain");
 const { insertAuditInProgress, sweepStaleInProgress, STALE_IN_PROGRESS_MS } =
   await import("./update-audit");
@@ -46,13 +37,10 @@ function writeMarker(auditId: number | string, payload: unknown): string {
 }
 
 function clearMarkerDir() {
-  // testRoot only holds marker test files now — DB is in-memory.
   for (const name of readdirSync(markerDir)) {
     try {
       rmSync(join(markerDir, name));
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
 }
 
@@ -151,9 +139,16 @@ describe("#80 PR #2 ingestMarker — happy paths", () => {
     expect(result.state).toBe("success");
     expect(result.drain_cleared).toBe(true);
 
-    const row = db.query("SELECT state FROM update_audit WHERE id = ?").get(auditId) as {
-      state: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            state: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT state FROM update_audit WHERE id = ?")
+        .get(auditId),
+    );
     expect(row.state).toBe("success");
     expect(getDrainState().enabled).toBe(false);
     expect(listMarkerFiles(markerDir).length).toBe(0);
@@ -179,10 +174,17 @@ describe("#80 PR #2 ingestMarker — happy paths", () => {
     expect(result.state).toBe("rolled_back");
     expect(result.drain_cleared).toBe(false);
 
-    const row = db.query("SELECT state, error_log FROM update_audit WHERE id = ?").get(auditId) as {
-      state: string;
-      error_log: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            state: string;
+            error_log: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT state, error_log FROM update_audit WHERE id = ?")
+        .get(auditId),
+    );
     expect(row.state).toBe("rolled_back");
     expect(row.error_log).toContain("health check failed");
     expect(getDrainState().enabled).toBe(true);
@@ -208,9 +210,14 @@ describe("#80 PR #2 ingestMarker — happy paths", () => {
     if (result.kind !== "ingested") return;
     expect(result.drain_cleared).toBe(false);
 
-    const row = db
-      .query("SELECT state, error_log, rollback_error FROM update_audit WHERE id = ?")
-      .get(auditId) as { state: string; error_log: string; rollback_error: string };
+    const row = requireRow(
+      db
+        .query<
+          { state: string; error_log: string; rollback_error: string },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT state, error_log, rollback_error FROM update_audit WHERE id = ?")
+        .get(auditId),
+    );
     expect(row.state).toBe("rollback_failed");
     expect(row.error_log).toBe("health check failed");
     expect(row.rollback_error).toBe("docker tag failed");
@@ -247,7 +254,7 @@ describe("#80 PR #2 ingestMarker — error paths", () => {
     expect(result.kind).toBe("unknown_audit");
     if (result.kind !== "unknown_audit") return;
     expect(result.audit_id).toBe(9999);
-    // Quarantined file should exist; original should not.
+
     const names = readdirSync(markerDir);
     expect(names.some((n) => n.includes(".bad."))).toBe(true);
     expect(listMarkerFiles(markerDir).length).toBe(0);
@@ -259,17 +266,22 @@ describe("#80 PR #2 ingestMarker — error paths", () => {
       to_digest: null,
       prev_image_id: null,
     });
-    // Filename says auditId, JSON says some other id.
+
     const path = writeMarker(auditId, { audit_id: auditId + 100, state: "success" });
     const result = ingestMarker(path);
     expect(result.kind).toBe("id_mismatch");
     if (result.kind !== "id_mismatch") return;
     expect(result.filename_id).toBe(auditId);
     expect(result.payload_id).toBe(auditId + 100);
-    // Row stays in_progress.
+
     expect(
-      (db.query("SELECT state FROM update_audit WHERE id = ?").get(auditId) as { state: string })
-        .state,
+      requireRow(
+        db
+          .query<{ state: string }, import("bun:sqlite").SQLQueryBindings[]>(
+            "SELECT state FROM update_audit WHERE id = ?",
+          )
+          .get(auditId),
+      ).state,
     ).toBe("in_progress");
   });
 
@@ -308,16 +320,16 @@ describe("#80 PR #2 ingestMarker — duplicate/stale handling", () => {
       to_digest: null,
       prev_image_id: null,
     });
-    // First ingest wins.
+
     writeMarker(auditId, { audit_id: auditId, state: "success" });
     expect(ingestMarker(join(markerDir, `${MARKER_PREFIX}${auditId}${MARKER_SUFFIX}`)).kind).toBe(
       "ingested",
     );
-    // Now write another marker for the same audit id. Row is terminal.
+
     const path = writeMarker(auditId, { audit_id: auditId, state: "success" });
     const result = ingestMarker(path);
     expect(result.kind).toBe("stale_or_duplicate");
-    // Should be cleanly deleted, NOT quarantined.
+
     const names = readdirSync(markerDir);
     expect(names.some((n) => n.includes(".bad."))).toBe(false);
     expect(listMarkerFiles(markerDir).length).toBe(0);
@@ -341,13 +353,13 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     });
     writeMarker(idA, { audit_id: idA, state: "success" });
     writeMarker(idB, { audit_id: idB, state: "failed", error_log: "x" });
-    // Unrelated file in same dir.
+
     writeFileSync(join(markerDir, "moor.db.backup-12345"), "junk");
 
     const results = ingestAllMarkers(markerDir);
     expect(results.length).toBe(2);
     expect(results.every((r) => r.kind === "ingested")).toBe(true);
-    // Unrelated file untouched.
+
     expect(readdirSync(markerDir).some((n) => n === "moor.db.backup-12345")).toBe(true);
   });
 
@@ -362,7 +374,7 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     _setPollRunningForTest(true);
     const results = await runScheduledIngest(markerDir);
     expect(results).toEqual([]);
-    // Marker should still be there because we skipped the cycle.
+
     expect(listMarkerFiles(markerDir).length).toBe(1);
 
     _setPollRunningForTest(false);
@@ -377,9 +389,6 @@ describe("#80 PR #2 boot order: ingest BEFORE sweep", () => {
   afterEach(resetAll);
 
   test("a stale-but-valid marker that arrived during downtime wins against the sweep", () => {
-    // A success marker written during downtime must be ingested before the
-    // stale-row sweep, or the sweep marks the row crashed first. This tests
-    // the component order below, not the startup wiring in index.ts.
     const auditId = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -391,20 +400,22 @@ describe("#80 PR #2 boot order: ingest BEFORE sweep", () => {
     );
     writeMarker(auditId, { audit_id: auditId, state: "success" });
 
-    // Boot sequence: ingest first.
     ingestAllMarkers(markerDir);
     const sweptIds = sweepStaleInProgress();
 
     expect(sweptIds).toEqual([]);
     expect(
-      (db.query("SELECT state FROM update_audit WHERE id = ?").get(auditId) as { state: string })
-        .state,
+      requireRow(
+        db
+          .query<{ state: string }, import("bun:sqlite").SQLQueryBindings[]>(
+            "SELECT state FROM update_audit WHERE id = ?",
+          )
+          .get(auditId),
+      ).state,
     ).toBe("success");
   });
 
   test("wrong order (sweep first) loses the race — codifies why index.ts must ingest first", () => {
-    // Demonstrates the failure mode by calling the components in reverse
-    // order. This does not exercise the startup wiring in index.ts.
     const auditId = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -416,16 +427,19 @@ describe("#80 PR #2 boot order: ingest BEFORE sweep", () => {
     );
     writeMarker(auditId, { audit_id: auditId, state: "success" });
 
-    // Wrong order: sweep first.
     sweepStaleInProgress();
     ingestAllMarkers(markerDir);
 
-    // Row now reads 'crashed' from the sweep; the success marker's
-    // finalize is a no-op (WHERE state='in_progress' guard) and the file
-    // is deleted as a duplicate. Drain is NOT cleared.
-    const row = db.query("SELECT state FROM update_audit WHERE id = ?").get(auditId) as {
-      state: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            state: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT state FROM update_audit WHERE id = ?")
+        .get(auditId),
+    );
     expect(row.state).toBe("crashed");
   });
 });

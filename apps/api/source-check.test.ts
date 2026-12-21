@@ -1,9 +1,3 @@
-// Tests for performCheck via an injected LsRemoteRunner fake. No real
-// git invocation, no network. Tests the resolution matrix (explicit
-// id, anonymous, single candidate auto-select, ambiguous), the URL
-// parser, the credential-host guard, and side effects on
-// recordCheckResult.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -169,7 +163,9 @@ describe("performCheck - anonymous path", () => {
     const r = await performCheck({ github_url: "https://github.com/owner/repo" }, runner);
     expect(r.ok).toBe(false);
     if (!r.ok && r.code === "source_credential_ambiguous") {
-      expect(r.candidates.map((c) => c.id).sort()).toEqual([a.id, b.id].sort());
+      expect(
+        r.candidates.map((c) => c.id).sort((a, b) => String(a).localeCompare(String(b))),
+      ).toEqual([a.id, b.id].sort((a, b) => String(a).localeCompare(String(b))));
       expect(r.candidates.find((c) => c.id === a.id)?.label).toBe("personal");
     } else {
       throw new Error("expected ambiguous");
@@ -283,8 +279,6 @@ describe("performCheck - explicit credential id", () => {
   });
 
   test("credential in failed state can be retested; success flips it back to active", async () => {
-    // Recovery flow: rotation alone doesn't restore a failed credential.
-    // The operator runs _check; if it passes, the row is active again.
     const cred = createCredential({
       hostname: "github.com",
       label: "x",

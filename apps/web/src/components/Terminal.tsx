@@ -1,3 +1,4 @@
+import { writeError, writeLog } from "../log";
 import { useEffect, useRef } from "react";
 import { type XTermHandle, XTermPanel } from "./XTermPanel";
 
@@ -15,28 +16,29 @@ export function Terminal({ projectId, running }: Props) {
 
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${protocol}//${window.location.host}/api/projects/${projectId}/terminal`;
-    console.log(`[terminal] connecting to ${wsUrl}`);
+    writeLog(`[terminal] connecting to ${wsUrl}`);
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
-      console.log("[terminal] WebSocket connected");
+      writeLog("[terminal] WebSocket connected");
       xtermRef.current?.focus();
     };
 
     ws.onmessage = (e) => {
-      const size = e.data instanceof ArrayBuffer ? e.data.byteLength : e.data.length;
-      console.log(`[terminal] received ${size} bytes`);
+      const text = typeof e.data === "string" ? e.data : null;
+      const size = e.data instanceof ArrayBuffer ? e.data.byteLength : (text?.length ?? 0);
+      writeLog(`[terminal] received ${size} bytes`);
       if (e.data instanceof ArrayBuffer) {
         xtermRef.current?.write(new Uint8Array(e.data));
-      } else {
-        xtermRef.current?.write(e.data);
+      } else if (text !== null) {
+        xtermRef.current?.write(text);
       }
     };
 
     ws.onclose = (e) => {
-      console.log(
+      writeLog(
         `[terminal] WebSocket closed: code=${e.code} reason=${e.reason} clean=${e.wasClean}`,
       );
       xtermRef.current?.write(
@@ -45,7 +47,7 @@ export function Terminal({ projectId, running }: Props) {
     };
 
     ws.onerror = (e) => {
-      console.error("[terminal] WebSocket error:", e);
+      writeError("[terminal] WebSocket error:", e);
       xtermRef.current?.write("\r\n\x1b[31m[Connection error]\x1b[0m\r\n");
     };
 

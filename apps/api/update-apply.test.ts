@@ -1,7 +1,3 @@
-// Tests for #80 PR #4 update-apply. Pure helpers tested directly;
-// the orchestration is tested with fully-stubbed deps (no Docker,
-// no real filesystem, no GHCR, no real backup).
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -24,13 +20,24 @@ import type { UpdateStatusResponse } from "./update-status";
 
 const VALID_DIGEST = `sha256:${"a".repeat(64)}`;
 const OTHER_DIGEST = `sha256:${"b".repeat(64)}`;
+type LaunchOptions = { respawner_image: string; audit_id: number };
+
+function errorReason(error: unknown): string {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("reason" in error) ||
+    typeof error.reason !== "string"
+  ) {
+    throw new Error("expected error reason");
+  }
+  return error.reason;
+}
 
 function reset() {
   db.query("DELETE FROM update_audit").run();
   disableDrain();
 }
-
-// ---- Pure helpers ----------------------------------------------------
 
 describe("#80 PR #4 isValidDigest", () => {
   test("accepts sha256:<64 hex>", () => {
@@ -82,7 +89,7 @@ describe("#80 PR #4 buildUpdateContextJson", () => {
       } satisfies MountRecord,
       network: "moor_default",
     };
-    const parsed = JSON.parse(buildUpdateContextJson(ctx));
+    const parsed: unknown = JSON.parse(buildUpdateContextJson(ctx));
     expect(parsed).toEqual(ctx);
   });
 });
@@ -93,10 +100,6 @@ describe("#80 PR #4 file-path helpers", () => {
   });
 });
 
-// ---- Orchestration --------------------------------------------------
-
-// Helper to build a fully-overridden deps record without polluting the
-// individual test bodies.
 function makeDeps(overrides: Record<string, unknown> = {}) {
   const goodStatus: UpdateStatusResponse = {
     current: {
@@ -137,7 +140,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
   };
 
   const writes: { path: string; content: string }[] = [];
-  const launches: unknown[] = [];
+  const launches: LaunchOptions[] = [];
 
   const base = {
     getStatus: async () => goodStatus,
@@ -151,7 +154,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     writeFile: (path: string, content: string) => {
       writes.push({ path, content });
     },
-    launchRespawner: async (opts: unknown) => {
+    launchRespawner: async (opts: LaunchOptions) => {
       launches.push(opts);
     },
     resolveDataDir: () => "/app/data",
@@ -190,7 +193,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
   test("active work + no bypass → preflight_failed, NO audit row inserted, NO drain", async () => {
     const { deps } = makeDeps({
       getStatus: async () => ({
-        ...((await makeDeps().deps.getStatus()) as UpdateStatusResponse),
+        ...(await makeDeps().deps.getStatus()),
         active_work: {
           builds_in_flight: 1,
           execs_in_flight: 0,
@@ -211,7 +214,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
   test("unknown unsafe_reason → preflight_failed even with no bypass set", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return { ...base, unsafe_reasons: ["disk pressure too high"] };
       },
     });
@@ -219,15 +222,15 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
-    expect((r.error as { reason: string }).reason).toContain("unsafe_reasons not in");
-    expect((r.error as { reason: string }).reason).toContain("disk pressure too high");
+    expect(errorReason(r.error)).toContain("unsafe_reasons not in");
+    expect(errorReason(r.error)).toContain("disk pressure too high");
     expect(listAudit().length).toBe(0);
   });
 
   test("unknown unsafe_reason → still refused even with bypass:['active_work']", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return { ...base, unsafe_reasons: ["disk pressure too high"] };
       },
     });
@@ -235,13 +238,12 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
-    // unknown is not bypassable by any flag
   });
 
   test("backup-only unsafe_reason → silently accepted (fresh backup will satisfy)", async () => {
     const { deps, launches } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return {
           ...base,
           unsafe_reasons: ["last backup 50h ago (older than 24h)"],
@@ -257,7 +259,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
   test("mixed: active_work + unknown → refused on unknown (more conservative wins)", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return {
           ...base,
           unsafe_reasons: ["1 build/pull in flight", "disk pressure too high"],
@@ -267,28 +269,28 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     const r = await applyUpdate({ bypass: ["active_work"] }, deps);
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect((r.error as { reason: string }).reason).toContain("disk pressure too high");
+    expect(errorReason(r.error)).toContain("disk pressure too high");
   });
 
   test("active work + bypass:['active_work'] → proceeds to insert audit", async () => {
     const { deps, launches } = makeDeps({
       getStatus: async () => ({
-        ...((await makeDeps().deps.getStatus()) as UpdateStatusResponse),
+        ...(await makeDeps().deps.getStatus()),
         active_work: {
           builds_in_flight: 1,
           execs_in_flight: 0,
           crons_in_flight: 0,
           terminals_open: 0,
         },
-        // unsafe_reasons reflects active work but we bypass it.
+
         unsafe_reasons: ["1 build/pull in flight"],
       }),
     });
-    // For the post-drain re-check, make active counts zero so we proceed.
+
     let callCount = 0;
     deps.getStatus = async () => {
       callCount++;
-      const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+      const base = await makeDeps().deps.getStatus();
       return callCount === 1
         ? {
             ...base,
@@ -311,7 +313,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
   test("update_available=null + no bypass → preflight_failed with registry hint", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return {
           ...base,
           available: {
@@ -333,10 +335,10 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
   test("update_available=false (already latest) without explicit target_digest → refused (no-op apply)", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return {
           ...base,
-          // Same digest both sides → already latest.
+
           available: {
             ...base.available,
             latest_digest: VALID_DIGEST,
@@ -350,14 +352,14 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
-    expect((r.error as { reason: string }).reason).toContain("already on the latest digest");
+    expect(errorReason(r.error)).toContain("already on the latest digest");
     expect(listAudit().length).toBe(0);
   });
 
   test("update_available=false WITH explicit target_digest → proceeds (intentional re-apply)", async () => {
     const { deps, launches } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return {
           ...base,
           available: {
@@ -378,7 +380,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
   test("update_available=null + bypass without explicit target_digest → still refused (no digest to pin)", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
+        const base = await makeDeps().deps.getStatus();
         return {
           ...base,
           available: {
@@ -394,7 +396,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
-    expect((r.error as { reason: string }).reason).toContain("target_digest");
+    expect(errorReason(r.error)).toContain("target_digest");
   });
 });
 
@@ -449,8 +451,8 @@ describe("#80 PR #4 applyUpdate — concurrency + race", () => {
     const { deps } = makeDeps({
       getStatus: async () => {
         callCount++;
-        const base = (await makeDeps().deps.getStatus()) as UpdateStatusResponse;
-        // 1st call (preflight): clean. 2nd call (re-check): active work appeared.
+        const base = await makeDeps().deps.getStatus();
+
         if (callCount === 1) return base;
         return {
           ...base,
@@ -490,7 +492,7 @@ describe("#80 PR #4 applyUpdate — backup + launch failure paths", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("backup_failed");
-    expect(launches.length).toBe(0); // never reached the launcher
+    expect(launches.length).toBe(0);
 
     const rows = listAudit();
     expect(rows.length).toBe(1);
@@ -517,7 +519,6 @@ describe("#80 PR #4 applyUpdate — backup + launch failure paths", () => {
     expect(rows[0].backup_path).toBe("/tmp/fake-backup");
     expect(getDrainState().enabled).toBe(false);
 
-    // #105: context is written; NO override file is ever written.
     expect(writes.some((w) => w.path.includes(".update-context-"))).toBe(true);
     expect(writes.some((w) => w.path.includes(".update-override-"))).toBe(false);
   });
@@ -535,7 +536,6 @@ describe("#80 PR #4 applyUpdate — happy path", () => {
     if (!r.ok) return;
     const auditId = r.audit_id;
 
-    // Audit row in_progress, with backup path + digests captured.
     const row = listAudit()[0];
     expect(row.id).toBe(auditId);
     expect(row.state).toBe("in_progress");
@@ -544,36 +544,32 @@ describe("#80 PR #4 applyUpdate — happy path", () => {
     expect(row.prev_image_id).toBe("sha256:img");
     expect(row.backup_path).toBe("/tmp/fake-backup");
 
-    // Drain ON with the audit-id reason; clear_after_version NOT set.
     const drain = getDrainState();
     expect(drain.enabled).toBe(true);
     expect(drain.reason).toContain(String(auditId));
     expect(drain.clear_after_version).toBeNull();
 
-    // Context written with expected path + parseable content.
     const ctxFile = writes.find((w) => w.path.endsWith(`.update-context-${auditId}.json`));
     expect(ctxFile).toBeDefined();
-    const ctxParsed = JSON.parse(ctxFile?.content ?? "{}");
+    if (!ctxFile) throw new Error("expected context file");
+    const ctxParsed: unknown = JSON.parse(ctxFile.content);
+    if (!isRecord(ctxParsed)) throw new Error("expected context object");
     expect(ctxParsed.audit_id).toBe(auditId);
     expect(ctxParsed.target_digest).toBe(OTHER_DIGEST);
     expect(ctxParsed.service).toBe("moor");
     expect(ctxParsed.network).toBe("moor_default");
 
-    // #105: no override file is written; the respawner pulls the
-    // target by digest and retags :latest itself.
     expect(writes.some((w) => w.path.includes(".update-override-"))).toBe(false);
     expect(writes.some((w) => w.path.includes(".update-rollback-"))).toBe(false);
-    // Exactly one write — the context file. Catches any regression that
-    // sneaks another file in.
+
     expect(writes.length).toBe(1);
 
-    // Launcher called with running version (0.39.0), not target version.
     expect(launches.length).toBe(1);
-    const launchOpts = launches[0] as { respawner_image: string; audit_id: number };
+    const launchOpts = launches[0];
+    if (!launchOpts) throw new Error("expected respawner launch");
     expect(launchOpts.respawner_image).toBe("ghcr.io/caiopizzol/moor-respawner:0.39.0");
     expect(launchOpts.audit_id).toBe(auditId);
 
-    // hasInProgressAudit reflects state.
     expect(hasInProgressAudit()).toBe(true);
   });
 
@@ -582,12 +578,17 @@ describe("#80 PR #4 applyUpdate — happy path", () => {
     const { deps, writes } = makeDeps();
     const r = await applyUpdate({ target_digest: explicit }, deps);
     expect(r.ok).toBe(true);
-    // #105: target_digest reaches the respawner via the context file
-    // (the respawner does docker pull <repo>@<target_digest>), not via
-    // a YAML override.
+
     const ctxFile = writes.find((w) => w.path.includes(".update-context-"));
     expect(ctxFile).toBeDefined();
-    expect(JSON.parse(ctxFile?.content ?? "{}").target_digest).toBe(explicit);
+    if (!ctxFile) throw new Error("expected context file");
+    const ctxParsed: unknown = JSON.parse(ctxFile.content);
+    if (!isRecord(ctxParsed)) throw new Error("expected context object");
+    expect(ctxParsed.target_digest).toBe(explicit);
     expect(writes.some((w) => w.path.includes(".update-override-"))).toBe(false);
   });
 });
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

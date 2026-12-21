@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -61,9 +62,7 @@ test("stats keeps human summary and legacy disk fallback", async () => {
   const result = await run([]);
   expect(result.exitCode).toBe(0);
   expect(result.stderr).toBe("");
-  expect(result.stdout).toBe(
-    "Host:        host\nOS:          Linux\nUptime:      1h\nCPU:         12% (4 cores)\nMemory:      2 GB / 8 GB (25%)\nDisk:        root (/)  10 GB / 100 GB (10%)\nContainers:  2 running / 3 total\n",
-  );
+  expect(result.stdout).toMatchSnapshot();
   response = () => Response.json({ ...stats, disks: undefined });
   expect((await run([])).stdout).toContain("Disk:        /  10 GB / 100 GB (10%)");
 });
@@ -72,7 +71,11 @@ test("stats request failures use stderr and nonzero exit in both modes", async (
   const json = await run(["--json"]);
   expect(json.exitCode).toBe(1);
   expect(json.stdout).toBe("");
-  expect(JSON.parse(json.stderr)).toEqual({ error: "unavailable", code: "BUSY", status: 503 });
+  expect(parseJsonUnknown(json.stderr)).toEqual({
+    error: "unavailable",
+    code: "BUSY",
+    status: 503,
+  });
   const human = await run([]);
   expect(human.exitCode).toBe(1);
   expect(human.stdout).toBe("");
@@ -82,7 +85,7 @@ test("stats rejects extra arguments before requests and help takes precedence", 
   for (const arg of ["bogus", "--unknown", ""]) {
     const result = await run([arg, "--json"]);
     expect(result.exitCode).toBe(1);
-    expect(JSON.parse(result.stderr).error).toContain("Unexpected argument");
+    expect(parseJsonRecord(result.stderr).error).toContain("Unexpected argument");
   }
   expect((await run(["--help", "--unknown"])).stdout).toBe("Usage: moor stats [--json]\n");
   expect(requests).toEqual([]);
@@ -92,7 +95,7 @@ test("stats handles invalid JSON and malformed human payloads without runtime cr
   const result = await run(["--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(typeof JSON.parse(result.stderr).error).toBe("string");
+  expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   response = () => Response.json(null);
   expect(await run([])).toEqual({
     exitCode: 1,

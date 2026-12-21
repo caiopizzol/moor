@@ -1,23 +1,3 @@
-// Tests for the respawner entrypoint.sh apply mode. Stubs `docker` and
-// `curl` in a per-test PATH so the script exercises pull / tag / up /
-// health / rollback paths without real Docker.
-//
-// What we're checking:
-//   - Marker shapes for every terminal state (failed / rolled_back /
-//     rollback_failed / success).
-//   - State machine: docker pull failure → failed, NO rollback.
-//   - State machine: docker tag failure on apply → failed, NO rollback
-//     (moor was never replaced).
-//   - up/wait failure → rollback attempted.
-//   - up failure → rollback up failure → rollback_failed (carries
-//     BOTH apply error AND rollback error).
-//   - health failure → rollback attempted (similar shape).
-//   - prev_image_id missing/invalid → falls back to `failed` with
-//     a "cannot rollback" suffix.
-//   - #105 contract: neither apply nor rollback writes
-//     .update-{override,rollback}-<id>.yml; neither path appends
-//     `-f /app/data/...` to the compose -f stack.
-
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -39,7 +19,6 @@ afterAll(() => {
 });
 
 type StubBehavior = {
-  // The shell body to drop into the stub. Has access to "$@".
   docker?: string;
   curl?: string;
 };
@@ -50,11 +29,6 @@ function newTestDir(): string {
 }
 
 function writeStubs(stubsDir: string, b: StubBehavior): void {
-  // Every docker invocation logs its full argv to $stubsDir/docker.log
-  // so tests can assert the -f stack was actually built and passed.
-  // (The previous build_compose_argv used `set --` inside a function,
-  // which POSIX sh doesn't propagate to the caller — silently dropped
-  // the -f stack. The log makes that class of bug impossible to hide.)
   const dockerBody =
     b.docker ??
     `case "$1" in
@@ -70,8 +44,7 @@ esac`;
   const curlBody = b.curl ?? `exit 0`;
 
   const dockerLog = join(stubsDir, "docker.log");
-  // Prepend an argv-log line BEFORE the stub body so even stubs that
-  // exit early still record the call.
+
   const dockerWithLog = `echo "$@" >> "${dockerLog}"\n${dockerBody}`;
   writeFileSync(join(stubsDir, "docker"), `#!/bin/sh\n${dockerWithLog}\n`);
   chmodSync(join(stubsDir, "docker"), 0o755);
@@ -101,8 +74,7 @@ function writeContext(
   const ctx = {
     audit_id: auditId,
     target_digest: overrides.target_digest ?? `sha256:${"a".repeat(64)}`,
-    // `??` falls back on null, which silently masks a deliberate null;
-    // use the property-existence check so tests can assert null/empty.
+
     prev_image_id:
       "prev_image_id" in overrides ? overrides.prev_image_id : `sha256:${"b".repeat(64)}`,
     service: overrides.service ?? "moor",
@@ -117,8 +89,6 @@ function writeContext(
     network: "moor_default",
   };
   writeFileSync(join(dataDir, `.update-context-${auditId}.json`), JSON.stringify(ctx, null, 2));
-  // #105: no .update-override-<id>.yml is written. The respawner pulls
-  // the target image by digest itself and retags :latest locally.
 }
 
 async function runApply(opts: {
@@ -127,11 +97,10 @@ async function runApply(opts: {
   auditId: number;
   shrinkTimeouts?: boolean;
 }): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  // Make health timeout short so health-fail tests don't take 60s.
   const preamble = opts.shrinkTimeouts
     ? "export HEALTH_TIMEOUT_SECONDS=2 HEALTH_INTERVAL_SECONDS=1 WAIT_TIMEOUT_SECONDS=2 START_DELAY_SECONDS=0\n"
     : "export START_DELAY_SECONDS=0\n";
-  // Bash isn't in the alpine respawner; we test against /bin/sh.
+
   const proc = Bun.spawn(["/bin/sh", "-c", `${preamble}exec '${SCRIPT}' apply`], {
     env: {
       ...process.env,
@@ -160,7 +129,23 @@ function readMarker(
   rollback_error?: string;
 } {
   const p = join(dataDir, `.update-result-${auditId}.json`);
-  return JSON.parse(readFileSync(p, "utf-8"));
+  const value: unknown = JSON.parse(readFileSync(p, "utf-8"));
+  if (!isRecord(value)) {
+    throw new Error("invalid update marker");
+  }
+  if (typeof value.audit_id !== "number" || typeof value.state !== "string") {
+    throw new Error("invalid update marker fields");
+  }
+  return {
+    audit_id: value.audit_id,
+    state: value.state,
+    ...(typeof value.error_log === "string" ? { error_log: value.error_log } : {}),
+    ...(typeof value.rollback_error === "string" ? { rollback_error: value.rollback_error } : {}),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function listJunk(dataDir: string): string[] {
@@ -172,8 +157,7 @@ describe("respawner entrypoint apply: docker pull failure (#105)", () => {
     const dir = newTestDir();
     const stubs = newTestDir();
     writeContext(dir, 1);
-    // docker pull returns 1 with a message; docker tag and docker
-    // compose MUST NOT be invoked (we assert via the docker.log).
+
     writeStubs(stubs, {
       docker: `case "$1" in
   version) exit 0 ;;
@@ -205,7 +189,6 @@ esac`,
     expect(calls.some((l) => l.startsWith("tag "))).toBe(false);
     expect(calls.some((l) => l.startsWith("compose "))).toBe(false);
 
-    // No rollback or override files written.
     expect(existsSync(join(dir, ".update-rollback-1.yml"))).toBe(false);
     expect(existsSync(join(dir, ".update-override-1.yml"))).toBe(false);
     expect(listJunk(dir)).toEqual([]);
@@ -217,9 +200,7 @@ describe("respawner entrypoint apply: docker tag failure on apply (#105)", () =>
     const dir = newTestDir();
     const stubs = newTestDir();
     writeContext(dir, 11);
-    // docker tag on apply uses 'ghcr.io/caiopizzol/moor@sha256:...' as
-    // source. Make ONLY that case fail (rollback would use 'sha256:...'
-    // directly, but rollback should never be reached here anyway).
+
     writeStubs(stubs, {
       docker: `case "$1" in
   version) exit 0 ;;
@@ -262,10 +243,7 @@ describe("respawner entrypoint apply: up failure → rollback", () => {
     const dir = newTestDir();
     const stubs = newTestDir();
     writeContext(dir, 2);
-    // pull + tag ok. Both apply and rollback `compose up` now use the
-    // same shape (--pull never, operator-only -f stack), so we can't
-    // distinguish them by argv. Counter file: 1st up = apply (fail),
-    // 2nd up = rollback (succeed).
+
     const upCounter = join(dir, ".up-count");
     writeFileSync(upCounter, "0");
     writeStubs(stubs, {
@@ -292,7 +270,7 @@ describe("respawner entrypoint apply: up failure → rollback", () => {
     ;;
   *) exit 0 ;;
 esac`,
-      // health passes on first try (for the rollback poll).
+
       curl: `exit 0`,
     });
     const r = await runApply({ dataDir: dir, stubsDir: stubs, auditId: 2, shrinkTimeouts: true });
@@ -304,7 +282,6 @@ esac`,
     expect(marker.error_log).toContain("manifest mismatch");
     expect(marker.rollback_error).toBeUndefined();
 
-    // #105: no rollback override file is written anymore.
     expect(existsSync(join(dir, ".update-rollback-2.yml"))).toBe(false);
     expect(existsSync(join(dir, ".update-override-2.yml"))).toBe(false);
     expect(listJunk(dir)).toEqual([]);
@@ -316,8 +293,7 @@ describe("respawner entrypoint apply: up failure → rollback also fails", () =>
     const dir = newTestDir();
     const stubs = newTestDir();
     writeContext(dir, 3);
-    // Counter distinguishes 1st up (apply) from 2nd up (rollback);
-    // both have identical argv post-#105.
+
     const upCounter = join(dir, ".up-count");
     writeFileSync(upCounter, "0");
     writeStubs(stubs, {
@@ -356,14 +332,11 @@ esac`,
 });
 
 describe("respawner entrypoint apply: health failure → rollback", () => {
-  // Combined apply + rollback polling is ~4s real time even with the
-  // shrunk timeouts; bump per-test timeout so slow CI doesn't flake.
   test("up succeeds but health never passes → rollback succeeds → marker 'rolled_back'", async () => {
     const dir = newTestDir();
     const stubs = newTestDir();
     writeContext(dir, 4);
-    // Both health polls share the curl stub. Count calls so apply health
-    // fails and the later rollback health poll succeeds.
+
     const counter = join(dir, ".curl-count");
     writeFileSync(counter, "0");
     writeStubs(stubs, {
@@ -373,9 +346,7 @@ describe("respawner entrypoint apply: health failure → rollback", () => {
   tag) exit 0 ;;
   *) exit 0 ;;
 esac`,
-      // First N curl calls fail (apply health window), then succeed
-      // (rollback health). The apply window with HEALTH_TIMEOUT=2,
-      // INTERVAL=1 → 2 attempts; rollback gets attempts after that.
+
       curl: `n=$(cat ${counter} 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${counter}
 if [ $n -le 3 ]; then exit 22; fi
 exit 0`,
@@ -395,9 +366,7 @@ describe("respawner entrypoint apply: prev_image_id missing or invalid", () => {
     const dir = newTestDir();
     const stubs = newTestDir();
     writeContext(dir, 5, { prev_image_id: null });
-    // Apply path: docker pull ok, docker tag (source ghcr.io/...) ok,
-    // compose up fails. attempt_rollback is invoked with prev_image_id=""
-    // → MUST short-circuit before docker tag with a sha256:... source.
+
     writeStubs(stubs, {
       docker: `case "$1" in
   version) exit 0 ;;
@@ -468,7 +437,7 @@ describe("respawner entrypoint apply: happy path success (#105)", () => {
     const digest = `sha256:${"d".repeat(64)}`;
     writeContext(dir, 7, {
       target_digest: digest,
-      // Use multiple config_files to assert the full operator stack is replayed.
+
       config_files: ["/root/moor/docker-compose.yml", "/root/moor/docker-compose.override.yml"],
     });
     writeStubs(stubs, { curl: `exit 0` });
@@ -482,19 +451,11 @@ describe("respawner entrypoint apply: happy path success (#105)", () => {
 
     const dockerCalls = readDockerLog(stubs);
 
-    // #105: docker pull <repo>@<digest> happens first, then docker tag
-    // retags :latest to that pulled image.
     const pullCall = dockerCalls.find((l) => l.startsWith("pull "));
     expect(pullCall).toBe(`pull ghcr.io/caiopizzol/moor@${digest}`);
     const tagCall = dockerCalls.find((l) => l.startsWith("tag "));
     expect(tagCall).toBe(`tag ghcr.io/caiopizzol/moor@${digest} ghcr.io/caiopizzol/moor:latest`);
 
-    // compose up must have received the operator's full -f stack AND
-    // --pull never AND NO moor-generated -f /app/data/.update-* entry
-    // (the #105 contract: nothing we add gets baked into the next
-    // container's config_files label). Also catches the POSIX set--
-    // propagation bug class (the old build_compose_argv silently
-    // dropped the operator stack).
     const upCall = dockerCalls.find((l) => l.includes(" up "));
     expect(upCall).toBeDefined();
     expect(upCall).toContain("-f /root/moor/docker-compose.yml");
@@ -505,7 +466,6 @@ describe("respawner entrypoint apply: happy path success (#105)", () => {
     expect(upCall).not.toContain("/app/data/");
     expect(upCall).not.toContain(`${dir}/.update-`);
 
-    // #105: no override or rollback files written on success.
     expect(existsSync(join(dir, ".update-rollback-7.yml"))).toBe(false);
     expect(existsSync(join(dir, ".update-override-7.yml"))).toBe(false);
     expect(listJunk(dir)).toEqual([]);
@@ -519,8 +479,7 @@ describe("respawner entrypoint apply: -f stack on rollback path (#105)", () => {
     writeContext(dir, 9, {
       config_files: ["/root/moor/docker-compose.yml", "/root/moor/docker-compose.override.yml"],
     });
-    // Counter distinguishes 1st up (apply, fail) from 2nd up
-    // (rollback, succeed) since both have identical argv post-#105.
+
     const upCounter = join(dir, ".up-count");
     writeFileSync(upCounter, "0");
     writeStubs(stubs, {
@@ -551,8 +510,7 @@ esac`,
     const dockerCalls = readDockerLog(stubs);
     const upCalls = dockerCalls.filter((l) => l.includes(" up "));
     expect(upCalls.length).toBe(2);
-    // Both calls: full operator stack, --pull never, no moor-generated
-    // -f (.update-override-* or .update-rollback-*) appended.
+
     for (const upCall of upCalls) {
       expect(upCall).toContain("-f /root/moor/docker-compose.yml");
       expect(upCall).toContain("-f /root/moor/docker-compose.override.yml");
@@ -562,16 +520,12 @@ esac`,
       expect(upCall).not.toContain(`${dir}/.update-`);
     }
 
-    // BOTH docker tag calls happen: apply (source=ghcr.io/...@digest)
-    // and rollback (source=sha256:bbb...). Asserts the retag pattern is
-    // actually used on both paths.
     const tagCalls = dockerCalls.filter((l) => l.startsWith("tag "));
     expect(tagCalls.length).toBe(2);
     expect(tagCalls[0]).toMatch(/^tag ghcr\.io\/caiopizzol\/moor@sha256:/);
     expect(tagCalls[1]).toMatch(/^tag sha256:/);
     expect(tagCalls[1]).toContain("ghcr.io/caiopizzol/moor:latest");
 
-    // No artifact files left on disk on rollback success.
     expect(existsSync(join(dir, ".update-rollback-9.yml"))).toBe(false);
     expect(existsSync(join(dir, ".update-override-9.yml"))).toBe(false);
   });
@@ -582,10 +536,7 @@ describe("respawner entrypoint apply: tag failure during rollback (#105)", () =>
     const dir = newTestDir();
     const stubs = newTestDir();
     writeContext(dir, 8);
-    // Apply's docker tag (source ghcr.io/...) succeeds; rollback's
-    // docker tag (source sha256:...) fails. Distinguishing by argv
-    // keeps the apply path realistic instead of short-circuiting on
-    // the apply tag, which would never trigger the rollback branch.
+
     writeStubs(stubs, {
       docker: `case "$1" in
   version) exit 0 ;;

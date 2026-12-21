@@ -264,5 +264,5 @@ function parseEnvJson(text: string): Record<string, string> {
   if (Object.values(value).some((entry) => typeof entry !== "string")) {
     throw new Error("expected every environment value to be a string");
   }
-  return value as Record<string, string>;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, String(entry)]));
 }

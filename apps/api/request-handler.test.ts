@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const { handleRequest } = await import("./request-handler");
 
 const originalApiKey = process.env.MOOR_API_KEY;
@@ -15,7 +15,7 @@ const server = {
     upgradeCalls++;
     return true;
   },
-} as unknown as ReturnType<typeof Bun.serve>;
+};
 
 function completeSetup(): void {
   db.query("INSERT INTO auth (id, password_hash) VALUES (1, 'unused-by-these-tests')").run();
@@ -30,6 +30,11 @@ function resetAuthState(): void {
 
 async function request(path: string, init?: RequestInit): Promise<Response | undefined> {
   return handleRequest(new Request(`http://localhost${path}`, init), server);
+}
+
+function requireResponse(response: Response | undefined): Response {
+  if (!response) throw new Error("Expected a response");
+  return response;
 }
 
 describe("HTTP authentication boundary", () => {
@@ -151,13 +156,17 @@ describe("CLI password sessions", () => {
     expect(res?.status).toBe(200);
     expect(res?.headers.get("cache-control")).toBe("no-store");
     expect(res?.headers.has("set-cookie")).toBe(false);
-    const { token } = (await res!.json()) as { token: string };
-    const row = db
-      .query("SELECT created_at, expires_at FROM sessions WHERE token = ?")
-      .get(token) as { created_at: string; expires_at: string };
+    const { token } = await requireResponse(res).json<{ token: string }>();
+    const row = requireRow(
+      db
+        .query<{ created_at: string; expires_at: string }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT created_at, expires_at FROM sessions WHERE token = ?",
+        )
+        .get(token),
+    );
     expect(Date.parse(row.expires_at) - Date.parse(row.created_at)).toBe(30 * 24 * 3600_000);
     const other = await login();
-    const otherToken = ((await other!.json()) as { token: string }).token;
+    const otherToken = (await requireResponse(other).json<{ token: string }>()).token;
     const headers = { Authorization: `bEaReR ${token}` };
     expect((await request("/api/server/drain", { headers }))?.status).toBe(200);
     expect((await request("/api/auth/logout", { method: "POST", headers }))?.status).toBe(200);
@@ -170,10 +179,13 @@ describe("CLI password sessions", () => {
 
   test("browser login keeps its 72-hour cookie and logout behavior", async () => {
     const res = await login("/api/auth/login");
-    expect(await res!.json()).toEqual({ ok: true });
-    const cookie = res!.headers.get("set-cookie")!;
+    expect(await requireResponse(res).json()).toEqual({ ok: true });
+    const cookie = requireResponse(res).headers.get("set-cookie");
+    if (!cookie) throw new Error("Expected session cookie");
     expect(cookie).toContain("Max-Age=259200");
-    const headers = { Cookie: cookie.split(";")[0]! };
+    const firstCookie = cookie.split(";")[0];
+    if (!firstCookie) throw new Error("Expected cookie value");
+    const headers = { Cookie: firstCookie };
     expect((await request("/api/server/drain", { headers }))?.status).toBe(200);
     await request("/api/auth/logout", { method: "POST", headers });
     expect((await request("/api/server/drain", { headers }))?.status).toBe(401);
@@ -203,7 +215,7 @@ describe("CLI password sessions", () => {
 
   test("password reset revokes CLI sessions", async () => {
     const res = await login();
-    const { token } = (await res!.json()) as { token: string };
+    const { token } = await requireResponse(res).json<{ token: string }>();
     const { checkPasswordReset } = await import("./auth");
     const previous = process.env.MOOR_RESET_PASSWORD;
     try {
@@ -254,7 +266,17 @@ describe("CLI password sessions", () => {
       );
       expect(loginResult.exitCode).toBe(0);
       const path = join(directory, "moor/config.json");
-      const { apiKey } = JSON.parse(readFileSync(path, "utf8")) as { apiKey: string };
+      const parsed: unknown = Bun.YAML.parse(readFileSync(path, "utf8"));
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        !("apiKey" in parsed) ||
+        typeof parsed.apiKey !== "string"
+      ) {
+        throw new Error("invalid config");
+      }
+      const config = { apiKey: parsed.apiKey };
+      const { apiKey } = config;
       const result = await cli(["server", "drain", "status", "--json"]);
       expect(result.exitCode).toBe(0);
       expect(JSON.parse(result.stdout)).toHaveProperty("active_work");

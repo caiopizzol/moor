@@ -3,7 +3,7 @@ import { errorResponse } from "../http";
 
 export async function handleCaddy(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname === "/api/dns-check" && req.method === "POST") {
-    const body = (await req.json()) as { domain?: string };
+    const body = await req.json<{ domain?: string }>();
     if (!body.domain?.trim()) {
       return errorResponse("domain is required", 400);
     }

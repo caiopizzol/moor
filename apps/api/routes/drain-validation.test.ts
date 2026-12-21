@@ -44,7 +44,7 @@ test("invalid drain bodies cannot enable or overwrite drain", async () => {
     ]) {
       const response = await enable(body);
       expect(response.status).toBe(400);
-      expect(typeof (await response.json()).error).toBe("string");
+      expect(typeof (await response.json<{ error?: unknown }>()).error).toBe("string");
       expect(db.query("SELECT * FROM drain_state").all()).toEqual(before);
     }
   }
@@ -61,7 +61,9 @@ test("valid drain requests retain defaults and TTL clamping", async () => {
       JSON.stringify({ reason: "maintenance", clear_after_version: "1.2.3", ttl_minutes: ttl }),
     );
     expect(response.status).toBe(200);
-    const { state } = await response.json();
+    const { state } = await response.json<{
+      state: { expires_at: string; started_at: string };
+    }>();
     expect(state).toMatchObject({
       enabled: true,
       reason: "maintenance",

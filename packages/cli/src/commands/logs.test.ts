@@ -1,3 +1,4 @@
+import { parseJsonUnknown } from "../test-json";
 import { afterEach, describe, expect, test } from "bun:test";
 import { logsCommand, parseLogsArgs } from "./logs";
 
@@ -6,7 +7,7 @@ const originalMoorUrl = process.env.MOOR_URL;
 const originalMoorApiKey = process.env.MOOR_API_KEY;
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  Object.assign(globalThis, { fetch: originalFetch });
   restoreEnv("MOOR_URL", originalMoorUrl);
   restoreEnv("MOOR_API_KEY", originalMoorApiKey);
 });
@@ -35,14 +36,16 @@ function configureClient(
   process.env.MOOR_URL = "https://moor.test";
   process.env.MOOR_API_KEY = "test-key";
   const requests: Array<{ path: string; authorization: string | null }> = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-    requests.push({
-      path: `${url.pathname}${url.search}`,
-      authorization: new Headers(init?.headers).get("Authorization"),
-    });
-    return response(url);
-  }) as typeof fetch;
+  Object.assign(globalThis, {
+    fetch: async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      requests.push({
+        path: `${url.pathname}${url.search}`,
+        authorization: new Headers(init?.headers).get("Authorization"),
+      });
+      return response(url);
+    },
+  });
   return requests;
 }
 
@@ -119,7 +122,7 @@ describe("logs command", () => {
 
     expect(exitCode).toBe(1);
     expect(capture.stdout).toEqual([]);
-    expect(JSON.parse(capture.stderr.join(""))).toEqual({
+    expect(parseJsonUnknown(capture.stderr.join(""))).toEqual({
       logs: "",
       lastTimestamp: 0,
       state: "docker_error",

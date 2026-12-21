@@ -1,11 +1,3 @@
-// Orchestrates update preflight, drain, audit insertion, fresh backup,
-// JSON context writes, and respawner launch. The respawner applies the
-// update, polls health, and attempts rollback after up/wait/health failure.
-//
-// The orchestration is split from the side effects so tests can
-// inject the launcher / backup / file writer without spinning up
-// real Docker or touching the filesystem.
-
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveryResult, MountRecord } from "./compose-context";
@@ -27,18 +19,8 @@ import {
   type UpdateStatusResponse,
 } from "./update-status";
 
-// ---- Pure helpers ----------------------------------------------------
-
-/** Defense-in-depth: target digest must be exactly `sha256:<64 hex>`.
- *  Rejects malformed digest strings before passing them to the respawner. */
 export const TARGET_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
-/** Unsafe-reason classifiers. Each pattern matches the substrings
- *  emitted by buildUnsafeReasons in update-status.ts. The contract:
- *  every reason produced there must match exactly one of these, or
- *  the apply path will default-deny it as `unknown`. New unsafe
- *  categories require an explicit decision here (bypass-able / silent
- *  / default-deny), not silent acceptance. */
 export const ACTIVE_WORK_REASON_PATTERN =
   /build\/pull in flight|async exec in flight|cron run in flight|project terminal\(s\) open/;
 export const BACKUP_REASON_PATTERN = /no recent DB backup|last backup \d+h ago/;
@@ -52,8 +34,6 @@ export function isValidDigest(s: string | null | undefined): s is string {
   return typeof s === "string" && TARGET_DIGEST_RE.test(s);
 }
 
-/** Validate label-derived service names before passing them through JSON
- *  context to the respawner's Compose argv. */
 export const SERVICE_NAME_RE = /^[a-zA-Z0-9_-]+$/;
 export function isValidServiceName(s: string): boolean {
   return SERVICE_NAME_RE.test(s);
@@ -70,9 +50,6 @@ export type UpdateContext = {
   network: string;
 };
 
-/** Pure: serialize the structured update context the respawner reads
- *  via jq. Pretty-printed for operator-friendly inspection of the
- *  on-disk file. */
 export function buildUpdateContextJson(ctx: UpdateContext): string {
   return `${JSON.stringify(ctx, null, 2)}\n`;
 }
@@ -80,8 +57,6 @@ export function buildUpdateContextJson(ctx: UpdateContext): string {
 export function contextFilePath(dir: string, auditId: number): string {
   return join(dir, `.update-context-${auditId}.json`);
 }
-
-// ---- Orchestration --------------------------------------------------
 
 export type ApplyInput = {
   target_digest?: string;
@@ -107,8 +82,6 @@ export type RespawnerLaunchOpts = {
   network: string;
 };
 
-/** Inject for tests. Pull → create → start. Throws on any failure;
- *  the error message becomes the audit row's error_log. */
 export type RespawnerLauncher = (opts: RespawnerLaunchOpts) => Promise<void>;
 
 export type ApplyDeps = {
@@ -123,16 +96,10 @@ export type ApplyDeps = {
   writeFile: (path: string, content: string) => void;
   launchRespawner: RespawnerLauncher;
   resolveDataDir: () => string;
-  // The version moor pulls of the respawner. Defaults to
-  // readPackageVersion() so respawner version always matches the moor
-  // that launched it.
+
   runningVersion: () => string;
 };
 
-// Default deps wire the production implementations. Tests pass a
-// partial overlay to swap any of these out — all eight are injectable
-// so no test needs Docker, GHCR, or a real filesystem to exercise the
-// orchestration.
 function makeDefaultDeps(): ApplyDeps {
   return {
     getStatus: () => buildUpdateStatus(realGhcrFetch),
@@ -143,7 +110,7 @@ function makeDefaultDeps(): ApplyDeps {
       return { path: r.path };
     },
     writeFile: (path, content) => writeFileSync(path, content, { mode: 0o600 }),
-    // Real launcher is defined further below in this file.
+
     launchRespawner: (opts) => realLaunchRespawner(opts),
     resolveDataDir: defaultBackupDir,
     runningVersion: readPackageVersion,
@@ -153,8 +120,6 @@ function makeDefaultDeps(): ApplyDeps {
 const DRAIN_REASON = (auditId: number) => `update in progress (audit_id=${auditId})`;
 const DRAIN_TTL_MIN = 30;
 
-/** Main orchestration. See PR #4 design comment on #80 for the locked
- *  contract. Steps are numbered to match the design. */
 export async function applyUpdate(
   input: ApplyInput,
   partialDeps?: Partial<ApplyDeps>,
@@ -162,7 +127,6 @@ export async function applyUpdate(
   const deps: ApplyDeps = { ...makeDefaultDeps(), ...partialDeps };
   const bypass = new Set(input.bypass ?? []);
 
-  // 1. Preflight via the same module moor_update_status uses.
   const status = await deps.getStatus();
 
   if (status.available.update_available === null && !bypass.has("unknown_digest")) {
@@ -177,22 +141,12 @@ export async function applyUpdate(
     };
   }
 
-  // Classify every unsafe_reason into one of three buckets:
-  //   active_work — bypassable via bypass: ["active_work"]
-  //   backup     — silently accepted because step 8 below takes a fresh
-  //                VACUUM INTO that satisfies any preflight backup warning
-  //   unknown    — DEFAULT-DENY. moor_update_status is the safety contract;
-  //                if it grew a new category we don't know how to evaluate,
-  //                an updater that silently accepts it would betray the
-  //                contract. Refuse and surface the unknown reasons so the
-  //                operator can decide whether to add explicit handling.
   const activeWorkReasons: string[] = [];
   const unknownReasons: string[] = [];
   for (const reason of status.unsafe_reasons) {
     if (ACTIVE_WORK_REASON_PATTERN.test(reason)) {
       activeWorkReasons.push(reason);
     } else if (BACKUP_REASON_PATTERN.test(reason)) {
-      // intentional no-op: fresh backup below satisfies this
     } else {
       unknownReasons.push(reason);
     }
@@ -218,12 +172,6 @@ export async function applyUpdate(
     };
   }
 
-  // Refuse a no-op apply when nothing's actually new AND the operator
-  // didn't explicitly request a specific digest. Without this guard,
-  // `moor_update_apply` would restart moor for no functional gain.
-  // An explicit `target_digest` (even matching current) is treated as
-  // intentional — operators sometimes pin to re-verify the current
-  // release; that's their call.
   if (status.available.update_available === false && input.target_digest === undefined) {
     return {
       ok: false,
@@ -235,9 +183,6 @@ export async function applyUpdate(
     };
   }
 
-  // Target digest: explicit input wins; otherwise use the registry's latest.
-  // Bypassing unknown_digest without an explicit target can leave this null;
-  // refuse rather than write an empty digest into the respawner context.
   const candidateDigest = input.target_digest ?? status.available.latest_digest;
   if (!isValidDigest(candidateDigest)) {
     return {
@@ -250,7 +195,6 @@ export async function applyUpdate(
   }
   const targetDigest: string = candidateDigest;
 
-  // 2. Discover compose context (labels, mount, network).
   const ctx = await deps.discoverContext();
   if (!ctx.ok) {
     return { ok: false, error: { code: "context_failed", reason: ctx.error.message } };
@@ -267,8 +211,6 @@ export async function applyUpdate(
     };
   }
 
-  // 3. Re-inspect current image at apply time so prev_image_id reflects
-  // reality, not the value moor_update_status may have cached.
   const current = await deps.getCurrentImage();
   if (!current.image_id) {
     return {
@@ -281,9 +223,6 @@ export async function applyUpdate(
     };
   }
 
-  // 4 + 5. Concurrent-update protection. SQLite single-writer makes
-  // the check + insert effectively atomic for a single moor process.
-  // Cross-process concurrency isn't a concern (moor is single-instance).
   if (hasInProgressAudit()) {
     return { ok: false, error: { code: "already_in_progress" } };
   }
@@ -293,10 +232,6 @@ export async function applyUpdate(
     prev_image_id: current.image_id,
   });
 
-  // 6. Enable drain. NO `clear_after_version` — the success marker is
-  // the authoritative event for drain-clear during an update_apply
-  // flow. See design comment on #80 for the rationale (rolled_back with
-  // matching version would clear drain prematurely).
   enableDrain({ reason: DRAIN_REASON(auditId), ttl_minutes: DRAIN_TTL_MIN });
 
   const failAndReturn = (error: ApplyError, errorLog: string): ApplyResult => {
@@ -305,10 +240,13 @@ export async function applyUpdate(
     return { ok: false, error };
   };
 
-  // 7. Re-check active work AFTER drain — closes the race where new
-  // work landed between preflight and drain-enable.
   const post = await deps.getStatus();
-  const stillActive = post.active_work;
+  const stillActive: Record<string, number> = {
+    builds_in_flight: post.active_work.builds_in_flight,
+    execs_in_flight: post.active_work.execs_in_flight,
+    crons_in_flight: post.active_work.crons_in_flight,
+    terminals_open: post.active_work.terminals_open,
+  };
   const anyActive =
     stillActive.builds_in_flight +
       stillActive.execs_in_flight +
@@ -317,12 +255,11 @@ export async function applyUpdate(
     0;
   if (anyActive && !bypass.has("active_work")) {
     return failAndReturn(
-      { code: "race_active_work", counts: stillActive as unknown as Record<string, number> },
+      { code: "race_active_work", counts: stillActive },
       `race: active work appeared after drain enable: ${JSON.stringify(stillActive)}`,
     );
   }
 
-  // 8. Fresh DB backup. Mandatory; not bypassable.
   const dataDir = deps.resolveDataDir();
   let backupPath: string;
   try {
@@ -337,12 +274,6 @@ export async function applyUpdate(
   }
   setBackupPath(auditId, backupPath);
 
-  // 9. Write the context file into the shared data dir. The respawner
-  // reads target_digest from it and runs `docker pull <repo>@<digest>`
-  // + `docker tag ... :latest`, so we never write a `-f /app/data/...`
-  // override (which Compose would bake into the new container's
-  // config_files label, blocking future applies via the #99 validator
-  // — see #105 for the original bug).
   const ctxPath = contextFilePath(dataDir, auditId);
   try {
     const contextJson = buildUpdateContextJson({
@@ -364,9 +295,6 @@ export async function applyUpdate(
     );
   }
 
-  // 11. Launch respawner. Image tag is the RUNNING moor's version —
-  // the contract is between this moor and the respawner it launches,
-  // not the target version.
   const respawnerImage = `ghcr.io/caiopizzol/moor-respawner:${deps.runningVersion()}`;
   try {
     await deps.launchRespawner({
@@ -384,19 +312,10 @@ export async function applyUpdate(
     );
   }
 
-  // 12. Return audit_id; respawner runs async, marker ingestion is on
-  // the new moor's boot path + the PR #2 background poller.
   return { ok: true, audit_id: auditId };
 }
 
-// ---- Real Docker-socket launcher ------------------------------------
-//
-// Production implementation of RespawnerLauncher. Pull → create → start
-// against the local Docker daemon. Tests stub this; routes call it.
-
 async function dockerPullImage(image: string): Promise<void> {
-  // Parse <registry>/<repo>:<tag> — split on the LAST ":" that comes
-  // after the last "/" (host/port can contain colons, e.g. localhost:5000).
   const lastSlash = image.lastIndexOf("/");
   const lastColon = image.lastIndexOf(":");
   const hasTag = lastColon > lastSlash;
@@ -409,33 +328,36 @@ async function dockerPullImage(image: string): Promise<void> {
   const res = await fetch(url, {
     method: "POST",
     unix: SOCKET_PATH,
-    // GHCR pulls can take a while on first cold pull; 2 min cap.
+
     signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) {
     throw new Error(`pull ${image} failed: HTTP ${res.status} ${await res.text()}`);
   }
-  // Docker streams one JSON object per line. Drain and inspect for errors.
-  // Per-line parse is robust to malformed/extra lines.
+
   const text = await res.text();
   for (const line of text.split("\n")) {
     const t = line.trim();
     if (!t) continue;
     try {
-      const obj = JSON.parse(t) as {
-        error?: string;
-        errorDetail?: { message?: string };
-      };
-      if (obj.error || obj.errorDetail) {
-        throw new Error(
-          `pull ${image}: ${obj.error ?? obj.errorDetail?.message ?? "unknown error"}`,
-        );
+      const parsed: unknown = JSON.parse(t);
+      const obj = isRecord(parsed) ? parsed : {};
+      const error = typeof obj.error === "string" ? obj.error : undefined;
+      const errorDetail =
+        isRecord(obj.errorDetail) && typeof obj.errorDetail.message === "string"
+          ? obj.errorDetail.message
+          : undefined;
+      if (error || errorDetail) {
+        throw new Error(`pull ${image}: ${error ?? errorDetail ?? "unknown error"}`);
       }
     } catch (e) {
       if (e instanceof Error && e.message.startsWith(`pull ${image}:`)) throw e;
-      // ignore non-JSON progress lines
     }
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 type DockerMount =
@@ -444,16 +366,13 @@ type DockerMount =
 
 function buildMounts(opts: RespawnerLaunchOpts): DockerMount[] {
   const mounts: DockerMount[] = [
-    // Docker socket — read-write because the respawner issues docker compose.
     {
       Type: "bind",
       Source: "/var/run/docker.sock",
       Target: "/var/run/docker.sock",
       ReadOnly: false,
     },
-    // Compose working dir — read-only. Respawner reads .env + relative
-    // refs; never writes here. Mounted at the SAME absolute path so
-    // compose's path resolution works without rewriting anything.
+
     {
       Type: "bind",
       Source: opts.working_dir,
@@ -461,8 +380,7 @@ function buildMounts(opts: RespawnerLaunchOpts): DockerMount[] {
       ReadOnly: true,
     },
   ];
-  // Data mount — same shape as moor's. Read-write because the respawner
-  // writes the result marker into it.
+
   if (opts.data_mount.type === "volume") {
     mounts.push({
       Type: "volume",
@@ -490,11 +408,7 @@ async function dockerCreateAndStart(opts: RespawnerLaunchOpts): Promise<string> 
       Mounts: buildMounts(opts),
       NetworkMode: opts.network,
       RestartPolicy: { Name: "no" },
-      // AutoRemove: true — respawner writes its marker then exits.
-      // We don't need to keep the container around; the audit row
-      // + marker carry all the diagnostic info, and leaving it would
-      // collide on a re-apply with the same audit_id (won't happen
-      // because audit_id is auto-increment, but defense-in-depth).
+
       AutoRemove: true,
     },
   };
@@ -513,7 +427,7 @@ async function dockerCreateAndStart(opts: RespawnerLaunchOpts): Promise<string> 
   if (!createRes.ok) {
     throw new Error(`create ${name}: HTTP ${createRes.status} ${await createRes.text()}`);
   }
-  const created = (await createRes.json()) as { Id: string };
+  const created = await createRes.json<{ Id: string }>();
 
   const startRes = await fetch(`http://localhost/v1.44/containers/${created.Id}/start`, {
     method: "POST",
@@ -528,9 +442,6 @@ async function dockerCreateAndStart(opts: RespawnerLaunchOpts): Promise<string> 
   return created.Id;
 }
 
-/** Production launcher: pull → create → start. Throws with a precise
- *  message on each failure mode so the audit row's error_log explains
- *  which step failed and why. */
 export const realLaunchRespawner: RespawnerLauncher = async (opts) => {
   await dockerPullImage(opts.respawner_image);
   await dockerCreateAndStart(opts);

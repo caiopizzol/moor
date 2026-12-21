@@ -2,9 +2,21 @@ export function errorResponse(message: string, status: number): Response {
   return Response.json({ error: message }, { status });
 }
 
+function toUnknown(value: unknown): unknown {
+  return value;
+}
+
 export type JsonObjectResult =
   | { ok: true; value: Record<string, unknown> }
   | { ok: false; response: Response };
+
+export async function readJsonBody(req: Request): Promise<unknown> {
+  try {
+    return toUnknown(await req.json());
+  } catch {
+    return undefined;
+  }
+}
 
 export async function readJsonObject(
   req: Request,
@@ -38,12 +50,20 @@ export async function responseErrorMessage(response: Response): Promise<string> 
   return parseErrorMessage(text, response.status);
 }
 
-// Mirrors packages/contract parseErrorMessage; the API stays dependency-free.
+export async function readJsonValue(response: Response): Promise<unknown> {
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 function parseErrorMessage(body: string, status: number): string {
   if (!body) return `HTTP ${status}`;
 
   try {
-    const parsed = JSON.parse(body) as unknown;
+    const parsed = toUnknown(JSON.parse(body));
     if (isJsonObject(parsed) && "error" in parsed) {
       const error = parsed.error;
       return typeof error === "string" ? error : JSON.stringify(error);
@@ -55,6 +75,6 @@ function parseErrorMessage(body: string, status: number): string {
   return body;
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
+export function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

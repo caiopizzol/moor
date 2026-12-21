@@ -1,11 +1,8 @@
-// Pure-helper and database tests. The Docker fetch/execute path is not
-// exercised here; these tests do not establish daemon behavior.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const {
   executeCleanup: _execute,
   summarizeBuildCachePlan,
@@ -131,14 +128,11 @@ describe("#54 summarizeDanglingImagesPlan", () => {
   });
 
   test("excludes images referenced by any container — avoids predictable 409 at execute time", () => {
-    // Production smoke showed ~5–7% of candidates failed with "image is
-    // being used by stopped container". Filtering them out at plan time
-    // makes the plan match what execute can actually free.
     const inUse = new Set<string>(["sha256:b"]);
     const out = summarizeDanglingImagesPlan(
       [
         { Id: "sha256:a", Size: 1000, SharedSize: 100, RepoTags: null },
-        { Id: "sha256:b", Size: 500, SharedSize: 100, RepoTags: null }, // referenced
+        { Id: "sha256:b", Size: 500, SharedSize: 100, RepoTags: null },
         { Id: "sha256:c", Size: 800, SharedSize: 100, RepoTags: null },
       ],
       inUse,
@@ -166,12 +160,19 @@ describe("#54 cleanup_audit table exists and is writable", () => {
     db.query(
       "INSERT INTO cleanup_audit (candidates_json, results_json, reclaimed_bytes) VALUES (?, ?, ?)",
     ).run("[]", "[]", 0);
-    const row = db.query("SELECT * FROM cleanup_audit LIMIT 1").get() as {
-      id: number;
-      candidates_json: string;
-      reclaimed_bytes: number;
-      executed_at: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            id: number;
+            candidates_json: string;
+            reclaimed_bytes: number;
+            executed_at: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT * FROM cleanup_audit LIMIT 1")
+        .get(),
+    );
     expect(row.id).toBeGreaterThan(0);
     expect(row.candidates_json).toBe("[]");
     expect(row.reclaimed_bytes).toBe(0);

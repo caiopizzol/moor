@@ -1,7 +1,3 @@
-// Tests for #80 PR #6 GET /api/server/update/audit. In-memory SQLite,
-// no Docker. Seeds audit rows via insertAuditInProgress + finalizeAudit
-// and asserts the route returns them in the documented shape.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -27,7 +23,7 @@ describe("#80 PR #6 GET /api/server/update/audit", () => {
   test("empty → 200 with rows:[]", async () => {
     const res = await call("GET", "/api/server/update/audit");
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { rows: unknown[] };
+    const body = await res.json<{ rows: unknown[] }>();
     expect(body.rows).toEqual([]);
   });
 
@@ -47,7 +43,7 @@ describe("#80 PR #6 GET /api/server/update/audit", () => {
 
     const res = await call("GET", "/api/server/update/audit");
     expect(res.status).toBe(200);
-    const body = (await res.json()) as {
+    const body = await res.json<{
       rows: Array<{
         id: number;
         state: string;
@@ -57,7 +53,7 @@ describe("#80 PR #6 GET /api/server/update/audit", () => {
         rollback_error: string | null;
         backup_path: string | null;
       }>;
-    };
+    }>();
     expect(body.rows.length).toBe(2);
     expect(body.rows[0].id).toBe(b);
     expect(body.rows[0].state).toBe("rolled_back");
@@ -73,7 +69,7 @@ describe("#80 PR #6 GET /api/server/update/audit", () => {
       finalizeAudit(id, "success");
     }
     const res = await call("GET", "/api/server/update/audit?limit=3");
-    const body = (await res.json()) as { rows: unknown[] };
+    const body = await res.json<{ rows: unknown[] }>();
     expect(body.rows.length).toBe(3);
   });
 

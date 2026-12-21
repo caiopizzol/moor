@@ -46,11 +46,13 @@ function recordCall(calls: DockerCall[], path: string, opts?: RequestInit & { ti
   });
 }
 
-function parseJsonBody<T>(body: BodyInit | null | undefined): T {
+function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
   if (typeof body !== "string") {
     throw new Error("expected JSON string body");
   }
-  return JSON.parse(body) as T;
+  const parsed: unknown = JSON.parse(body);
+  if (!isRecord(parsed)) throw new Error("expected JSON object");
+  return parsed;
 }
 
 function headerValue(headers: HeadersInit | undefined, name: string): string | null {
@@ -204,11 +206,7 @@ describe("pullImageStreaming", () => {
     const authHeader = headerValue(createCall.headers, "X-Registry-Auth");
     expect(authHeader).toBeTruthy();
     if (!authHeader) throw new Error("missing X-Registry-Auth header");
-    const decoded = JSON.parse(Buffer.from(authHeader, "base64url").toString("utf8")) as {
-      username: string;
-      password: string;
-      serveraddress: string;
-    };
+    const decoded = parseJsonBody(Buffer.from(authHeader, "base64url").toString("utf8"));
     expect(decoded).toEqual({
       username: "alice",
       password: "ghp_secret",
@@ -223,7 +221,7 @@ describe("pullImageStreaming", () => {
     };
     const lines: string[] = [];
 
-    await expect(
+    expect(
       pullImageStreaming(
         "ghcr.io/acme/missing:latest",
         (line) => lines.push(line),
@@ -262,7 +260,8 @@ describe("container create body and file injection", () => {
     expect(body.Cmd).toEqual(["bun", "start"]);
     expect(body.Entrypoint).toEqual(["/usr/bin/env"]);
 
-    const hostConfig = body.HostConfig as Record<string, unknown>;
+    if (!isRecord(body.HostConfig)) throw new Error("expected host config object");
+    const hostConfig = body.HostConfig;
     expect(hostConfig.RestartPolicy).toEqual({ Name: "on-failure" });
     expect(hostConfig.PortBindings).toEqual({
       "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: "18080" }],
@@ -301,7 +300,7 @@ describe("container create body and file injection", () => {
     expect(archiveIdx).toBeGreaterThan(createIdx);
     expect(startIdx).toBeGreaterThan(archiveIdx);
 
-    const createBody = parseJsonBody<Record<string, unknown>>(calls[createIdx].body);
+    const createBody = parseJsonBody(calls[createIdx].body);
     expect(createBody.Image).toBe("ghcr.io/acme/app:1.2.3");
     expect(createBody.Env).toEqual(["NODE_ENV=production"]);
     expect(createBody.Cmd).toEqual(["serve"]);
@@ -311,12 +310,17 @@ describe("container create body and file injection", () => {
     const archiveCall = calls[archiveIdx];
     expect(headerValue(archiveCall.headers, "Content-Type")).toBe("application/x-tar");
     expect(archiveCall.body).toBeInstanceOf(Uint8Array);
-    const tar = archiveCall.body as Uint8Array;
+    if (!(archiveCall.body instanceof Uint8Array)) throw new Error("expected tar archive body");
+    const tar = archiveCall.body;
     expect(tarField(tar, 0, 100)).toBe("etc/moor/config.json");
     expect(Number.parseInt(tarField(tar, 100, 8), 8)).toBe(0o600);
     expect(tarContent(tar, '{"ok":true}'.length)).toBe('{"ok":true}');
   });
 });
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 describe("compose network attach", () => {
   test("discovers the compose project and connects the new container before start", async () => {
@@ -368,7 +372,7 @@ describe("compose network attach", () => {
     expect(connectIdx).toBeGreaterThanOrEqual(0);
     expect(startIdx).toBeGreaterThan(connectIdx);
     expect(calls[connectIdx].path).toBe("/v1.44/networks/moorproj_default/connect");
-    expect(parseJsonBody<{ Container: string }>(calls[connectIdx].body)).toEqual({
+    expect(parseJsonBody(calls[connectIdx].body)).toEqual({
       Container: "container-net",
     });
   });
@@ -395,7 +399,7 @@ describe("compose network attach", () => {
       return new Response("", { status: 204 });
     };
 
-    await expect(
+    expect(
       createAndStartContainer(
         "alpine:latest",
         "moor-api",
@@ -459,7 +463,7 @@ describe("start cleanup and status handling", () => {
       return new Response("", { status: 204 });
     };
 
-    await expect(
+    expect(
       createAndStartContainer(
         "alpine:latest",
         "moor-api",

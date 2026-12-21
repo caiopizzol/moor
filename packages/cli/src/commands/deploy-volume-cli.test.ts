@@ -26,7 +26,7 @@ beforeEach(() => {
         path: new URL(req.url).pathname,
         method: req.method,
         auth: req.headers.get("Authorization"),
-        body: await req.json(),
+        body: await req.json<unknown>(),
       });
       return respond();
     },

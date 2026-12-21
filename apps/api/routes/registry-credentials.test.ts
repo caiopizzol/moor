@@ -1,8 +1,3 @@
-// Integration tests for /api/server/registry-credentials. In-memory
-// SQLite; no Docker. Covers happy CRUD paths, write-only read shape,
-// duplicate hostname conflict, malformed JSON, type validation, and
-// URL/image-ref-shaped hostname rejection.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -35,16 +30,16 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_classic",
       });
       expect(res.status).toBe(201);
-      const body = (await res.json()) as {
+      const body = await res.json<{
         id: number;
         hostname: string;
         username: string;
         secret: { configured: true; kind: string };
-      };
+      }>();
       expect(body.hostname).toBe("ghcr.io");
       expect(body.username).toBe("alice");
       expect(body.secret).toEqual({ configured: true, kind: "github_classic_pat" });
-      // Raw secret material never crosses the API boundary.
+
       expect(JSON.stringify(body).includes("ghp_classic")).toBe(false);
     });
 
@@ -54,7 +49,7 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const body = (await res.json()) as { hostname: string };
+      const body = await res.json<{ hostname: string }>();
       expect(body.hostname).toBe("ghcr.io");
     });
 
@@ -89,7 +84,7 @@ describe("/api/server/registry-credentials", () => {
     test("malformed JSON → 400", async () => {
       const res = await call("POST", "/api/server/registry-credentials", "{not json");
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = await res.json<{ error: string }>();
       expect(body.error).toMatch(/invalid JSON/i);
     });
 
@@ -112,7 +107,7 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_x",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = await res.json<{ error: string }>();
       expect(body.error).toMatch(/hostname must be a string/);
     });
 
@@ -150,7 +145,7 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_x",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = await res.json<{ error: string }>();
       expect(body.error).toMatch(/hostname/);
     });
 
@@ -177,7 +172,7 @@ describe("/api/server/registry-credentials", () => {
     test("empty list returns 200 with rows:[]", async () => {
       const res = await call("GET", "/api/server/registry-credentials");
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { rows: unknown[] };
+      const body = await res.json<{ rows: unknown[] }>();
       expect(body.rows).toEqual([]);
     });
 
@@ -188,9 +183,9 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_classic",
       });
       const res = await call("GET", "/api/server/registry-credentials");
-      const body = (await res.json()) as {
+      const body = await res.json<{
         rows: Array<{ hostname: string; secret: unknown }>;
-      };
+      }>();
       expect(body.rows).toHaveLength(1);
       expect(body.rows[0].secret).toEqual({ configured: true, kind: "github_classic_pat" });
       expect(JSON.stringify(body).includes("ghp_classic")).toBe(false);
@@ -202,10 +197,10 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_classic",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = await created.json<{ id: number }>();
       const res = await call("GET", `/api/server/registry-credentials/${id}`);
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { hostname: string };
+      const body = await res.json<{ hostname: string }>();
       expect(body.hostname).toBe("ghcr.io");
     });
 
@@ -222,12 +217,12 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_old",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = await created.json<{ id: number }>();
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, {
         secret: "github_pat_11NEW",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { secret: { kind: string } };
+      const body = await res.json<{ secret: { kind: string } }>();
       expect(body.secret.kind).toBe("github_fine_grained_pat");
     });
 
@@ -237,12 +232,12 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = await created.json<{ id: number }>();
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, {
         username: "bob",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { username: string };
+      const body = await res.json<{ username: string }>();
       expect(body.username).toBe("bob");
     });
 
@@ -252,12 +247,12 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = await created.json<{ id: number }>();
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, {
         hostname: "docker.io",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = await res.json<{ error: string }>();
       expect(body.error).toMatch(/hostname is not patchable/);
     });
 
@@ -267,7 +262,7 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = await created.json<{ id: number }>();
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, { secret: "" });
       expect(res.status).toBe(400);
     });
@@ -287,7 +282,7 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = await created.json<{ id: number }>();
       const res = await call("DELETE", `/api/server/registry-credentials/${id}`);
       expect(res.status).toBe(204);
       const after = await call("GET", `/api/server/registry-credentials/${id}`);

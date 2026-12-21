@@ -19,13 +19,11 @@ export function EnvVars({ projectId }: Props) {
       const data = await api.envs.list(projectId);
       setRows(data.map((e) => ({ id: makeId(), key: e.key, value: e.value })));
       setDirty(false);
-    } catch {
-      // ignore
-    }
+    } catch {}
   }, [projectId]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const update = (i: number, field: "key" | "value", val: string) => {
@@ -53,7 +51,7 @@ export function EnvVars({ projectId }: Props) {
         if (eq === -1) return null;
         const key = line.slice(0, eq).trim();
         let value = line.slice(eq + 1).trim();
-        // Strip surrounding quotes
+
         if (
           (value.startsWith('"') && value.endsWith('"')) ||
           (value.startsWith("'") && value.endsWith("'"))
@@ -93,7 +91,7 @@ export function EnvVars({ projectId }: Props) {
       setDirty(false);
       setRawMode(false);
     } catch (e) {
-      alert(`Failed to save: ${e}`);
+      alert(`Failed to save: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSaving(false);
     }

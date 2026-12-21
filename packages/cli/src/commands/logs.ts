@@ -105,14 +105,12 @@ export async function logsCommand(
     try {
       const res = await apiGet(`/api/projects/${project.id}/logs?since=${since}`);
       if (!res.ok) return;
-      const data = (await res.json()) as LogsResponse;
+      const data = await res.json<LogsResponse>();
       if (data.logs?.trim()) {
         output.stdout(data.logs);
         since = data.lastTimestamp ?? since;
       }
-    } catch {
-      // Preserve the existing follow behavior: transient poll failures retry silently.
-    }
+    } catch {}
   };
 
   const interval = setInterval(poll, 2000);

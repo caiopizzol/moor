@@ -1,11 +1,8 @@
-// Tests for update-status helpers and buildUpdateStatus with a mocked
-// GhcrFetcher. These do not exercise the registry or Docker round-trips.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const {
   buildUpdateStatus,
   buildUnsafeReasons,
@@ -74,7 +71,7 @@ describe("#78 buildUnsafeReasons", () => {
         execs_in_flight: 0,
         crons_in_flight: 0,
         terminals_open: 0,
-        backup_age_seconds: 60, // 1 minute ago
+        backup_age_seconds: 60,
       }),
     ).toEqual([]);
   });
@@ -137,15 +134,24 @@ describe("#78 getActiveWorkCounts", () => {
   });
 
   test("distinguishes cron_id NULL (build/manual) from NOT NULL (cron)", () => {
-    const p = db.query("INSERT INTO projects (name) VALUES ('p') RETURNING id").get() as {
-      id: number;
-    };
-    const c = db
-      .query(
-        "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING id",
-      )
-      .get(p.id) as { id: number };
-    // 1 build run in-flight, 1 cron run in-flight
+    const p = requireRow(
+      db
+        .query<
+          {
+            id: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("INSERT INTO projects (name) VALUES ('p') RETURNING id")
+        .get(),
+    );
+    const c = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'c', '* * * * *', 'echo') RETURNING id",
+        )
+        .get(p.id),
+    );
+
     db.query(
       "INSERT INTO runs (project_id, cron_id, started_at) VALUES (?, NULL, datetime('now'))",
     ).run(p.id);
@@ -159,9 +165,16 @@ describe("#78 getActiveWorkCounts", () => {
   });
 
   test("only counts exec_runs in state='running'", () => {
-    const p = db.query("INSERT INTO projects (name) VALUES ('p') RETURNING id").get() as {
-      id: number;
-    };
+    const p = requireRow(
+      db
+        .query<
+          {
+            id: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("INSERT INTO projects (name) VALUES ('p') RETURNING id")
+        .get(),
+    );
     db.query(
       "INSERT INTO exec_runs (project_id, command, state, timeout_ms) VALUES (?, 'x', 'running', 60000)",
     ).run(p.id);
@@ -189,13 +202,11 @@ describe("#78 buildUpdateStatus integration with injected GhcrFetcher", () => {
     }));
     expect(status.available.latest_digest).toBeNull();
     expect(status.available.registry_error).toBe("ECONNREFUSED");
-    // Critically null, not false — false would lie ("we checked, you're up to date")
+
     expect(status.available.update_available).toBeNull();
   });
 
   test("locally-built moor (no repo_digest) + registry reachable → update_available=null still", async () => {
-    // getCurrentImageInfo can't return repo_digest in this test env
-    // (no HOSTNAME for a real container), so this is the natural case.
     const status = await buildUpdateStatus(async () => ({
       ok: true,
       digest: "sha256:abc",
@@ -206,9 +217,6 @@ describe("#78 buildUpdateStatus integration with injected GhcrFetcher", () => {
   });
 
   test("safe_to_update is false when no backup exists; reason references #90", async () => {
-    // The test env is in-memory (MOOR_DB_PATH=:memory:), so the backup
-    // directory is unavailable and getLatestBackupInfo degrades to null
-    // — same shape as a fresh install with no scheduler enabled.
     const status = await buildUpdateStatus(async () => ({
       ok: false,
       error: "stub",
@@ -235,10 +243,21 @@ describe("#78 readPackageVersion", () => {
     const { join } = await import("node:path");
     const rootPath = join(import.meta.dir, "..", "..", "package.json");
     const apiPath = join(import.meta.dir, "package.json");
-    const rootVersion = (JSON.parse(readFileSync(rootPath, "utf-8")) as { version: string })
-      .version;
-    const apiVersion = (JSON.parse(readFileSync(apiPath, "utf-8")) as { version: string }).version;
-    // Guard: this test is only meaningful while the two diverge.
+    const readVersion = (file: string): string => {
+      const value: unknown = Bun.YAML.parse(readFileSync(file, "utf-8"));
+      if (
+        typeof value !== "object" ||
+        value === null ||
+        !("version" in value) ||
+        typeof value.version !== "string"
+      ) {
+        throw new Error("invalid package version");
+      }
+      return value.version;
+    };
+    const rootVersion = readVersion(rootPath);
+    const apiVersion = readVersion(apiPath);
+
     expect(rootVersion).not.toBe(apiVersion);
     expect(readPackageVersion()).toBe(rootVersion);
   });

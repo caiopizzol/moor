@@ -1,6 +1,3 @@
-// MOOR_DB_PATH must be set before ../db.ts evaluates. Static `import`
-// is hoisted above this assignment, so we dynamically import after the
-// env var is set. Mirrors routes/projects.test.ts.
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -87,7 +84,7 @@ describe("registry_credentials DB layer", () => {
     expect(rows[0].secret).toEqual({ configured: true, kind: "unknown" });
     expect(rows[1].hostname).toBe("ghcr.io");
     expect(rows[1].secret).toEqual({ configured: true, kind: "github_classic_pat" });
-    // No raw secret material leaks into the metadata shape.
+
     for (const row of rows) {
       expect(typeof row.secret).toBe("object");
       expect("configured" in row.secret).toBe(true);
@@ -114,7 +111,7 @@ describe("registry_credentials DB layer", () => {
       secret: "ghp_old",
     });
     expect(initial.secret.kind).toBe("github_classic_pat");
-    // datetime('now') is second-precision; sleep so updated_at can advance.
+
     await Bun.sleep(1100);
     const rotated = updateCredential(initial.id, { secret: "github_pat_11NEW" });
     expect(rotated).not.toBeNull();
@@ -194,7 +191,7 @@ describe("registry_credentials DB layer", () => {
     });
     expect(() => updateCredential(meta.id, { username: "" })).toThrow(/username/);
     expect(() => updateCredential(meta.id, { secret: "   " })).toThrow(/secret/);
-    // Absent fields are fine - validation only runs on provided ones.
+
     expect(() => updateCredential(meta.id, {})).not.toThrow();
   });
 });

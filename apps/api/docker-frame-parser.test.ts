@@ -16,7 +16,7 @@ function collect() {
   const stdout: Uint8Array[] = [];
   const stderr: Uint8Array[] = [];
   const pump = createFrameParser({
-    onStdout: (b) => stdout.push(new Uint8Array(b)), // copy to detach from buffer reuse
+    onStdout: (b) => stdout.push(new Uint8Array(b)),
     onStderr: (b) => stderr.push(new Uint8Array(b)),
   });
   return {
@@ -68,7 +68,7 @@ describe("createFrameParser", () => {
   test("handles header split across two chunks", () => {
     const { stdout, pump, concat } = collect();
     const f = frame(1, enc.encode("hello"));
-    // Split right in the middle of the 8-byte header
+
     pump(f.subarray(0, 3));
     pump(f.subarray(3));
     expect(new TextDecoder().decode(concat(stdout))).toBe("hello");
@@ -84,20 +84,20 @@ describe("createFrameParser", () => {
   test("handles payload split mid-stream", () => {
     const { stdout, pump, concat } = collect();
     const f = frame(1, enc.encode("hello world"));
-    // 8-byte header complete, then split payload at byte 4
-    pump(f.subarray(0, 12)); // header + "hell"
-    pump(f.subarray(12)); // "o world"
+
+    pump(f.subarray(0, 12));
+    pump(f.subarray(12));
     expect(new TextDecoder().decode(concat(stdout))).toBe("hello world");
   });
 
   test("payload split mid-UTF-8 codepoint stays correct after concat", () => {
     const { stdout, pump, concat } = collect();
-    // "héllo" = 68 c3 a9 6c 6c 6f (6 bytes); é is 0xC3 0xA9
+
     const f = frame(1, enc.encode("héllo"));
-    // Header is 8 bytes; payload starts at offset 8. Split between 0xC3 and 0xA9.
-    pump(f.subarray(0, 10)); // header + "h" + 0xC3
-    pump(f.subarray(10)); // 0xA9 + "llo"
-    // The parser emits raw bytes — concatenating them and decoding yields "héllo".
+
+    pump(f.subarray(0, 10));
+    pump(f.subarray(10));
+
     expect(new TextDecoder().decode(concat(stdout))).toBe("héllo");
   });
 
@@ -110,7 +110,7 @@ describe("createFrameParser", () => {
     combined.set(f1);
     combined.set(f2, f1.length);
     combined.set(f3, f1.length + f2.length);
-    // Feed two bytes at a time
+
     for (let i = 0; i < combined.length; i += 2) {
       pump(combined.subarray(i, Math.min(i + 2, combined.length)));
     }

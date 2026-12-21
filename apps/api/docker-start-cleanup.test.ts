@@ -1,9 +1,3 @@
-// Tests for #134: a container that Docker creates but fails to start (or
-// network-attach) must be removed, since createAndStartContainer only persists
-// container_id after a successful start — otherwise the orphan lingers in
-// `Created` state and project delete can't reap it. startOrCleanup holds that
-// logic; `start` and `remove` are injected here.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { describe, expect, test } from "bun:test";
@@ -25,7 +19,7 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
 
   test("start fails → removes the created id, original error rethrown", async () => {
     const removed: string[] = [];
-    await expect(
+    expect(
       startOrCleanup(
         "abc123",
         async () => {
@@ -41,7 +35,7 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
 
   test("network connect fails (pre-start) → also removes the created id", async () => {
     const removed: string[] = [];
-    await expect(
+    expect(
       startOrCleanup(
         "def456",
         async () => {
@@ -56,7 +50,7 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
   });
 
   test("cleanup remove fails → original start error still wins (not masked)", async () => {
-    await expect(
+    expect(
       startOrCleanup(
         "ghi789",
         async () => {
@@ -66,10 +60,6 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
           throw new Error("remove exploded");
         },
       ),
-    ).rejects.toThrow("Container start failed: boom"); // NOT "remove exploded"
+    ).rejects.toThrow("Container start failed: boom");
   });
 });
-
-// Create failure is outside this helper suite: createAndStartContainer
-// throws before an Id exists and before startOrCleanup is reached.
-// Its injectable DockerFetch supports testing that path separately.

@@ -1,21 +1,13 @@
-// Tests for #90 DB backup. Pure helpers (parseIntervalHours, filename,
-// isBackupFile) tested directly. Filesystem helpers (listBackups,
-// pruneBackups) and runBackup tested against a real bun:sqlite DB and a
-// per-test tmpdir so file I/O is exercised exactly as in production.
-
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Use a file-backed DB (not :memory:) so VACUUM INTO has a real source to
-// snapshot. Each test suite gets a fresh tmpdir so tests don't share state.
 const testRoot = mkdtempSync(join(tmpdir(), "moor-db-backup-test-"));
 const testDbPath = join(testRoot, "moor.db");
 process.env.MOOR_DB_PATH = testDbPath;
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 
-// Import after env is set so db.ts opens the file-backed DB.
 const { default: db } = await import("./db");
 const {
   BACKUP_FILE_PREFIX,
@@ -58,16 +50,15 @@ describe("#90 pure helpers", () => {
     expect(parseIntervalHours("not-a-number")).toBeNull();
     expect(parseIntervalHours("0")).toBeNull();
     expect(parseIntervalHours("-1")).toBeNull();
-    expect(parseIntervalHours("0.001")).toBeNull(); // below 1-min floor
-    expect(parseIntervalHours("99999")).toBeNull(); // above ~596h ceiling
+    expect(parseIntervalHours("0.001")).toBeNull();
+    expect(parseIntervalHours("99999")).toBeNull();
     expect(parseIntervalHours("24")).toBe(24);
-    expect(parseIntervalHours("0.5")).toBe(0.5); // 30 min — valid
+    expect(parseIntervalHours("0.5")).toBe(0.5);
   });
 });
 
 describe("#90 runBackup against a file-backed bun:sqlite DB", () => {
   beforeEach(() => {
-    // Clean any leftover snapshots between tests.
     for (const b of listBackups(testRoot)) rmSync(b.path);
   });
 
@@ -77,25 +68,28 @@ describe("#90 runBackup against a file-backed bun:sqlite DB", () => {
     expect(result.path.startsWith(join(testRoot, BACKUP_FILE_PREFIX))).toBe(true);
     expect(result.sizeBytes).toBeGreaterThan(0);
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
-    // The snapshot is a real SQLite file. statSync should succeed.
+
     const st = statSync(result.path);
     expect(st.isFile()).toBe(true);
     expect(st.size).toBe(result.sizeBytes);
   });
 
   test("listBackups returns newest first; non-backup files are skipped", () => {
-    // Drop in two real backups + one decoy file.
     runBackup({ dir: testRoot });
-    // Tiny delay so mtimes can differ on filesystems with second precision.
+
     Bun.sleepSync(20);
     runBackup({ dir: testRoot });
     writeFileSync(join(testRoot, "not-a-backup.txt"), "x");
 
     const list = listBackups(testRoot);
     expect(list.length).toBe(2);
-    // Newest first.
+
     expect(list[0].mtimeMs).toBeGreaterThanOrEqual(list[1].mtimeMs);
-    for (const b of list) expect(isBackupFile(b.path.split("/").pop() as string)).toBe(true);
+    for (const b of list) {
+      const fileName = b.path.split("/").pop();
+      expect(fileName).toBeString();
+      if (fileName) expect(isBackupFile(fileName)).toBe(true);
+    }
   });
 
   test("pruneBackups deletes everything past `keep`, returns removed paths", () => {
@@ -142,7 +136,8 @@ describe("#90 getLatestBackupInfo", () => {
     expect(info.location).toBe(result.path);
     expect(info.last_backup_at).not.toBeNull();
     expect(info.age_seconds).not.toBeNull();
-    expect(info.age_seconds as number).toBeLessThan(5);
+    expect(info.age_seconds).toBeNumber();
+    if (typeof info.age_seconds === "number") expect(info.age_seconds).toBeLessThan(5);
   });
 
   test("picks the newest backup when multiple exist", () => {
@@ -169,7 +164,7 @@ describe("#90 runScheduledBackup single-flight + error tolerance", () => {
   test("if a previous cycle is still running, the tick is skipped", async () => {
     _setBackupCycleRunningForTest(true);
     await runScheduledBackup();
-    expect(listBackups(testRoot).length).toBe(0); // skipped, no write
+    expect(listBackups(testRoot).length).toBe(0);
     _setBackupCycleRunningForTest(false);
   });
 
@@ -178,7 +173,7 @@ describe("#90 runScheduledBackup single-flight + error tolerance", () => {
       runBackup({ dir: testRoot });
       Bun.sleepSync(5);
     }
-    await runScheduledBackup(2); // keep 2; we'll be at 5 before pruning
+    await runScheduledBackup(2);
     expect(listBackups(testRoot).length).toBe(2);
   });
 });

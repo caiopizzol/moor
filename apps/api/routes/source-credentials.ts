@@ -1,22 +1,3 @@
-// HTTP routes for per-host source credentials. Server-level operator
-// configuration, lives under /api/server/ alongside drain/backup/update
-// and registry-credentials.
-//
-// Includes CRUD and the `/check` endpoint (real git ls-remote).
-//
-// v1 is HTTPS PAT only. SSH deploy keys (and the auth_type column)
-// are deferred until there is concrete demand.
-//
-// Boundary contract:
-//   - POST accepts hostname, label, username, secret, expires_at?.
-//     State is server-managed; create always produces an 'active' row.
-//   - PUT accepts username?, secret?, label?, expires_at?. Hostname
-//     and state are NOT patchable through this route; passing either
-//     yields 400.
-//   - DELETE requires confirm_label as a query param matching the row's
-//     label exactly. credential_in_use returns 409 with the project list.
-//   - All reads return metadata only; raw secret never crosses the API.
-
 import { errorResponse, readJsonObject } from "../http";
 import { normalizeHostname } from "../source-auth";
 import { type CheckRequest, type LsRemoteRunner, performCheck } from "../source-check";
@@ -33,14 +14,12 @@ const COLLECTION = /^\/api\/server\/source-credentials\/?$/;
 const ITEM = /^\/api\/server\/source-credentials\/(\d+)$/;
 const CHECK = /^\/api\/server\/source-credentials\/check\/?$/;
 
-// Injectable for tests; production uses the default (real git binary).
 let checkRunner: LsRemoteRunner | undefined;
 export function setCheckRunnerForTesting(runner: LsRemoteRunner | undefined): void {
   checkRunner = runner;
 }
 
 export async function handleSourceCredentials(req: Request, url: URL): Promise<Response | null> {
-  // /check must be matched before the /:id pattern.
   if (CHECK.test(url.pathname)) {
     if (req.method === "POST") return handleCheck(req);
     return errorResponse("Method Not Allowed", 405);
@@ -221,33 +200,33 @@ function parseCreateBody(body: Record<string, unknown>): CreateOk | ParseErr {
   if ("public_key" in body) {
     return { ok: false, error: "public_key is not accepted; v1 supports HTTPS PAT only" };
   }
-  const hostErr = checkRequiredString(body.hostname, "hostname");
-  if (hostErr) return { ok: false, error: hostErr };
-  const hostShapeErr = checkHostnameShape(body.hostname as string);
+  const hostname = requiredString(body.hostname, "hostname");
+  if (!hostname.ok) return hostname;
+  const hostShapeErr = checkHostnameShape(hostname.value);
   if (hostShapeErr) return { ok: false, error: hostShapeErr };
 
-  const labelErr = checkRequiredString(body.label, "label");
-  if (labelErr) return { ok: false, error: labelErr };
-  const usernameErr = checkRequiredString(body.username, "username");
-  if (usernameErr) return { ok: false, error: usernameErr };
-  const secretErr = checkRequiredString(body.secret, "secret");
-  if (secretErr) return { ok: false, error: secretErr };
+  const label = requiredString(body.label, "label");
+  if (!label.ok) return label;
+  const username = requiredString(body.username, "username");
+  if (!username.ok) return username;
+  const secret = requiredString(body.secret, "secret");
+  if (!secret.ok) return secret;
 
   let expiresAt: string | null = null;
   if ("expires_at" in body) {
     if (body.expires_at !== null && typeof body.expires_at !== "string") {
       return { ok: false, error: "expires_at must be a string or null" };
     }
-    expiresAt = (body.expires_at as string | null) ?? null;
+    expiresAt = body.expires_at;
   }
 
   return {
     ok: true,
     value: {
-      hostname: body.hostname as string,
-      label: body.label as string,
-      username: body.username as string,
-      secret: body.secret as string,
+      hostname: hostname.value,
+      label: label.value,
+      username: username.value,
+      secret: secret.value,
       expires_at: expiresAt,
     },
   };
@@ -271,34 +250,37 @@ function parseUpdateBody(body: Record<string, unknown>): UpdateOk | ParseErr {
   const out: { username?: string; secret?: string; label?: string; expires_at?: string | null } =
     {};
   if ("username" in body) {
-    const err = checkRequiredString(body.username, "username");
-    if (err) return { ok: false, error: err };
-    out.username = body.username as string;
+    const value = requiredString(body.username, "username");
+    if (!value.ok) return value;
+    out.username = value.value;
   }
   if ("secret" in body) {
-    const err = checkRequiredString(body.secret, "secret");
-    if (err) return { ok: false, error: err };
-    out.secret = body.secret as string;
+    const value = requiredString(body.secret, "secret");
+    if (!value.ok) return value;
+    out.secret = value.value;
   }
   if ("label" in body) {
-    const err = checkRequiredString(body.label, "label");
-    if (err) return { ok: false, error: err };
-    out.label = body.label as string;
+    const value = requiredString(body.label, "label");
+    if (!value.ok) return value;
+    out.label = value.value;
   }
   if ("expires_at" in body) {
     if (body.expires_at !== null && typeof body.expires_at !== "string") {
       return { ok: false, error: "expires_at must be a string or null" };
     }
-    out.expires_at = body.expires_at as string | null;
+    out.expires_at = body.expires_at;
   }
 
   return { ok: true, value: out };
 }
 
-function checkRequiredString(v: unknown, field: string): string | null {
-  if (typeof v !== "string") return `${field} must be a string`;
-  if (v.trim() === "") return `${field} must not be empty`;
-  return null;
+function requiredString(
+  value: unknown,
+  field: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof value !== "string") return { ok: false, error: `${field} must be a string` };
+  if (value.trim() === "") return { ok: false, error: `${field} must not be empty` };
+  return { ok: true, value };
 }
 
 function checkHostnameShape(host: string): string | null {

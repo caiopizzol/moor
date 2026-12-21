@@ -6,9 +6,20 @@ function decodeHeader(header: string): {
   password: string;
   serveraddress: string;
 } {
-  // Decode via Node's base64url mode so the test is explicit about
-  // the wire format the encoder is supposed to produce.
-  return JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+  const value: unknown = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+  if (
+    !isRecord(value) ||
+    typeof value.username !== "string" ||
+    typeof value.password !== "string" ||
+    typeof value.serveraddress !== "string"
+  ) {
+    throw new Error("invalid auth header");
+  }
+  return { username: value.username, password: value.password, serveraddress: value.serveraddress };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 describe("buildXRegistryAuth", () => {
@@ -27,13 +38,10 @@ describe("buildXRegistryAuth", () => {
   });
 
   test("output is URL-safe: no + or / characters even for payloads that produce them in standard base64", () => {
-    // Password chosen so the JSON's base64 contains both + and /
-    // characters under StdEncoding; URL-safe encoding must replace
-    // them with - and _ respectively.
     const header = buildXRegistryAuth("alice", "~+/=secret?", "ghcr.io");
     expect(header.includes("+")).toBe(false);
     expect(header.includes("/")).toBe(false);
-    // Round-trip the payload to be sure.
+
     expect(decodeHeader(header)).toEqual({
       username: "alice",
       password: "~+/=secret?",
@@ -42,9 +50,6 @@ describe("buildXRegistryAuth", () => {
   });
 
   test("preserves = padding (matches Go's base64.URLEncoding, not RawURLEncoding)", () => {
-    // Inputs whose JSON byte length is 52 (mod 3 = 1), so the base64
-    // form requires two = padding chars. Regression guard against
-    // accidentally switching to RawURLEncoding which would strip them.
     const header = buildXRegistryAuth("u", "p", "ho");
     expect(header.endsWith("==")).toBe(true);
   });
@@ -61,9 +66,7 @@ describe("buildPullAuthHeaders", () => {
       { username: "alice", secret: "ghp_abc" },
     );
     expect(Object.keys(headers)).toEqual(["X-Registry-Auth"]);
-    const decoded = JSON.parse(
-      Buffer.from(headers["X-Registry-Auth"], "base64url").toString("utf8"),
-    );
+    const decoded = decodeHeader(headers["X-Registry-Auth"]);
     expect(decoded).toEqual({
       username: "alice",
       password: "ghp_abc",
@@ -76,9 +79,7 @@ describe("buildPullAuthHeaders", () => {
       { serverAddress: "https://index.docker.io/v1/" },
       { username: "alice", secret: "hunter2" },
     );
-    const decoded = JSON.parse(
-      Buffer.from(headers["X-Registry-Auth"], "base64url").toString("utf8"),
-    );
+    const decoded = decodeHeader(headers["X-Registry-Auth"]);
     expect(decoded.serveraddress).toBe("https://index.docker.io/v1/");
   });
 
@@ -87,9 +88,7 @@ describe("buildPullAuthHeaders", () => {
       { serverAddress: "localhost:5050" },
       { username: "alice", secret: "ghp_x" },
     );
-    const decoded = JSON.parse(
-      Buffer.from(headers["X-Registry-Auth"], "base64url").toString("utf8"),
-    );
+    const decoded = decodeHeader(headers["X-Registry-Auth"]);
     expect(decoded.serveraddress).toBe("localhost:5050");
   });
 });

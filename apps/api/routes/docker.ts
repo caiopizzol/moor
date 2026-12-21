@@ -1,3 +1,4 @@
+import { writeError, writeLog } from "../log";
 import db from "../db";
 import {
   buildProject,
@@ -34,14 +35,16 @@ export async function handleDocker(req: Request, url: URL): Promise<Response | n
 
   const id = Number(match[1]);
   const action = match[2];
-  console.log(`[docker] ${req.method} /api/projects/${id}/${action}`);
+  writeLog(`[docker] ${req.method} /api/projects/${id}/${action}`);
 
-  const project = db.query("SELECT * FROM projects WHERE id = ?").get(id) as Project | null;
+  const project = db
+    .query<Project, import("bun:sqlite").SQLQueryBindings[]>("SELECT * FROM projects WHERE id = ?")
+    .get(id);
   if (!project) {
-    console.log(`[docker] project ${id} not found`);
+    writeLog(`[docker] project ${id} not found`);
     return errorResponse("Not found", 404);
   }
-  console.log(
+  writeLog(
     `[docker] project: name=${project.name} status=${project.status} image=${project.image_tag} container=${project.container_id}`,
   );
 
@@ -90,10 +93,6 @@ function validateProjectGithubUrl(project: Project): Response | null {
   return errorResponse(urlError, 400);
 }
 
-/** #74 pure helper: shape the response body + status from a
- *  LogsFetchResult and the cached live_status. Extracted so tests can
- *  drive each branch deterministically without depending on a real
- *  Docker daemon. */
 export function buildLogsResponse(
   fetchResult: import("../docker").LogsFetchResult,
   liveStatus: string | null,
@@ -102,18 +101,13 @@ export function buildLogsResponse(
     if (fetchResult.kind === "missing") {
       return { body: { logs: "", lastTimestamp: 0, state: "missing" }, status: 200 };
     }
-    // docker_error → 502 Bad Gateway so callers can distinguish
-    // infrastructure failure from app silence.
+
     return {
       body: { logs: "", lastTimestamp: 0, state: "docker_error", error: fetchResult.message },
       status: 502,
     };
   }
-  // Logs fetched successfully. Use cached live_status (from the #71
-  // reconciler) to label exited vs ok. We deliberately don't do a fresh
-  // inspect here — for log fetching, a 30s cache is appropriate (this
-  // isn't an action path). live_status null means the reconciler hasn't
-  // ticked yet on this row; default to "ok" in that case.
+
   const state = liveStatus && liveStatus !== "running" ? "exited" : "ok";
   return {
     body: { logs: fetchResult.logs, lastTimestamp: fetchResult.lastTimestamp, state },
@@ -134,37 +128,31 @@ async function handleLogs(project: Project, url: URL): Promise<Response> {
 
   const result = await getContainerLogs(project.container_id, opts);
 
-  // #74: opportunistically update live_status when we just learned the
-  // container is gone. Matches the #73 requireLiveContainer pattern of
-  // syncing the cache when we got the truth for free. Without this,
-  // moor_status could keep showing stale live_status='running' even
-  // though moor_logs just observed a 404.
   if (!result.ok && result.kind === "missing") {
     setProjectLiveState(project.id, project.container_id, "missing", null);
   }
 
-  const live = db.query("SELECT live_status FROM projects WHERE id = ?").get(project.id) as {
-    live_status: string | null;
-  } | null;
+  const live = db
+    .query<
+      {
+        live_status: string | null;
+      },
+      import("bun:sqlite").SQLQueryBindings[]
+    >("SELECT live_status FROM projects WHERE id = ?")
+    .get(project.id);
   const { body, status } = buildLogsResponse(result, live?.live_status ?? null);
   return Response.json(body, { status });
 }
 
 async function handleExec(req: Request, project: Project): Promise<Response> {
-  // #79: drain-mode gate. Sync exec is "new work against the container"
-  // — same category as builds and async exec, so same gate. Lands
-  // BEFORE the body parse and live-container check.
   const drained = requireNotDraining();
   if (drained) return drained;
 
-  console.log(
+  writeLog(
     `[exec] project=${project.name} container=${project.container_id} status=${project.status}`,
   );
 
-  // Validate cheap inputs first (no I/O). Live container check happens
-  // AFTER so an operator sending bad timeout_ms gets a useful 400
-  // rather than a 503 "Docker unreachable" they can't act on.
-  const body = (await req.json()) as { command?: string; timeout_ms?: number };
+  const body = await req.json<{ command?: string; timeout_ms?: number }>();
   if (!body.command) {
     return errorResponse("Missing command", 400);
   }
@@ -184,34 +172,31 @@ async function handleExec(req: Request, project: Project): Promise<Response> {
     timeout_ms = body.timeout_ms;
   }
 
-  // #73: fresh Docker inspect, not cached project.status — the
-  // recorded status field can lie about runtime truth (see #71).
   const live = await requireLiveContainer(project);
   const errorRes = liveRequireErrorResponse(live);
   if (errorRes) {
-    console.log(`[exec] rejected — ${live.ok ? "" : live.reason}`);
+    writeLog(`[exec] rejected — ${live.ok ? "" : live.reason}`);
     return errorRes;
   }
 
-  console.log(`[exec] command: ${body.command}${timeout_ms ? ` timeout_ms=${timeout_ms}` : ""}`);
+  writeLog(`[exec] command: ${body.command}${timeout_ms ? ` timeout_ms=${timeout_ms}` : ""}`);
   try {
-    const result = await execInContainer(project.container_id as string, body.command, {
+    if (!project.container_id) return errorResponse("Container is not available", 409);
+    const result = await execInContainer(project.container_id, body.command, {
       timeout_ms,
     });
-    console.log(
+    writeLog(
       `[exec] exitCode=${result.exitCode} stdout=${result.stdout.length}chars stderr=${result.stderr.length}chars`,
     );
     return Response.json(result);
   } catch (e) {
     if (e instanceof ExecTimeoutError) {
-      console.error(`[exec] TIMEOUT: ${e.message}`);
+      writeError(`[exec] TIMEOUT: ${e.message}`);
       return Response.json(
         {
           error: "timeout",
           timeout_ms: e.timeout_ms,
-          // A target was located and no processes in the captured PID set
-          // remain live. Children forked after the scan can escape; zombies
-          // are excluded because the container's PID 1 may not reap them.
+
           killed: e.killSentTo !== null && e.liveAfterKill === 0,
           killed_pid: e.killSentTo,
           live_remaining: e.liveAfterKill,
@@ -221,7 +206,7 @@ async function handleExec(req: Request, project: Project): Promise<Response> {
       );
     }
     const message = e instanceof Error ? e.message : "Unknown error";
-    console.error(`[exec] FAILED: ${message}`);
+    writeError(`[exec] FAILED: ${message}`);
     return errorResponse(message, 500);
   }
 }

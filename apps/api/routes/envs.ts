@@ -1,7 +1,4 @@
-import type {
-  MergeEnvVarsRequest,
-  MergeEnvVarsResponse,
-} from "../../../packages/contract/src/index";
+import type { MergeEnvVarsRequest } from "../../../packages/contract/src/index";
 import db from "../db";
 import {
   type Project,
@@ -12,7 +9,13 @@ import {
   withProjectLifecycleLocks,
 } from "../deploy";
 import { requireNotDraining } from "../drain";
-import { errorResponse, readJsonObject, responseErrorMessage } from "../http";
+import {
+  errorResponse,
+  isJsonObject,
+  readJsonBody,
+  readJsonObject,
+  responseErrorMessage,
+} from "../http";
 
 type EnvRouteDeps = {
   restartProject: (project: Project, input: RestartProjectInput) => Promise<ProjectActionResult>;
@@ -23,7 +26,6 @@ export async function handleEnvs(
   url: URL,
   partialDeps?: Partial<EnvRouteDeps>,
 ): Promise<Response | null> {
-  // /api/projects/:id/envs/:key
   const keyMatch = url.pathname.match(/^\/api\/projects\/(\d+)\/envs\/(.+)$/);
   if (keyMatch && req.method === "DELETE") {
     const projectId = Number(keyMatch[1]);
@@ -34,7 +36,6 @@ export async function handleEnvs(
     });
   }
 
-  // /api/projects/:id/envs
   const match = url.pathname.match(/^\/api\/projects\/(\d+)\/envs(\/delete)?$/);
   if (!match) return null;
 
@@ -58,7 +59,11 @@ export async function handleEnvs(
       const current = getProject(projectId);
       if (!current) return errorResponse("Not found", 404);
       const existing = new Set(listProjectEnvs(projectId).map((row) => row.key));
-      const unique = [...new Set((keys as string[]).map((key) => key.trim()))];
+      const unique = [
+        ...new Set(
+          keys.filter((key): key is string => typeof key === "string").map((key) => key.trim()),
+        ),
+      ];
       const deleted_keys = unique.filter((key) => existing.has(key));
       const missing_keys = unique.filter((key) => !existing.has(key));
       const shouldRestart = current.status === "running" && deleted_keys.length > 0;
@@ -103,7 +108,8 @@ export async function handleEnvs(
   }
 
   if (req.method === "PUT") {
-    const vars = await req.json();
+    const vars = parseReplaceRequest(await readJsonBody(req));
+    if (typeof vars === "string") return errorResponse(vars, 400);
     return await withProjectLifecycleLock(projectId, () =>
       Response.json(replaceProjectEnvs(projectId, vars)),
     );
@@ -127,7 +133,7 @@ export async function handleEnvs(
         return Response.json({
           updated_keys: updatedKeys,
           restarted: false,
-        } satisfies MergeEnvVarsResponse);
+        });
       }
 
       const restart =
@@ -139,7 +145,7 @@ export async function handleEnvs(
       return Response.json({
         updated_keys: updatedKeys,
         restarted: true,
-      } satisfies MergeEnvVarsResponse);
+      });
     });
   }
 
@@ -147,14 +153,16 @@ export async function handleEnvs(
 }
 
 function getProject(projectId: number): Project | null {
-  return db.query("SELECT * FROM projects WHERE id = ?").get(projectId) as Project | null;
+  return db
+    .query<Project, import("bun:sqlite").SQLQueryBindings[]>("SELECT * FROM projects WHERE id = ?")
+    .get(projectId);
 }
 
 function parseMergeRequest(value: unknown): MergeEnvVarsRequest | string {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isJsonObject(value)) {
     return "body must be an object";
   }
-  const vars = (value as { vars?: unknown }).vars;
+  const vars = value.vars;
   if (typeof vars !== "object" || vars === null || Array.isArray(vars)) {
     return "vars must be an object of string values";
   }
@@ -163,7 +171,30 @@ function parseMergeRequest(value: unknown): MergeEnvVarsRequest | string {
   if (entries.some(([key, entry]) => key.trim() === "" || typeof entry !== "string")) {
     return "vars must contain non-empty keys and string values";
   }
-  return { vars: vars as Record<string, string> };
+  const typedVars: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(vars)) {
+    if (typeof entry !== "string") return "vars must contain non-empty keys and string values";
+    typedVars[key] = entry;
+  }
+  return { vars: typedVars };
+}
+
+function parseReplaceRequest(value: unknown): Array<{ key: string; value: string }> | string {
+  const vars = Array.isArray(value) ? value : isJsonObject(value) ? value.vars : undefined;
+  if (!Array.isArray(vars)) return "body must contain a vars array";
+  const parsed: Array<{ key: string; value: string }> = [];
+  for (const item of vars) {
+    if (!isJsonObject(item)) {
+      return "vars must contain key/value objects";
+    }
+    const key = item.key;
+    const entry = item.value;
+    if (typeof key !== "string" || typeof entry !== "string" || !key.trim()) {
+      return "vars must contain non-empty string keys and values";
+    }
+    parsed.push({ key, value: entry });
+  }
+  return parsed;
 }
 
 export function mergeProjectEnvs(projectId: number, vars: Record<string, string>): string[] {
@@ -216,7 +247,6 @@ export function replaceProjectEnvs(
   projectId: number,
   vars: Array<{ key: string; value: string }>,
 ): Array<{ id: number; project_id: number; key: string; value: string }> {
-  // Replace the full set atomically so a failed insert preserves the old values.
   const updateEnvs = db.transaction(() => {
     db.query("DELETE FROM env_vars WHERE project_id = ?").run(projectId);
     const insert = db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, ?, ?)");
@@ -233,6 +263,9 @@ export function listProjectEnvs(
   projectId: number,
 ): Array<{ id: number; project_id: number; key: string; value: string }> {
   return db
-    .query("SELECT * FROM env_vars WHERE project_id = ? ORDER BY key")
-    .all(projectId) as Array<{ id: number; project_id: number; key: string; value: string }>;
+    .query<
+      { id: number; project_id: number; key: string; value: string },
+      import("bun:sqlite").SQLQueryBindings[]
+    >("SELECT * FROM env_vars WHERE project_id = ? ORDER BY key")
+    .all(projectId);
 }

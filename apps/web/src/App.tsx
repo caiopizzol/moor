@@ -50,7 +50,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    checkAuth();
+    void checkAuth();
   }, [checkAuth]);
 
   useEffect(() => {
@@ -65,10 +65,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (authState === "authenticated") load();
+    if (authState === "authenticated") void load();
   }, [authState, load]);
 
-  // Poll project list to keep sidebar status dots up to date
   useEffect(() => {
     if (authState !== "authenticated") return;
     const interval = setInterval(load, 3000);

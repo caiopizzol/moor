@@ -1,12 +1,11 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   MAX_LOG_TAIL_BYTES,
   renderAuditList,
   type UpdateAuditApiRow,
 } from "../update-audit-render";
-import type { ToolContext } from "./context";
-export function registerUpdateTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+export function registerUpdateTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, readErrorMessage } = client;
 
   server.registerTool(
@@ -19,7 +18,7 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
     async () => {
       const res = await apiResponse.get("/api/server/update-status");
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as {
+      const s = await res.json<{
         current: {
           version: string;
           image_id: string | null;
@@ -46,7 +45,7 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
         safe_to_update: boolean;
         unsafe_reasons: string[];
         recommended_command: string;
-      };
+      }>();
       const lines: string[] = [];
       lines.push(`moor ${s.current.version} (image_id: ${s.current.image_id ?? "unknown"})`);
       lines.push(
@@ -58,7 +57,6 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
       } else if (s.available.update_available === false) {
         lines.push(`up to date (latest: ${s.available.latest_digest})`);
       } else {
-        // null — explain WHICH side is unknown.
         const why = s.available.registry_error
           ? `registry unreachable: ${s.available.registry_error}`
           : s.current.repo_digest === null
@@ -107,7 +105,7 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
     async (input) => {
       const res = await apiResponse.post("/api/server/update/apply", input ?? {});
       if (res.status === 202) {
-        const { audit_id } = (await res.json()) as { audit_id: number };
+        const { audit_id } = await res.json<{ audit_id: number }>();
         return {
           content: [
             {
@@ -123,10 +121,10 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
           ],
         };
       }
-      // Error: surface the structured reason so callers can act on it.
-      const body = (await res.json().catch(() => ({}))) as {
+
+      const body = await res.json<{
         error?: { code: string; reason?: string; unsafe_reasons?: string[] };
-      };
+      }>();
       const code = body.error?.code ?? `HTTP ${res.status}`;
       const reason = body.error?.reason ?? "no detail";
       const extra = body.error?.unsafe_reasons
@@ -170,7 +168,7 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
       const res = await apiResponse.get(path);
       if (!res.ok)
         throw new Error(`update audit failed: ${res.status} ${await readErrorMessage(res)}`);
-      const { rows } = (await res.json()) as { rows: UpdateAuditApiRow[] };
+      const { rows } = await res.json<{ rows: UpdateAuditApiRow[] }>();
       return {
         content: [{ type: "text", text: renderAuditList(rows, { tail_bytes }) }],
       };

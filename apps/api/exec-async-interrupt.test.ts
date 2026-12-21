@@ -1,44 +1,50 @@
-// Tests for #82 interruptActiveExecRuns. The kill path is mocked via the
-// injectable killer parameter so no real Docker is required. The activeRuns
-// map is seeded via the _seedActiveExecRunForTest seam so we don't need a
-// real running container.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const { _hasActiveExecRunForTest, _seedActiveExecRunForTest, interruptActiveExecRuns } =
   await import("./exec-async");
 
 function makeProject(): number {
-  const row = db
-    .query("INSERT INTO projects (name) VALUES (?) RETURNING id")
-    .get(`p-${Date.now()}-${Math.random()}`) as { id: number };
+  const row = requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name) VALUES (?) RETURNING id",
+      )
+      .get(`p-${Date.now()}-${Math.random()}`),
+  );
   return row.id;
 }
 
 function makeRun(projectId: number): number {
-  const row = db
-    .query(
-      "INSERT INTO exec_runs (project_id, command, state, timeout_ms, started_at_ms) VALUES (?, 'cmd', 'running', 60000, ?) RETURNING id",
-    )
-    .get(projectId, Date.now()) as { id: number };
+  const row = requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO exec_runs (project_id, command, state, timeout_ms, started_at_ms) VALUES (?, 'cmd', 'running', 60000, ?) RETURNING id",
+      )
+      .get(projectId, Date.now()),
+  );
   return row.id;
 }
 
 function readRow(runId: number) {
-  return db
-    .query(
-      "SELECT state, stderr, killed_pid, error_message, finished_at_ms FROM exec_runs WHERE id = ?",
-    )
-    .get(runId) as {
-    state: string;
-    stderr: string | null;
-    killed_pid: string | null;
-    error_message: string | null;
-    finished_at_ms: number | null;
-  };
+  return requireRow(
+    db
+      .query<
+        {
+          state: string;
+          stderr: string | null;
+          killed_pid: string | null;
+          error_message: string | null;
+          finished_at_ms: number | null;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >(
+        "SELECT state, stderr, killed_pid, error_message, finished_at_ms FROM exec_runs WHERE id = ?",
+      )
+      .get(runId),
+  );
 }
 
 describe("#82 interruptActiveExecRuns", () => {
@@ -100,7 +106,7 @@ describe("#82 interruptActiveExecRuns", () => {
     expect(row.killed_pid).toBe("42");
     expect(row.error_message).toContain("3 descendant(s) remained");
     expect(row.error_message).toContain("[reason]");
-    // The reason marker is still in stderr regardless of terminal state.
+
     expect(row.stderr).toContain("[reason]");
   });
 
@@ -129,8 +135,6 @@ describe("#82 interruptActiveExecRuns", () => {
     const first = await interruptActiveExecRuns("[reason]", async () => ({ sentTo: "1", live: 0 }));
     expect(first).toEqual([rid]);
 
-    // Second call: the active map is empty (first call deleted the entry), so
-    // the killer is never called and we return [].
     let killCalls = 0;
     const second = await interruptActiveExecRuns("[reason]", async () => {
       killCalls++;
@@ -145,21 +149,17 @@ describe("#82 interruptActiveExecRuns", () => {
     const rid = makeRun(pid);
     _seedActiveExecRunForTest(rid, "exec-abc-123");
 
-    // Simulate the race: natural completion finalizes the row to 'exited'
-    // before our finalize runs. tryFinalize's WHERE state='running' guard
-    // returns changes=0; interruptActiveExecRuns reports it as not-claimed.
     const ids = await interruptActiveExecRuns("[reason]", async () => {
-      // While "kill" is "in flight", another path finalizes the row.
       db.query(
         "UPDATE exec_runs SET state='exited', exit_code=0, finished_at_ms=? WHERE id = ? AND state = 'running'",
       ).run(Date.now(), rid);
       return { sentTo: "1", live: 0 };
     });
 
-    expect(ids).toEqual([]); // we didn't claim it
+    expect(ids).toEqual([]);
     const row = readRow(rid);
-    expect(row.state).toBe("exited"); // the racing path's value preserved
-    expect(row.stderr).toBeFalsy(); // our finalize was a no-op; stderr unchanged
+    expect(row.state).toBe("exited");
+    expect(row.stderr).toBeFalsy();
   });
 
   test("slow killer (hangs past timeout) → error with 'outcome unknown', NOT stopped", async () => {
@@ -170,16 +170,13 @@ describe("#82 interruptActiveExecRuns", () => {
     const startMs = Date.now();
     const ids = await interruptActiveExecRuns(
       "[reason]",
-      // Killer that hangs forever — the per-kill timeout fires and we
-      // finalize as error (we can't verify the process died).
+
       () => new Promise(() => {}),
     );
     const elapsed = Date.now() - startMs;
 
     expect(ids).toEqual([rid]);
-    // Should have waited ~3s (PER_KILL_TIMEOUT_MS, bumped in #88 from 1s
-    // so a real kill script's SIGTERM grace + verify can return cleanly).
-    // Assert under 4.5s for slow CI slack.
+
     expect(elapsed).toBeLessThan(4500);
     expect(elapsed).toBeGreaterThanOrEqual(2500);
     const row = readRow(rid);
@@ -197,8 +194,7 @@ describe("#82 interruptActiveExecRuns", () => {
     let killCalls = 0;
     const ids = await interruptActiveExecRuns("[reason]", async () => {
       killCalls++;
-      // Each kill takes ~50ms; if processed serially total would be ~150ms.
-      // allSettled means total is ~50ms.
+
       await new Promise((r) => setTimeout(r, 50));
       return { sentTo: "1", live: 0 };
     });
@@ -230,7 +226,7 @@ describe("#82 interruptActiveExecRuns", () => {
   test("active entry with empty execId → error with 'exec had not started', never calls killer", async () => {
     const pid = makeProject();
     const rid = makeRun(pid);
-    const abort = _seedActiveExecRunForTest(rid, ""); // exec hadn't started yet
+    const abort = _seedActiveExecRunForTest(rid, "");
 
     let killCalls = 0;
     const ids = await interruptActiveExecRuns("[reason]", async () => {

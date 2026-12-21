@@ -1,22 +1,5 @@
-// Discover the Compose project, service, working directory, config files,
-// data mount, and network that update-apply.ts needs to launch a respawner.
-//
-// Two layers:
-//   - PURE parsers + validators (label parsing, mount-record extraction,
-//     network record extraction). Easy to unit-test without Docker.
-//   - inspectSelf() — async wrapper that calls /containers/<self>/json
-//     over the Docker socket (same pattern as update-status.ts) and
-//     feeds the response into the pure layer.
-//
-// Discovery does not prove the paths can be bind-mounted. update-apply.ts
-// launches the respawner using this context; mount failures surface there.
-
 import { isAbsolute, relative as relativePath, resolve as resolvePath } from "node:path";
 
-// Labels Compose sets on every service container. The first two are
-// officially guaranteed by Docker docs; the second two are
-// Compose-provided in practice but not formally documented as stable.
-// We require all four for the moor updater to be safe to run.
 export const REQUIRED_COMPOSE_LABELS = {
   project: "com.docker.compose.project",
   service: "com.docker.compose.service",
@@ -54,19 +37,10 @@ export type DiscoveryError = {
   message: string;
 };
 
-/** Pure: true when `file` sits strictly under `dir` (descendant; not
- *  the dir itself, which would be a directory path where we expect a
- *  file). Both args MUST be absolute already; callers (parseLabels)
- *  enforce this. Used to reject Compose config_files entries the
- *  respawner can't read (it only bind-mounts working_dir, so anything
- *  outside — typically a host-only `-f /tmp/pin.yml` used at install
- *  time — silently breaks self-update). See issue #99 for the failure
- *  mode that motivated this check. */
 export function isUnderDir(file: string, dir: string): boolean {
   if (!isAbsolute(file) || !isAbsolute(dir)) return false;
   const rel = relativePath(dir, file);
-  // node:path.relative returns ".." prefix when escaping; an absolute
-  // result means a different root (Windows). Reject both.
+
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
@@ -74,9 +48,6 @@ export type DiscoveryResult =
   | { ok: true; context: ComposeContext }
   | { ok: false; error: DiscoveryError };
 
-/** Pure: parse the `config_files` label value. Compose joins the list
- *  with commas. Relative entries are resolved against working_dir.
- *  Returns [] when the input is empty. */
 export function parseConfigFiles(raw: string | undefined | null, workingDir: string): string[] {
   if (!raw) return [];
   const parts = raw
@@ -86,9 +57,6 @@ export function parseConfigFiles(raw: string | undefined | null, workingDir: str
   return parts.map((p) => (isAbsolute(p) ? p : resolvePath(workingDir, p)));
 }
 
-/** Pure: extract + validate the four required Compose labels.
- *  Returns ok: false with the specific missing label in the message
- *  so the operator knows what to fix. */
 export function parseLabels(
   labels: Record<string, string> | undefined | null,
 ): { ok: true; labels: ComposeLabels } | { ok: false; error: DiscoveryError } {
@@ -127,13 +95,7 @@ export function parseLabels(
       error: { reason: "no_config_files", message: "config_files label is empty after parsing" },
     };
   }
-  // #99: every config_files entry must live under working_dir. The
-  // respawner bind-mounts working_dir (read-only, same absolute path)
-  // and nothing else; a `-f /tmp/anything.yml` used at install time
-  // gets recorded in Compose's config_files label but is invisible
-  // to the respawner, silently breaking self-update. Refuse here so
-  // moor_update_apply fails fast with an actionable message instead
-  // of compose failing at pull time.
+
   for (const cf of configFiles) {
     if (!isUnderDir(cf, workingDir)) {
       return {
@@ -163,10 +125,6 @@ type RawMount = {
   Destination?: string;
 };
 
-/** Pure: find the mount whose Destination matches the moor data path
- *  and return a structured record. Differentiates volume (mount by
- *  name) from bind (mount by source path) so the respawner can
- *  reproduce the mount cleanly. */
 export function findDataMount(
   mounts: RawMount[] | undefined | null,
   destination = "/app/data",
@@ -212,15 +170,6 @@ export function findDataMount(
   };
 }
 
-/** Pure: pick the network the respawner should attach to. Compose
- *  creates `<project>_default` per project, but a service can be on
- *  additional named networks too. Preference order:
- *    1. `<project>_default` when present (canonical compose default).
- *    2. First key as fallback (single-network installs).
- *  Returns ok:false when the map is empty or missing.
- *
- *  `project` is optional so older callers (and existing tests) keep
- *  working; the update-apply path passes it. */
 export function findDefaultNetwork(
   networks: Record<string, unknown> | undefined | null,
   project?: string,
@@ -242,9 +191,6 @@ export function findDefaultNetwork(
   return { ok: true, name: keys[0] };
 }
 
-/** Pure: top-level composition of the three parsers against a raw
- *  Docker inspect payload. Exported separately from inspectSelf so
- *  tests can feed canned payloads. */
 export function buildContextFromInspect(payload: {
   Config?: { Labels?: Record<string, string> | null };
   Mounts?: RawMount[];
@@ -254,8 +200,7 @@ export function buildContextFromInspect(payload: {
   if (!labels.ok) return { ok: false, error: labels.error };
   const mount = findDataMount(payload.Mounts);
   if (!mount.ok) return { ok: false, error: mount.error };
-  // Pass project so findDefaultNetwork can prefer `<project>_default`
-  // over an arbitrary first key when moor is on multiple networks.
+
   const network = findDefaultNetwork(payload.NetworkSettings?.Networks, labels.labels.project);
   if (!network.ok) return { ok: false, error: network.error };
   return {
@@ -264,9 +209,6 @@ export function buildContextFromInspect(payload: {
   };
 }
 
-/** Inject for tests. Returns the raw self-inspect payload or an
- *  error string. Never throws — discovery is best-effort and
- *  callers decide how to react. */
 export type SelfInspector = () => Promise<
   | { ok: true; payload: Parameters<typeof buildContextFromInspect>[0] }
   | { ok: false; message: string }
@@ -283,15 +225,13 @@ export const realSelfInspect: SelfInspector = async () => {
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return { ok: false, message: `docker inspect -> ${res.status}` };
-    const payload = (await res.json()) as Parameters<typeof buildContextFromInspect>[0];
+    const payload = await res.json<Parameters<typeof buildContextFromInspect>[0]>();
     return { ok: true, payload };
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) };
   }
 };
 
-/** Top-level discovery used by moor_update_apply. Calls the
- *  injectable self-inspector, then runs the pure pipeline. */
 export async function discoverComposeContext(
   inspector: SelfInspector = realSelfInspect,
 ): Promise<DiscoveryResult> {

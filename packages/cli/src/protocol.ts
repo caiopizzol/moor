@@ -10,6 +10,10 @@ export const defaultCommandOutput: CommandOutput = {
   stderr: (text) => process.stderr.write(text),
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function formatError(message: string, status: number | undefined, json: boolean): string {
   if (!json) return `Error: ${message}`;
   return JSON.stringify({ error: message, ...(status === undefined ? {} : { status }) });
@@ -46,8 +50,8 @@ export async function formatResponseError(
 
   try {
     const body: unknown = await copy.json();
-    if (typeof body === "object" && body !== null && !Array.isArray(body)) {
-      const fields = body as Record<string, unknown>;
+    if (isRecord(body)) {
+      const fields = body;
       const structuredError =
         typeof fields.error === "object" && fields.error !== null && !Array.isArray(fields.error)
           ? fields.error
@@ -65,9 +69,7 @@ export async function formatResponseError(
         status: response.status,
       });
     }
-  } catch {
-    // Use the normalized response message below.
-  }
+  } catch {}
   return formatError(message, response.status, true);
 }
 
@@ -97,7 +99,7 @@ export async function requestJson<T>(
   }
 
   try {
-    return { ok: true, value: (await response.json()) as T };
+    return { ok: true, value: await response.json<T>() };
   } catch (error) {
     writeError(output, error instanceof Error ? error.message : String(error), json);
     return { ok: false };

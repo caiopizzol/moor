@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -88,16 +89,16 @@ test("drain enable forwards supplied values and leaves TTL clamping to the API",
         ])
       ).exitCode,
     ).toBe(0);
-    expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual({
+    expect(parseJsonUnknown(requests.at(-1)?.body ?? "null")).toEqual({
       reason: "maintenance window",
       ttl_minutes: ttl,
     });
   }
   expect(requests).toHaveLength(3);
   expect((await run(["drain", "enable", "--reason", "maintenance"])).exitCode).toBe(0);
-  expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual({ reason: "maintenance" });
+  expect(parseJsonUnknown(requests.at(-1)?.body ?? "null")).toEqual({ reason: "maintenance" });
   expect((await run(["drain", "enable", "--ttl-minutes", "5"])).exitCode).toBe(0);
-  expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual({ ttl_minutes: 5 });
+  expect(parseJsonUnknown(requests.at(-1)?.body ?? "null")).toEqual({ ttl_minutes: 5 });
 });
 
 test("drain disable uses only its endpoint and renders disabled state in both modes", async () => {
@@ -119,7 +120,7 @@ test("drain disable uses only its endpoint and renders disabled state in both mo
     });
   }
   expect(requests).toEqual(
-    Array(2).fill({
+    Array<(typeof requests)[number]>(2).fill({
       path: "/api/server/drain/disable",
       method: "POST",
       auth: "Bearer test-key",
@@ -133,7 +134,7 @@ test("drain rejects invalid TTL before any request", async () => {
     const result = await run(["drain", "enable", "--ttl-minutes", ttl, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain("finite positive number");
+    expect(parseJsonRecord(result.stderr).error).toContain("finite positive number");
   }
   expect(requests).toEqual([]);
 });
@@ -156,7 +157,7 @@ test("drain rejects missing, extra, unknown, duplicate, and action-inappropriate
     const result = await run([...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   const human = await run(["drain", "enable", "extra"]);
   expect(human.exitCode).toBe(1);
@@ -175,12 +176,12 @@ test("drain help wins over invalid arguments without requests", async () => {
 test("drain does not treat reason values as successful help requests", async () => {
   const short = await run(["drain", "enable", "--reason", "-h", "--json"]);
   expect(short.exitCode).toBe(0);
-  expect(JSON.parse(short.stdout)).toEqual({ state });
-  expect(JSON.parse(requests.at(-1)?.body ?? "null")).toEqual({ reason: "-h" });
+  expect(parseJsonUnknown(short.stdout)).toEqual({ state });
+  expect(parseJsonUnknown(requests.at(-1)?.body ?? "null")).toEqual({ reason: "-h" });
   const long = await run(["drain", "enable", "--reason", "--help", "--json"]);
   expect(long.exitCode).toBe(1);
   expect(long.stdout).toBe("");
-  expect(JSON.parse(long.stderr).error).toContain("Missing value");
+  expect(parseJsonRecord(long.stderr).error).toContain("Missing value");
   expect(requests).toHaveLength(1);
 });
 
@@ -192,7 +193,7 @@ test("all drain actions preserve API failure details and exit nonzero in both mo
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
       if (json)
-        expect(JSON.parse(result.stderr)).toEqual({
+        expect(parseJsonUnknown(result.stderr)).toEqual({
           error: "unavailable",
           hint: "try later",
           status: 503,
@@ -208,7 +209,7 @@ test("drain invalid JSON responses fail without success output", async () => {
   const result = await run(["drain", "enable", "--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(typeof JSON.parse(result.stderr).error).toBe("string");
+  expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   expect(requests).toHaveLength(1);
 });
 
@@ -229,7 +230,7 @@ test("backup makes one authenticated POST and preserves server metadata in both 
     });
   }
   expect(requests).toEqual(
-    Array(3).fill({
+    Array<(typeof requests)[number]>(3).fill({
       path: "/api/server/backup",
       method: "POST",
       auth: "Bearer test-key",
@@ -249,7 +250,7 @@ test("backup rejects extra arguments and drain options before any request", asyn
     const result = await run(["backup", ...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   expect(requests).toEqual([]);
 });
@@ -270,7 +271,7 @@ test("backup HTTP failure preserves details with no automatic retry", async () =
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
     if (json)
-      expect(JSON.parse(result.stderr)).toEqual({
+      expect(parseJsonUnknown(result.stderr)).toEqual({
         error: "disk full",
         code: "ENOSPC",
         status: 500,
@@ -300,7 +301,7 @@ test("backup rejects malformed success metadata instead of claiming a snapshot",
     const result = await run(["backup", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain("outcome unknown");
+    expect(parseJsonRecord(result.stderr).error).toContain("outcome unknown");
   }
   expect(requests).toHaveLength(invalid.length);
   response = () => Response.json(null);
@@ -315,6 +316,6 @@ test("backup invalid JSON fails without output or retry", async () => {
   const result = await run(["backup", "--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(typeof JSON.parse(result.stderr).error).toBe("string");
+  expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   expect(requests).toHaveLength(1);
 });

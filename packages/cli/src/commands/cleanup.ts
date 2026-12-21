@@ -24,7 +24,13 @@ function isBytes(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-function isPlanCandidate(value: unknown): boolean {
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isPlanCandidate(
+  value: unknown,
+): value is Record<string, unknown> & { reclaimable_bytes: number } {
   if (!isRecord(value) || !isBytes(value.reclaimable_bytes)) return false;
   if (value.category === "build_cache") return value.label === "caution";
   return (
@@ -56,7 +62,8 @@ export async function cleanupCommand(
   const positional: string[] = [];
   let file: string | undefined;
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i] as string;
+    const arg = args[i];
+    if (arg === undefined) continue;
     if (arg === "--json") continue;
     if (arg === "--file") {
       if (file !== undefined) return fail("--file may be used only once");
@@ -110,15 +117,19 @@ export async function cleanupCommand(
   if (!response.ok) return 1;
   const value = response.value;
   if (verb === "plan") {
+    const candidates =
+      isRecord(value) && Array.isArray(value.candidates)
+        ? value.candidates.filter(isPlanCandidate)
+        : [];
     if (
       !isRecord(value) ||
       !Array.isArray(value.candidates) ||
-      !value.candidates.every(isPlanCandidate) ||
+      candidates.length !== value.candidates.length ||
       !isBytes(value.total_reclaimable_bytes) ||
       value.total_reclaimable_bytes !==
-        value.candidates.reduce(
-          (sum: number, candidate: Record<string, unknown>) =>
-            sum + (candidate.reclaimable_bytes as number),
+        candidates.reduce(
+          (sum: number, candidate: { reclaimable_bytes: number }) =>
+            sum + candidate.reclaimable_bytes,
           0,
         )
     )
@@ -128,8 +139,7 @@ export async function cleanupCommand(
   }
   if (
     !isRecord(value) ||
-    !Number.isSafeInteger(value.audit_id) ||
-    (value.audit_id as number) <= 0 ||
+    !isPositiveInteger(value.audit_id) ||
     !isBytes(value.total_reclaimed_bytes) ||
     !Array.isArray(value.results) ||
     value.results.length !== candidates.length ||
@@ -148,7 +158,8 @@ export async function cleanupCommand(
     }) ||
     value.total_reclaimed_bytes !==
       value.results.reduce(
-        (sum: number, result: Record<string, unknown>) => sum + (result.reclaimed_bytes as number),
+        (sum: number, result: Record<string, unknown>) =>
+          sum + (isBytes(result.reclaimed_bytes) ? result.reclaimed_bytes : 0),
         0,
       )
   ) {
@@ -156,6 +167,7 @@ export async function cleanupCommand(
       "Invalid cleanup execute response; outcome unknown. Partial deletion may have occurred. Inspect the server before retrying.",
     );
   }
+  const results = value.results.filter(isRecord);
   output.stdout(`${JSON.stringify(value, null, json ? undefined : 2)}\n`);
-  return value.results.some((result: Record<string, unknown>) => result.error !== null) ? 1 : 0;
+  return results.some((result) => result.error !== null) ? 1 : 0;
 }

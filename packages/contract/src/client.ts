@@ -1,3 +1,10 @@
+declare global {
+  interface Body {
+    json(): Promise<ReturnType<typeof JSON.parse>>;
+    json<T>(): Promise<T>;
+  }
+}
+
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export type MoorApiClientOptions = {
@@ -7,10 +14,10 @@ export type MoorApiClientOptions = {
 };
 
 export type MoorApiClient = {
-  get: <T = unknown>(path: string, init?: RequestInit) => Promise<T>;
-  post: <T = unknown>(path: string, body?: unknown, init?: RequestInit) => Promise<T>;
-  put: <T = unknown>(path: string, body: unknown, init?: RequestInit) => Promise<T>;
-  delete: <T = unknown>(path: string, init?: RequestInit) => Promise<T>;
+  get: <T = unknown>(path: string, init?: RequestInit) => Promise<T | undefined>;
+  post: <T = unknown>(path: string, body?: unknown, init?: RequestInit) => Promise<T | undefined>;
+  put: <T = unknown>(path: string, body: unknown, init?: RequestInit) => Promise<T | undefined>;
+  delete: <T = unknown>(path: string, init?: RequestInit) => Promise<T | undefined>;
 };
 
 export class MoorApiError extends Error {
@@ -30,7 +37,12 @@ export function createMoorApiClient(options: MoorApiClientOptions): MoorApiClien
   const apiKey = options.apiKey;
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
-  async function request<T>(method: string, path: string, body?: unknown, init?: RequestInit) {
+  async function request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    init?: RequestInit,
+  ): Promise<T | undefined> {
     const hasBody = body !== undefined;
     const headers = new Headers(init?.headers);
     headers.set("Authorization", `Bearer ${apiKey}`);
@@ -49,8 +61,8 @@ export function createMoorApiClient(options: MoorApiClientOptions): MoorApiClien
       throw new MoorApiError(res.status, parseErrorMessage(text, res.status), text);
     }
 
-    if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    if (res.status === 204) return undefined;
+    return await res.json<T>();
   }
 
   return {
@@ -77,7 +89,7 @@ function joinUrl(baseUrl: string, path: string): string {
 export function parseErrorMessage(body: string, status: number): string {
   if (body) {
     try {
-      const parsed = JSON.parse(body) as unknown;
+      const parsed: unknown = JSON.parse(body);
       if (isJsonObject(parsed) && "error" in parsed) {
         const error = parsed.error;
         if (typeof error === "string") return error;

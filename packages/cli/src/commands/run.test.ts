@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -35,7 +36,7 @@ test("run stop rejects read options, extra arguments, and invalid IDs before req
       const result = await run(["stop", ...args, "--json"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(typeof JSON.parse(result.stderr).error).toBe("string");
+      expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     }
     expect(calls).toEqual([]);
   });
@@ -53,7 +54,7 @@ test("run stop preserves HTTP failure details on stderr without retrying", async
         const result = await run(["stop", "11", "--json"]);
         expect(result.exitCode).toBe(1);
         expect(result.stdout).toBe("");
-        expect(JSON.parse(result.stderr)).toMatchObject({ ...payload, status });
+        expect(parseJsonUnknown(result.stderr)).toMatchObject({ ...payload, status });
         expect(calls).toHaveLength(1);
       },
       payload,
@@ -73,7 +74,7 @@ test("run stop rejects malformed success without retrying an uncertain cancellat
       const result = await run(["stop", "11", "--json"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr).error).toContain("cancellation outcome is unknown");
+      expect(parseJsonRecord(result.stderr).error).toContain("cancellation outcome is unknown");
       expect(calls).toHaveLength(1);
     }, payload);
   }
@@ -96,7 +97,7 @@ async function fixture(
         method: req.method,
         path: url.pathname + url.search,
         auth: req.headers.get("Authorization"),
-        ...(req.method === "POST" ? { body: await req.json() } : {}),
+        ...(req.method === "POST" ? { body: await req.json<unknown>() } : {}),
       });
       if (url.pathname === "/api/projects")
         return Response.json([
@@ -154,7 +155,7 @@ test("run list requests paginated summaries with auth and exact-name precedence"
     const result = await run(["list", "--page", "2", "7", "--json"]);
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe("");
-    expect(JSON.parse(result.stdout)).toEqual({
+    expect(parseJsonUnknown(result.stdout)).toEqual({
       runs: [
         {
           id: 11,
@@ -182,7 +183,7 @@ test("run get preserves failed run metadata and trims UTF-8 output without corru
     const result = await run(["get", "0011", "--tail-bytes", "4", "--json"]);
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe("");
-    expect(JSON.parse(result.stdout)).toEqual({
+    expect(parseJsonUnknown(result.stdout)).toEqual({
       id: 11,
       exit_code: 3,
       stdout: "XYZ",
@@ -194,7 +195,7 @@ test("run get preserves failed run metadata and trims UTF-8 output without corru
     });
     expect(calls).toEqual([{ method: "GET", path: "/api/runs/11", auth: "Bearer test-key" }]);
     const metadata = await run(["get", "11", "--tail-bytes", "0", "--json"]);
-    expect(JSON.parse(metadata.stdout).stdout).toBe("");
+    expect(parseJsonRecord(metadata.stdout).stdout).toBe("");
   });
 });
 test("run get defaults to a bounded tail", async () => {
@@ -202,7 +203,8 @@ test("run get defaults to a bounded tail", async () => {
     async (run) => {
       const result = await run(["get", "11", "--json"]);
       expect(result.exitCode).toBe(0);
-      const body = JSON.parse(result.stdout);
+      const body = parseJsonRecord(result.stdout);
+      if (typeof body.stdout !== "string") throw new Error("expected stdout");
       expect(body.stdout.length).toBe(8192);
       expect(body.stdout_total_bytes).toBe(9000);
       expect(body.stdout_truncated).toBe(true);
@@ -229,7 +231,7 @@ for (const args of [
       const result = await run([...args, "--json"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(typeof JSON.parse(result.stderr).error).toBe("string");
+      expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
       expect(calls).toEqual([]);
     });
   });
@@ -238,12 +240,12 @@ test("run missing project and missing run fail with structured errors", async ()
   await fixture(async (run, calls) => {
     const project = await run(["list", "missing", "--json"]);
     expect(project.exitCode).toBe(1);
-    expect(JSON.parse(project.stderr).error).toContain("not found");
+    expect(parseJsonRecord(project.stderr).error).toContain("not found");
     expect(calls.length).toBe(1);
     const detail = await run(["get", "99", "--json"]);
     expect(detail.exitCode).toBe(1);
     expect(detail.stdout).toBe("");
-    expect(JSON.parse(detail.stderr)).toEqual({ error: "Not found", status: 404 });
+    expect(parseJsonUnknown(detail.stderr)).toEqual({ error: "Not found", status: 404 });
   });
 });
 test("run uses shared HTTP error protocol", async () => {
@@ -269,7 +271,7 @@ test("run rejects malformed responses", async () => {
       const result = await run([...args, "--json"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr).error).toContain("Invalid run");
+      expect(parseJsonRecord(result.stderr).error).toContain("Invalid run");
     }
   }, null);
 });

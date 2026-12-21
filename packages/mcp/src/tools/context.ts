@@ -1,10 +1,34 @@
 import type { DeploySummary, Project } from "../../../contract/src/index";
+import type {
+  RegisteredTool,
+  StandardSchemaWithJSON,
+  ToolAnnotations,
+  ToolCallback,
+} from "@modelcontextprotocol/server";
+
+export type ToolServer = {
+  registerTool<
+    OutputArgs extends StandardSchemaWithJSON,
+    InputArgs extends StandardSchemaWithJSON | undefined = undefined,
+  >(
+    name: string,
+    config: {
+      title?: string;
+      description?: string;
+      inputSchema?: InputArgs;
+      outputSchema?: OutputArgs;
+      annotations?: ToolAnnotations;
+      _meta?: Record<string, unknown>;
+    },
+    handler: ToolCallback<InputArgs>,
+  ): RegisteredTool;
+};
 
 export type ApiResponseClient = {
-  get(path: string): Promise<Response>;
-  post(path: string, body?: unknown): Promise<Response>;
-  put(path: string, body: unknown): Promise<Response>;
-  delete(path: string): Promise<Response>;
+  get(this: void, path: string): Promise<Response>;
+  post(this: void, path: string, body?: unknown): Promise<Response>;
+  put(this: void, path: string, body: unknown): Promise<Response>;
+  delete(this: void, path: string): Promise<Response>;
 };
 
 export type SseReadResult = {
@@ -16,7 +40,7 @@ export type SseReadResult = {
 
 export type ToolContext = {
   apiResponse: ApiResponseClient;
-  resolveProject(name: string): Promise<Project>;
-  readErrorMessage(res: Response): Promise<string>;
-  readSSE(res: Response): Promise<SseReadResult>;
+  resolveProject(this: void, name: string): Promise<Project>;
+  readErrorMessage(this: void, res: Response): Promise<string>;
+  readSSE(this: void, res: Response): Promise<SseReadResult>;
 };

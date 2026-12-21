@@ -1,3 +1,4 @@
+import { writeError } from "./log";
 import {
   createMoorApiClient,
   type FetchLike,
@@ -20,9 +21,7 @@ function getConfig() {
   try {
     return resolveConfig();
   } catch (error) {
-    console.error(
-      `Error: ${error instanceof Error ? error.message : "Invalid client configuration"}`,
-    );
+    writeError(`Error: ${error instanceof Error ? error.message : "Invalid client configuration"}`);
     process.exit(1);
   }
 }
@@ -89,7 +88,10 @@ export async function readErrorMessage(res: Response): Promise<string> {
   return parseErrorMessage(text, res.status);
 }
 
-export function findProject(projects: Project[], selector: string): Project | undefined {
+export function findProject<T extends Pick<Project, "id" | "name">>(
+  projects: T[],
+  selector: string,
+): T | undefined {
   const selectorId = /^\d+$/.test(selector) ? Number(selector) : undefined;
   return (
     projects.find((project) => project.name === selector) ??
@@ -135,7 +137,6 @@ export async function streamSSE(
         else if (event === "done" && typeof data === "string") handlers.onDone?.(data);
         currentEvent = "";
       }
-      // Ignore keepalive comments starting with ":"
     }
   }
 }

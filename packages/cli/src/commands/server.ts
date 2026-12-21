@@ -53,7 +53,8 @@ export async function serverCommand(
     return 1;
   };
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i] as string;
+    const arg = args[i];
+    if (arg === undefined) continue;
     if (arg === "--json") continue;
     if (arg === "--reason" || arg === "--ttl-minutes") {
       if (seen.has(arg)) return fail(`Duplicate option: ${arg}`);
@@ -115,7 +116,7 @@ export async function serverCommand(
 
 function isBackupResult(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const fields = value as Record<string, unknown>;
+  const fields = Object.fromEntries(Object.entries(value));
   return (
     typeof fields.path === "string" &&
     fields.path.trim().length > 0 &&

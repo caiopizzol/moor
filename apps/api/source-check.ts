@@ -1,27 +1,3 @@
-// Orchestration for /api/server/source-credentials/check.
-//
-// Stable resolution rules:
-//
-//   With source_credential_id:
-//     - Test exactly that credential. Never substitute.
-//     - Reject when the credential's hostname does not match the URL's
-//       (so the secret never goes to the wrong server).
-//
-//   Without source_credential_id:
-//     - Try anonymous first. If the URL is reachable without auth,
-//       return reachable:true with default_branch and head_sha.
-//     - If anonymous fails: look up host candidates.
-//         0 candidates  → source_credential_required
-//         1 candidate   → test it; return result + auto_selected_credential_id
-//         2+ candidates → source_credential_ambiguous with the list
-//
-// Branch handling: when `branch` is provided, query `refs/heads/<branch>`
-// directly. A successful exit with no matching ref ⇒ branch_not_found.
-//
-// Side effect: any credentialed test calls recordCheckResult so the
-// credential's last_checked_at / last_check_status / state stay current.
-// A failed check on an active credential flips it to failed.
-
 import {
   type LsRemoteRequest,
   type LsRemoteRunResult,
@@ -126,15 +102,6 @@ async function testCredential(
   branch: string | undefined,
   stored: StoredCredential,
 ): Promise<CheckResult> {
-  // Both active and failed credentials are testable. Recovery flow:
-  //   1. credential's last check failed → state=failed
-  //   2. operator rotates via PUT secret (state stays failed)
-  //   3. operator calls _check → if it passes now, state flips active
-  // Without this, a failed credential would be unrecoverable through
-  // the API (the operator would have to delete/recreate or touch the
-  // DB directly). Future states like 'pending' or 'revoked' would
-  // keep the credential_not_active guard.
-
   const ref = branch ? `refs/heads/${branch}` : undefined;
   const run = await runner({
     url: parsed.httpsCloneUrl,
@@ -143,9 +110,6 @@ async function testCredential(
   });
   const parsedOut = parseLsRemoteOutput(run, { ref, hasCredential: true });
 
-  // Side effect: record check result and update state in both
-  // directions. Success → active (recovers a failed credential).
-  // Failure → failed (marks an active credential as stale).
   const status = parsedOut.ok ? "ok" : parsedOut.code;
   const newState: CredentialState = parsedOut.ok ? "active" : "failed";
   recordCheckResult(stored.id, { status, state: newState });
@@ -199,7 +163,6 @@ export async function performCheck(
     return testCredential(runner, parsed, req.branch, stored);
   }
 
-  // Resolve path: anonymous first.
   const ref = req.branch ? `refs/heads/${req.branch}` : undefined;
   const anonRun = await runner({ url: parsed.httpsCloneUrl, ref, credential: null });
   const anonParsed = parseLsRemoteOutput(anonRun, { ref, hasCredential: false });

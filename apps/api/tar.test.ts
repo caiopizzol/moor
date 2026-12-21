@@ -1,8 +1,3 @@
-// Unit tests for the POSIX ustar tar builder used to inject project files via
-// Docker's PUT /containers/{id}/archive endpoint. The header encoding has to be
-// exact (mode, size, checksum, magic) or Docker rejects the archive, so these
-// assertions pin the on-the-wire bytes.
-
 import { describe, expect, test } from "bun:test";
 import { buildTar, splitUstarName } from "./tar";
 
@@ -14,8 +9,6 @@ function field(buf: Uint8Array, offset: number, len: number): string {
   return new TextDecoder().decode(buf.slice(offset, end));
 }
 
-/** Recompute the ustar header checksum (chksum field counted as spaces) and
- *  compare against the value stored in the header. */
 function checksumValid(header: Uint8Array): boolean {
   const stored = Number.parseInt(field(header, 148, 8), 8);
   let sum = 0;
@@ -29,21 +22,18 @@ describe("buildTar", () => {
   test("single regular-file entry: header fields, padding, end-of-archive", () => {
     const tar = buildTar([{ name: "hello.txt", content: "hi", mode: 0o644 }]);
 
-    // header(512) + body padded to 512 + two zero end blocks(1024)
     expect(tar.length).toBe(BLOCK * 4);
 
     expect(field(tar, 0, 100)).toBe("hello.txt");
     expect(Number.parseInt(field(tar, 100, 8), 8)).toBe(0o644);
-    expect(Number.parseInt(field(tar, 124, 12), 8)).toBe(2); // size = "hi"
-    expect(tar[156]).toBe(0x30); // typeflag '0' = regular file
+    expect(Number.parseInt(field(tar, 124, 12), 8)).toBe(2);
+    expect(tar[156]).toBe(0x30);
     expect(field(tar, 257, 6)).toBe("ustar");
     expect(checksumValid(tar.slice(0, BLOCK))).toBe(true);
 
-    // body sits in the second block and is zero-padded
     expect(field(tar, BLOCK, 2)).toBe("hi");
     expect(tar[BLOCK + 2]).toBe(0);
 
-    // last two blocks are all zero (end-of-archive marker)
     expect(tar.slice(BLOCK * 2).every((b) => b === 0)).toBe(true);
   });
 
@@ -63,7 +53,7 @@ describe("buildTar", () => {
       { name: "a.conf", content: "AAAA", mode: 0o644 },
       { name: "b.key", content: "BB", mode: 0o600 },
     ]);
-    // 2 * (header + padded body) = 4 blocks, + end(1024) = 2 blocks → 6*512
+
     expect(tar.length).toBe(BLOCK * 6);
     expect(field(tar, 0, 100)).toBe("a.conf");
     expect(field(tar, BLOCK * 2, 100)).toBe("b.key");
@@ -72,7 +62,7 @@ describe("buildTar", () => {
 
   test("body exactly one block long gets no extra padding", () => {
     const tar = buildTar([{ name: "x", content: "z".repeat(BLOCK), mode: 0o644 }]);
-    // header + exactly one body block + end(1024)
+
     expect(tar.length).toBe(BLOCK * 4);
   });
 

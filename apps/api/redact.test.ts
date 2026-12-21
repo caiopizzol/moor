@@ -67,7 +67,7 @@ describe("serializeProject", () => {
   test("returns the same reference when there is nothing to redact", () => {
     const row = { id: 1, name: "foo", github_url: "https://github.com/o/r" };
     const out = serializeProject(row);
-    expect(out).toBe(row); // identity: no allocation when no change
+    expect(out).toBe(row);
   });
 
   test("passes through null github_url", () => {
@@ -88,9 +88,9 @@ describe("redactDockerBuildPath", () => {
     const redacted = redactDockerBuildPath(path);
     expect(redacted).not.toContain("TOKEN_AAAA");
     expect(redacted).not.toContain("x-access-token");
-    // The branch fragment must survive.
+
     expect(decodeURIComponent(redacted)).toContain("#main");
-    // Sibling query params must be preserved.
+
     const redactedParams = new URLSearchParams(redacted.split("?")[1]);
     expect(redactedParams.get("t")).toBe("moor/o:latest");
     expect(redactedParams.get("dockerfile")).toBe("Dockerfile");
@@ -206,20 +206,17 @@ describe("redactCredentialsInText", () => {
   });
 
   test("URL immediately followed by colon (not part of credentials)", () => {
-    // "https://host:port" without user/pass is a port; must not be touched.
     expect(redactCredentialsInText("connecting to https://github.com:443/owner")).toBe(
       "connecting to https://github.com:443/owner",
     );
   });
 
   test("URL with only colon (empty username) - empty userinfo, still redact", () => {
-    // ":token@host" is rare but valid syntactically; redact to be safe.
     const after = redactCredentialsInText("see https://:token@host/path");
     expect(after.includes("token")).toBe(false);
   });
 
   test("URL with @ in the path (no userinfo) is left alone", () => {
-    // "https://host/path@v1" has no userinfo - no @ before the first slash.
     expect(redactCredentialsInText("see https://github.com/owner/repo@v1")).toBe(
       "see https://github.com/owner/repo@v1",
     );

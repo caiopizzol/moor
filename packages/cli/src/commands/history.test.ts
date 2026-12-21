@@ -1,7 +1,3 @@
-// #133: regression test for the history arg parser. The original took the
-// first non-flag token as the project, so `--hours 1 fipe-pg` silently used
-// the hours value ("1") as the project. Parsing must be order-independent.
-
 import { describe, expect, test } from "bun:test";
 import { parseHistoryArgs } from "./history";
 
@@ -32,6 +28,6 @@ describe("parseHistoryArgs", () => {
     expect(parseHistoryArgs(["fipe-pg", "--hours", "0"]).error).toBeTruthy();
     expect(parseHistoryArgs(["fipe-pg", "--hours", "-3"]).error).toBeTruthy();
     expect(parseHistoryArgs(["fipe-pg", "--hours", "abc"]).error).toBeTruthy();
-    expect(parseHistoryArgs(["fipe-pg", "--hours"]).error).toBeTruthy(); // no value
+    expect(parseHistoryArgs(["fipe-pg", "--hours"]).error).toBeTruthy();
   });
 });

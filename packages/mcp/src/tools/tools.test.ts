@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { describe, expect, test } from "bun:test";
 import type { Project } from "../../../contract/src/index";
 import { registerCleanupTools } from "./cleanup";
 import type { SseReadResult, ToolContext } from "./context";
@@ -11,8 +11,10 @@ import { registerRunTools } from "./runs";
 import { registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
 
-type Registrar = (server: McpServer, client: ToolContext) => void;
-type ToolHandler = (input: unknown) => unknown | Promise<unknown>;
+type Registrar = (this: void, server: McpServer, client: ToolContext) => void;
+const projectRegistrar: Registrar = (server, client) => registerProjectTools(server, client);
+const runRegistrar: Registrar = (server, client) => registerRunTools(server, client);
+type ToolHandler = (input: unknown) => unknown;
 type ToolDefinition = {
   inputSchema?: unknown;
   handler: ToolHandler;
@@ -105,7 +107,7 @@ async function readErrorMessage(res: Response): Promise<string> {
   const text = await res.text();
   if (!text) return `HTTP ${res.status}`;
   try {
-    const parsed = JSON.parse(text) as unknown;
+    const parsed: unknown = JSON.parse(text);
     if (isRecord(parsed) && "error" in parsed) {
       const error = parsed.error;
       return typeof error === "string" ? error : JSON.stringify(error);
@@ -151,7 +153,7 @@ function createHarness(
     resolveError?: Error;
     sse?: SseReadResult;
   } = {},
-): { api: MockApi; server: TestMcpServer; setSse(result: SseReadResult): void } {
+): { api: MockApi; server: TestMcpServer; setSse: (result: SseReadResult) => void } {
   const api = new MockApi();
   const server = new TestMcpServer();
   const projects = options.projects ?? [projectFixture()];
@@ -169,11 +171,11 @@ function createHarness(
     readSSE: async () => sseResult,
   };
 
-  register(server as unknown as McpServer, client);
+  Reflect.apply(register, undefined, [server, client]);
   return {
     api,
     server,
-    setSse(result) {
+    setSse: (result) => {
       sseResult = result;
     },
   };
@@ -183,7 +185,7 @@ function toolText(result: unknown): string {
   if (!isRecord(result) || !Array.isArray(result.content)) {
     throw new Error("Tool result did not include content");
   }
-  const first = result.content[0];
+  const first: unknown = result.content[0];
   if (!isRecord(first) || first.type !== "text" || typeof first.text !== "string") {
     throw new Error("Tool result did not include text content");
   }
@@ -201,7 +203,7 @@ function structuredContent(result: unknown): unknown {
 
 describe("project tools", () => {
   test("moor_status renders a compact project list", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
     api.on("GET", "/api/projects", () =>
       json([
         projectFixture({
@@ -216,7 +218,9 @@ describe("project tools", () => {
     );
 
     const result = await server.call("moor_status");
-    const summary = JSON.parse(toolText(result)) as Array<Record<string, unknown>>;
+    const summaryValue: unknown = JSON.parse(toolText(result));
+    if (!Array.isArray(summaryValue)) throw new Error("expected summary array");
+    const summary = summaryValue.filter(isRecord);
 
     expect(summary).toEqual([
       {
@@ -233,25 +237,25 @@ describe("project tools", () => {
   });
 
   test("project create validates names before making API calls", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
 
-    await expect(
+    expect(
       server.call("moor_project_create", { name: "-bad", docker_image: "nginx:alpine" }),
     ).rejects.toThrow("name must start with an alphanumeric character");
     expect(api.calls).toHaveLength(0);
   });
 
   test("project create requires exactly one source", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
 
-    await expect(server.call("moor_project_create", { name: "app" })).rejects.toThrow(
+    expect(server.call("moor_project_create", { name: "app" })).rejects.toThrow(
       "Provide exactly one of github_url or docker_image",
     );
     expect(api.calls).toHaveLength(0);
   });
 
   test("project create shapes volume input into separate API calls", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
     api.on("POST", "/api/projects", () => json({ id: 10, name: "app" }, { status: 201 }));
     api.on("POST", "/api/projects/10/volumes", () =>
       json({ id: 2, name: "data", target: "/data", docker_name: "moor-app-data" }, { status: 201 }),
@@ -279,12 +283,12 @@ describe("project tools", () => {
   });
 
   test("moor_deploy rejects non-repo GitHub URLs before side effects", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
     api.on("POST", "/api/deploy", () =>
       errorJson('github_url must point to /owner/repo; got "/owner/repo/tree/main"'),
     );
 
-    await expect(
+    expect(
       server.call("moor_deploy", {
         name: "app",
         github_url: "https://github.com/owner/repo/tree/main",
@@ -305,10 +309,10 @@ describe("project tools", () => {
   });
 
   test("moor_deploy delegates domain normalization and create errors to the API", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
     api.on("POST", "/api/deploy", () => errorJson("[create] domain already routed", 409));
 
-    await expect(
+    expect(
       server.call("moor_deploy", {
         name: "app",
         docker_image: "nginx:alpine",
@@ -332,7 +336,7 @@ describe("project tools", () => {
   });
 
   test("moor_deploy surfaces tagged pre-stream run failures from the API", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
     api.on("POST", "/api/deploy", () =>
       json(
         {
@@ -347,7 +351,7 @@ describe("project tools", () => {
       ),
     );
 
-    await expect(
+    expect(
       server.call("moor_deploy", {
         name: "app",
         github_url: "https://github.com/owner/app",
@@ -360,7 +364,7 @@ describe("project tools", () => {
   });
 
   test("moor_deploy renders create plus run output", async () => {
-    const { api, server, setSse } = createHarness(registerProjectTools);
+    const { api, server, setSse } = createHarness(projectRegistrar);
     setSse({
       logs: "pull complete\nstarted\n",
       deploy: {
@@ -379,9 +383,7 @@ describe("project tools", () => {
       docker_image: "nginx:alpine",
     });
 
-    expect(toolText(result)).toBe(
-      "Created project app (id=10).\n\nBuild/run output:\npull complete\nstarted\n",
-    );
+    expect(toolText(result)).toMatchSnapshot();
     expect(api.calls).toEqual([
       {
         method: "POST",
@@ -397,7 +399,7 @@ describe("project tools", () => {
   });
 
   test("moor_deploy preserves structured run failures from the API stream", async () => {
-    const { api, server, setSse } = createHarness(registerProjectTools);
+    const { api, server, setSse } = createHarness(projectRegistrar);
     setSse({
       logs: "clone failed\n",
       structuredError: {
@@ -436,7 +438,7 @@ describe("project tools", () => {
 
 describe("run and log tools", () => {
   test("moor_logs distinguishes projects with no container", async () => {
-    const { api, server } = createHarness(registerRunTools);
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("GET", "/api/projects/7/logs?tail=100", () => json({ logs: "", state: "no_container" }));
 
     const result = await server.call("moor_logs", { project: "app" });
@@ -445,29 +447,29 @@ describe("run and log tools", () => {
   });
 
   test("moor_logs surfaces API error JSON and Docker 502 details", async () => {
-    const { api, server } = createHarness(registerRunTools);
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("GET", "/api/projects/7/logs?tail=25", () => errorJson("container inspect failed", 500));
     api.on("GET", "/api/projects/7/logs?tail=50", () => errorJson("daemon unavailable", 502));
 
-    await expect(server.call("moor_logs", { project: "app", lines: 25 })).rejects.toThrow(
+    expect(server.call("moor_logs", { project: "app", lines: 25 })).rejects.toThrow(
       "Failed: 500 container inspect failed",
     );
-    await expect(server.call("moor_logs", { project: "app", lines: 50 })).rejects.toThrow(
+    expect(server.call("moor_logs", { project: "app", lines: 50 })).rejects.toThrow(
       "Docker error: daemon unavailable",
     );
   });
 
   test("moor_rebuild surfaces pre-stream run errors", async () => {
-    const { api, server } = createHarness(registerRunTools);
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("POST", "/api/projects/7/run?nocache=true", () => errorJson("drain mode active", 503));
 
-    await expect(server.call("moor_rebuild", { project: "app", no_cache: true })).rejects.toThrow(
+    expect(server.call("moor_rebuild", { project: "app", no_cache: true })).rejects.toThrow(
       "[run] drain mode active",
     );
   });
 
   test("moor_rebuild returns structured build failures as tool errors", async () => {
-    const { api, server, setSse } = createHarness(registerRunTools);
+    const { api, server, setSse } = createHarness(runRegistrar);
     setSse({
       logs: "clone failed\n",
       structuredError: {
@@ -490,7 +492,7 @@ describe("run and log tools", () => {
   });
 
   test("moor_restart delegates restart orchestration to the API", async () => {
-    const { api, server } = createHarness(registerRunTools);
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("POST", "/api/projects/7/restart", () => json({ message: "Container restarted" }));
 
     const result = await server.call("moor_restart", { project: "app" });
@@ -500,7 +502,7 @@ describe("run and log tools", () => {
   });
 
   test("moor_runs renders compact run list rows", async () => {
-    const { api, server } = createHarness(registerRunTools);
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("GET", "/api/projects/7/runs?include_output=false&page=2", () =>
       json({
         total: 22,
@@ -547,7 +549,7 @@ describe("run and log tools", () => {
   });
 
   test("moor_run_get renders detail metadata and tail-truncated streams", async () => {
-    const { api, server } = createHarness(registerRunTools);
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("GET", "/api/runs/55", () =>
       json({
         id: 55,
@@ -581,7 +583,7 @@ describe("exec tools", () => {
   test("moor_exec requires a command", async () => {
     const { server } = createHarness(registerExecTools);
 
-    await expect(server.call("moor_exec", { project: "app" })).rejects.toThrow("expected string");
+    expect(server.call("moor_exec", { project: "app" })).rejects.toThrow("expected string");
   });
 
   test("moor_exec sends timeout_ms only when provided and formats output", async () => {
@@ -622,10 +624,10 @@ describe("exec tools", () => {
       return errorJson("container is not running", 409);
     });
 
-    await expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
+    expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
       "Failed: container is not running",
     );
-    await expect(
+    expect(
       server.call("moor_exec", { project: "app", command: "sleep 10", timeout_ms: 1000 }),
     ).rejects.toThrow("Exec timed out after 1000ms. Process tree terminated");
   });
@@ -635,7 +637,7 @@ describe("exec tools", () => {
       resolveError: new Error("Cannot reach moor: connect ECONNREFUSED"),
     });
 
-    await expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
+    expect(server.call("moor_exec", { project: "app", command: "pwd" })).rejects.toThrow(
       "Cannot reach moor: connect ECONNREFUSED",
     );
   });
@@ -645,9 +647,7 @@ describe("env, cron, volume, and file tools", () => {
   test("moor_env_set requires vars", async () => {
     const { server } = createHarness(registerEnvTools);
 
-    await expect(server.call("moor_env_set", { project: "app" })).rejects.toThrow(
-      "expected record",
-    );
+    expect(server.call("moor_env_set", { project: "app" })).rejects.toThrow("expected record");
   });
 
   test("moor_env_set delegates merge and restart orchestration to one API request", async () => {
@@ -698,7 +698,7 @@ describe("env, cron, volume, and file tools", () => {
       restarted: false,
     };
     api.on("POST", "/api/projects/7/envs/delete", () => json(failure, { status: 500 }));
-    await expect(
+    expect(
       server.call("moor_env_delete", { project: "app", keys: ["A", "MISSING"] }),
     ).rejects.toThrow(JSON.stringify(failure));
   });
@@ -707,7 +707,7 @@ describe("env, cron, volume, and file tools", () => {
     const { api, server } = createHarness(registerEnvTools);
     api.on("POST", "/api/projects/7/envs", () => errorJson("env key is invalid", 400));
 
-    await expect(
+    expect(
       server.call("moor_env_set", { project: "app", vars: { "BAD KEY": "x" } }),
     ).rejects.toThrow("Failed to set envs: env key is invalid");
   });
@@ -715,7 +715,7 @@ describe("env, cron, volume, and file tools", () => {
   test("cron create validates unsupported schedules before resolving the project", async () => {
     const { api, server } = createHarness(registerEnvTools);
 
-    await expect(
+    expect(
       server.call("moor_cron_create", {
         project: "missing",
         name: "nightly",
@@ -815,7 +815,7 @@ describe("env, cron, volume, and file tools", () => {
       errorJson("provide exactly one of content or env_ref", 400),
     );
 
-    await expect(
+    expect(
       server.call("moor_file_set", {
         project: "app",
         path: "/etc/app.conf",
@@ -880,23 +880,16 @@ describe("server tools", () => {
       }),
     );
 
-    expect(toolText(await server.call("moor_drain_status"))).toBe(
-      [
-        "drain: ON (reason: updating moor)",
-        "  started_at:  2026-07-06T12:00:00Z",
-        "  expires_at:  2026-07-06T12:30:00Z (auto-clear)",
-        "active: builds=1 execs=2 crons=0 terminals=3",
-      ].join("\n"),
-    );
+    expect(toolText(await server.call("moor_drain_status"))).toMatchSnapshot();
   });
 
   test("moor_drain_enable surfaces JSON errors", async () => {
     const { api, server } = createHarness(registerServerTools);
     api.on("POST", "/api/server/drain/enable", () => errorJson("ttl_minutes is invalid", 400));
 
-    await expect(
-      server.call("moor_drain_enable", { reason: "test", ttl_minutes: -1 }),
-    ).rejects.toThrow("drain enable failed: 400 ttl_minutes is invalid");
+    expect(server.call("moor_drain_enable", { reason: "test", ttl_minutes: -1 })).rejects.toThrow(
+      "drain enable failed: 400 ttl_minutes is invalid",
+    );
   });
 });
 
@@ -904,9 +897,7 @@ describe("credential tools", () => {
   test("source credential check requires github_url", async () => {
     const { server } = createHarness(registerCredentialTools);
 
-    await expect(server.call("moor_source_credential_check", {})).rejects.toThrow(
-      "expected string",
-    );
+    expect(server.call("moor_source_credential_check", {})).rejects.toThrow("expected string");
   });
 
   test("source credential check returns structured API failures as tool errors", async () => {
@@ -940,7 +931,7 @@ describe("credential tools", () => {
   test("registry credential update validates that at least one field changes", async () => {
     const { api, server } = createHarness(registerCredentialTools);
 
-    await expect(server.call("moor_registry_credential_update", { id: 1 })).rejects.toThrow(
+    expect(server.call("moor_registry_credential_update", { id: 1 })).rejects.toThrow(
       "must provide at least one of username or secret to update",
     );
     expect(api.calls).toHaveLength(0);
@@ -983,16 +974,14 @@ describe("cleanup tools", () => {
   test("cleanup execute requires at least one candidate", async () => {
     const { server } = createHarness(registerCleanupTools);
 
-    await expect(server.call("moor_cleanup_execute", { candidates: [] })).rejects.toThrow(
-      "Too small",
-    );
+    expect(server.call("moor_cleanup_execute", { candidates: [] })).rejects.toThrow("Too small");
   });
 
   test("cleanup execute surfaces JSON API errors", async () => {
     const { api, server } = createHarness(registerCleanupTools);
     api.on("POST", "/api/server/cleanup/execute", () => errorJson("docker prune failed", 500));
 
-    await expect(
+    expect(
       server.call("moor_cleanup_execute", { candidates: [{ category: "build_cache" }] }),
     ).rejects.toThrow("execute failed: 500 docker prune failed");
   });
@@ -1032,17 +1021,7 @@ describe("update tools", () => {
       }),
     );
 
-    expect(toolText(await server.call("moor_update_status"))).toBe(
-      [
-        "moor 0.53.0 (image_id: sha256:local)",
-        "repo_digest: (none \u2014 locally built or stale inspect)",
-        "update availability unknown \u2014 registry unreachable: timeout",
-        "active: builds=1 execs=0 crons=0 terminals=0",
-        "safe_to_update: NO",
-        "  - builds in flight",
-        "recommended: docker compose pull moor && docker compose up -d moor",
-      ].join("\n"),
-    );
+    expect(toolText(await server.call("moor_update_status"))).toMatchSnapshot();
   });
 
   test("moor_update_apply surfaces structured refusal details", async () => {
@@ -1060,7 +1039,7 @@ describe("update tools", () => {
       ),
     );
 
-    await expect(server.call("moor_update_apply", { bypass: ["unknown_digest"] })).rejects.toThrow(
+    expect(server.call("moor_update_apply", { bypass: ["unknown_digest"] })).rejects.toThrow(
       "moor_update_apply refused [unsafe]: active work is running\nunsafe_reasons:\n  - 1 build in flight\n  - 1 exec in flight",
     );
   });

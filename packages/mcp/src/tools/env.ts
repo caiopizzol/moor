@@ -1,4 +1,3 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   CRON_TIMEOUT_MAX_MS,
@@ -7,8 +6,8 @@ import {
   type MergeEnvVarsResponse,
   validateCronSchedule,
 } from "../../../contract/src/index";
-import type { ToolContext } from "./context";
-export function registerEnvTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+export function registerEnvTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
@@ -24,10 +23,12 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const p = await resolveProject(project);
       const res = await apiResponse.get(`/api/projects/${p.id}/envs`);
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
-      const vars = (await res.json()) as { key: string; value: string }[];
+      const vars = await res.json<{ key: string; value: string }[]>();
       if (vars.length === 0)
         return { content: [{ type: "text", text: "No environment variables set." }] };
-      const text = vars.map((v) => `${v.key}=${v.value}`).join("\n");
+      const text = vars
+        .map((v: { key: string; value: string }) => `${v.key}=${v.value}`)
+        .join("\n");
       return { content: [{ type: "text", text }] };
     },
   );
@@ -49,7 +50,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const p = await resolveProject(project);
       const setRes = await apiResponse.post(`/api/projects/${p.id}/envs`, { vars });
       if (!setRes.ok) throw new Error(`Failed to set envs: ${await readErrorMessage(setRes)}`);
-      const result = (await setRes.json()) as MergeEnvVarsResponse;
+      const result = await setRes.json<MergeEnvVarsResponse>();
       const text = `Set ${result.updated_keys.join(", ")} on ${p.name}.${result.restarted ? " Container restarted." : ""}`;
 
       return { content: [{ type: "text", text }] };
@@ -87,7 +88,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
         ...(timeout_ms === undefined ? {} : { timeout_ms }),
       });
       if (!res.ok) throw new Error(`Failed to create cron: ${await readErrorMessage(res)}`);
-      const cron = await res.json();
+      const cron: unknown = await res.json<unknown>();
       return { content: [{ type: "text", text: JSON.stringify(cron, null, 2) }] };
     },
   );
@@ -123,7 +124,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }
       const res = await apiResponse.put(`/api/crons/${cron_id}`, body);
       if (!res.ok) throw new Error(`Failed to update cron: ${await readErrorMessage(res)}`);
-      const cron = await res.json();
+      const cron: unknown = await res.json<unknown>();
       return { content: [{ type: "text", text: JSON.stringify(cron, null, 2) }] };
     },
   );
@@ -140,8 +141,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
     async ({ cron_id }) => {
       const res = await apiResponse.delete(`/api/crons/${cron_id}`);
       if (!res.ok) throw new Error(`Failed to delete cron: ${await readErrorMessage(res)}`);
-      // API returns 204 whether or not the row existed; phrase the response so it
-      // doesn't claim a row was removed when it might already have been gone.
+
       return { content: [{ type: "text", text: `Deletion requested for cron ${cron_id}.` }] };
     },
   );
@@ -162,11 +162,9 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
         const text = await readErrorMessage(res);
         let message = text;
         try {
-          const parsed = JSON.parse(text) as unknown;
+          const parsed: unknown = JSON.parse(text);
           if (isJsonObject(parsed) && typeof parsed.error === "string") message = parsed.error;
-        } catch {
-          // Not JSON; use raw text
-        }
+        } catch {}
         throw new Error(message);
       }
       return { content: [{ type: "text", text: `Triggered cron ${cron_id}.` }] };
@@ -194,9 +192,9 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }
       const {
         deleted_keys: toDelete,
-        missing_keys: missing,
         restarted,
-      } = (await res.json()) as import("../../../contract/src/index").DeleteEnvVarsResponse;
+        missing_keys: missing,
+      } = await res.json<import("../../../contract/src/index").DeleteEnvVarsResponse>();
       let text = toDelete.length
         ? `Deleted ${toDelete.join(", ")} from ${p.name}.`
         : `No matching keys on ${p.name}.`;
@@ -222,17 +220,20 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const p = await resolveProject(project);
       const res = await apiResponse.get(`/api/projects/${p.id}/volumes`);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const rows = (await res.json()) as Array<{
-        id: number;
-        name: string;
-        target: string;
-        docker_name: string;
-      }>;
+      const rows = await res.json<
+        Array<{
+          id: number;
+          name: string;
+          target: string;
+          docker_name: string;
+        }>
+      >();
       if (rows.length === 0) {
         return { content: [{ type: "text", text: `No volumes attached to ${p.name}.` }] };
       }
       const lines = rows.map(
-        (v) => `id=${v.id}  name=${v.name}  target=${v.target}  docker_name=${v.docker_name}`,
+        (v: { id: number; name: string; target: string; docker_name: string }) =>
+          `id=${v.id}  name=${v.name}  target=${v.target}  docker_name=${v.docker_name}`,
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };
     },
@@ -260,12 +261,12 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const p = await resolveProject(project);
       const res = await apiResponse.post(`/api/projects/${p.id}/volumes`, { name, target });
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const created = (await res.json()) as {
+      const created = await res.json<{
         id: number;
         name: string;
         target: string;
         docker_name: string;
-      };
+      }>();
       return {
         content: [
           {
@@ -293,7 +294,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const res = await apiResponse.delete(`/api/projects/${p.id}/volumes/${volume_id}`);
       if (res.status === 404) throw new Error(`Volume ${volume_id} not found on project ${p.name}`);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const body = (await res.json()) as { docker_name: string; message: string };
+      const body = await res.json<{ docker_name: string; message: string }>();
       return { content: [{ type: "text", text: body.message }] };
     },
   );
@@ -328,21 +329,20 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
           ),
       }),
     },
-    async ({ project, path, content, env_ref, mode }) => {
+    async ({ project, path, content, env_ref }) => {
       const p = await resolveProject(project);
       const body: Record<string, unknown> = { path };
       if (content !== undefined) body.content = content;
       if (env_ref !== undefined) body.env_ref = env_ref;
-      if (mode !== undefined) body.mode = mode;
       const res = await apiResponse.post(`/api/projects/${p.id}/files`, body);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const saved = (await res.json()) as {
+      const saved = await res.json<{
         id: number;
         path: string;
         mode: string;
         source: string;
         env_ref: string | null;
-      };
+      }>();
       const verb = res.status === 201 ? "Added" : "Updated";
       return {
         content: [
@@ -369,18 +369,20 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const p = await resolveProject(project);
       const res = await apiResponse.get(`/api/projects/${p.id}/files`);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const rows = (await res.json()) as Array<{
-        id: number;
-        path: string;
-        mode: string;
-        source: string;
-        env_ref: string | null;
-      }>;
+      const rows = await res.json<
+        Array<{
+          id: number;
+          path: string;
+          mode: string;
+          source: string;
+          env_ref: string | null;
+        }>
+      >();
       if (rows.length === 0) {
         return { content: [{ type: "text", text: `No files configured for ${p.name}.` }] };
       }
       const lines = rows.map(
-        (f) =>
+        (f: { id: number; path: string; mode: string; source: string; env_ref: string | null }) =>
           `id=${f.id}  path=${f.path}  mode=${f.mode}  source=${f.source}${f.env_ref ? `  env_ref=${f.env_ref}` : ""}`,
       );
       return { content: [{ type: "text", text: lines.join("\n") }] };

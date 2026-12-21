@@ -1,10 +1,3 @@
-// Tests for #80 PR #1 compose-context discovery. The pure parsers
-// (parseLabels, parseConfigFiles, findDataMount, findDefaultNetwork,
-// buildContextFromInspect) are unit-tested directly. discoverComposeContext
-// is exercised with an injected SelfInspector — no Docker required.
-
-// MOOR_DB_PATH must be set before ../db.ts evaluates (compose-context.ts
-// reaches it through docker.ts).
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { describe, expect, test } from "bun:test";
@@ -69,8 +62,8 @@ describe("#80 PR #1 parseLabels", () => {
 
   test("each missing label is named in the error message", () => {
     for (const key of Object.values(REQUIRED_COMPOSE_LABELS)) {
-      const partial = { ...valid };
-      delete (partial as Record<string, string>)[key];
+      const partial: Record<string, string> = { ...valid };
+      delete partial[key];
       const r = parseLabels(partial);
       expect(r.ok).toBe(false);
       if (r.ok) continue;
@@ -130,7 +123,7 @@ describe("#80 PR #1 parseLabels", () => {
     expect(r.error.reason).toBe("config_file_outside_working_dir");
     expect(r.error.message).toContain("/tmp/pin-040.yml");
     expect(r.error.message).toContain("working_dir");
-    // The message must point operators at the fix.
+
     expect(r.error.message).toContain("--force-recreate");
   });
 
@@ -149,7 +142,6 @@ describe("#80 PR #1 parseLabels", () => {
   });
 
   test("#99: rejects a parent-escape attempt via relative ../", () => {
-    // Compose itself normally normalizes paths, but defense-in-depth.
     const r = parseLabels({
       ...valid,
       [REQUIRED_COMPOSE_LABELS.configFiles]: "../etc/compose.yml",
@@ -266,7 +258,7 @@ describe("#80 PR #1/#4 findDefaultNetwork", () => {
     const r = findDefaultNetwork({ alpha: {}, beta_default: {} });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.name).toBe("alpha"); // no project → first key, NOT beta_default
+    expect(r.name).toBe("alpha");
   });
 });
 

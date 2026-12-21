@@ -1,3 +1,4 @@
+import { parseJsonUnknown } from "../test-json";
 import { afterEach, describe, expect, test } from "bun:test";
 import { envCommand, parseEnvListArgs, parseEnvSetArgs } from "./env";
 
@@ -6,7 +7,7 @@ const originalMoorUrl = process.env.MOOR_URL;
 const originalMoorApiKey = process.env.MOOR_API_KEY;
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  Object.assign(globalThis, { fetch: originalFetch });
   restoreEnv("MOOR_URL", originalMoorUrl);
   restoreEnv("MOOR_API_KEY", originalMoorApiKey);
 });
@@ -45,10 +46,12 @@ describe("env list command", () => {
   test("shows subcommand help without making a request", async () => {
     configureClientEnv();
     let fetchCalled = false;
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> => {
-      fetchCalled = true;
-      return Response.json([]);
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> => {
+        fetchCalled = true;
+        return Response.json([]);
+      },
+    });
     const capture = captureOutput();
 
     const exitCode = await envCommand(["list", "--help"], capture.output);
@@ -62,10 +65,12 @@ describe("env list command", () => {
   test("rejects extra arguments before making a request", async () => {
     configureClientEnv();
     let fetchCalled = false;
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> => {
-      fetchCalled = true;
-      return Response.json([]);
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> => {
+        fetchCalled = true;
+        return Response.json([]);
+      },
+    });
     const capture = captureOutput();
 
     const exitCode = await envCommand(["list", "app", "extra", "--json"], capture.output);
@@ -82,17 +87,19 @@ describe("env list command", () => {
       { id: 1, project_id: 7, key: "A", value: "1" },
       { id: 2, project_id: 7, key: "TOKEN", value: "secret" },
     ];
-    globalThis.fetch = (async (input: string | URL | Request): Promise<Response> => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      return url.pathname === "/api/projects"
-        ? Response.json([{ id: 7, name: "app", status: "running" }])
-        : Response.json(variables);
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request): Promise<Response> => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        return url.pathname === "/api/projects"
+          ? Response.json([{ id: 7, name: "app", status: "running" }])
+          : Response.json(variables);
+      },
+    });
     const jsonCapture = captureOutput();
     const humanCapture = captureOutput();
 
     expect(await envCommand(["list", "app", "--json"], jsonCapture.output)).toBe(0);
-    expect(JSON.parse(jsonCapture.stdout.join(""))).toEqual(variables);
+    expect(parseJsonUnknown(jsonCapture.stdout.join(""))).toEqual(variables);
     expect(jsonCapture.stderr).toEqual([]);
     expect(await envCommand(["list", "app"], humanCapture.output)).toBe(0);
     expect(humanCapture.stdout).toEqual(["A=1\n", "TOKEN=secret\n"]);
@@ -101,12 +108,14 @@ describe("env list command", () => {
 
   test("emits an empty JSON array instead of human prose", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (input: string | URL | Request): Promise<Response> => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      return url.pathname === "/api/projects"
-        ? Response.json([{ id: 7, name: "app", status: "running" }])
-        : Response.json([]);
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request): Promise<Response> => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        return url.pathname === "/api/projects"
+          ? Response.json([{ id: 7, name: "app", status: "running" }])
+          : Response.json([]);
+      },
+    });
     const capture = captureOutput();
 
     const exitCode = await envCommand(["list", "app", "--json"], capture.output);
@@ -118,23 +127,25 @@ describe("env list command", () => {
 
   test("returns a structured nonzero error when listing variables fails", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (input: string | URL | Request): Promise<Response> => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      if (url.pathname === "/api/projects") {
-        return Response.json([{ id: 7, name: "app", status: "running" }]);
-      }
-      return Response.json(
-        { error: "Docker unavailable", code: "docker_unavailable" },
-        { status: 503 },
-      );
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request): Promise<Response> => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        if (url.pathname === "/api/projects") {
+          return Response.json([{ id: 7, name: "app", status: "running" }]);
+        }
+        return Response.json(
+          { error: "Docker unavailable", code: "docker_unavailable" },
+          { status: 503 },
+        );
+      },
+    });
     const capture = captureOutput();
 
     const exitCode = await envCommand(["list", "app", "--json"], capture.output);
 
     expect(exitCode).toBe(1);
     expect(capture.stdout).toEqual([]);
-    expect(JSON.parse(capture.stderr.join(""))).toEqual({
+    expect(parseJsonUnknown(capture.stderr.join(""))).toEqual({
       error: "Docker unavailable",
       code: "docker_unavailable",
       status: 503,
@@ -170,22 +181,26 @@ describe("env set command", () => {
   test("preserves human KEY=VALUE syntax while using one mutation request", async () => {
     configureClientEnv();
     const calls: Array<{ method: string; path: string; body?: unknown }> = [];
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      const method = init?.method ?? "GET";
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      calls.push(
-        body === undefined ? { method, path: url.pathname } : { method, path: url.pathname, body },
-      );
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? parseJsonUnknown(init.body) : undefined;
+        calls.push(
+          body === undefined
+            ? { method, path: url.pathname }
+            : { method, path: url.pathname, body },
+        );
 
-      if (method === "GET" && url.pathname === "/api/projects") {
-        return Response.json([{ id: 7, name: "app", status: "running" }]);
-      }
-      if (method === "POST" && url.pathname === "/api/projects/7/envs") {
-        return Response.json({ updated_keys: ["B"], restarted: true });
-      }
-      throw new Error(`Unexpected request: ${method} ${url.pathname}`);
-    }) as typeof fetch;
+        if (method === "GET" && url.pathname === "/api/projects") {
+          return Response.json([{ id: 7, name: "app", status: "running" }]);
+        }
+        if (method === "POST" && url.pathname === "/api/projects/7/envs") {
+          return Response.json({ updated_keys: ["B"], restarted: true });
+        }
+        throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+      },
+    });
     const capture = captureOutput();
 
     const exitCode = await envCommand(["set", "app", "B=2"], capture.output);
@@ -202,15 +217,17 @@ describe("env set command", () => {
   test("reads JSON values outside argv and emits one JSON document", async () => {
     configureClientEnv();
     const calls: Array<{ path: string; body?: unknown }> = [];
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      calls.push(body === undefined ? { path: url.pathname } : { path: url.pathname, body });
-      if (url.pathname === "/api/projects") {
-        return Response.json([{ id: 7, name: "app", status: "stopped" }]);
-      }
-      return Response.json({ updated_keys: ["TOKEN"], restarted: false });
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        const body = typeof init?.body === "string" ? parseJsonUnknown(init.body) : undefined;
+        calls.push(body === undefined ? { path: url.pathname } : { path: url.pathname, body });
+        if (url.pathname === "/api/projects") {
+          return Response.json([{ id: 7, name: "app", status: "stopped" }]);
+        }
+        return Response.json({ updated_keys: ["TOKEN"], restarted: false });
+      },
+    });
     const readPaths: string[] = [];
     const capture = captureOutput(async (path) => {
       readPaths.push(path);
@@ -231,27 +248,29 @@ describe("env set command", () => {
 
   test("preserves partial-success fields in JSON errors", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (input: string | URL | Request): Promise<Response> => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      if (url.pathname === "/api/projects") {
-        return Response.json([{ id: 7, name: "app", status: "running" }]);
-      }
-      return Response.json(
-        {
-          error: "Environment variables were updated, but restart failed: daemon unavailable",
-          env_updated: true,
-          updated_keys: ["TOKEN"],
-        },
-        { status: 500 },
-      );
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request): Promise<Response> => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        if (url.pathname === "/api/projects") {
+          return Response.json([{ id: 7, name: "app", status: "running" }]);
+        }
+        return Response.json(
+          {
+            error: "Environment variables were updated, but restart failed: daemon unavailable",
+            env_updated: true,
+            updated_keys: ["TOKEN"],
+          },
+          { status: 500 },
+        );
+      },
+    });
     const capture = captureOutput(async () => '{"TOKEN":"secret-value"}');
 
     const exitCode = await envCommand(["set", "app", "--env-file", "-", "--json"], capture.output);
 
     expect(exitCode).toBe(1);
     expect(capture.stdout).toEqual([]);
-    expect(JSON.parse(capture.stderr.join(""))).toEqual({
+    expect(parseJsonUnknown(capture.stderr.join(""))).toEqual({
       error: "Environment variables were updated, but restart failed: daemon unavailable",
       env_updated: true,
       updated_keys: ["TOKEN"],
@@ -262,10 +281,12 @@ describe("env set command", () => {
   test("rejects invalid env JSON before resolving the project", async () => {
     configureClientEnv();
     let fetchCalled = false;
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> => {
-      fetchCalled = true;
-      return Response.json({});
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> => {
+        fetchCalled = true;
+        return Response.json({});
+      },
+    });
     const capture = captureOutput(async () => '{"PORT":3000}');
 
     const exitCode = await envCommand(

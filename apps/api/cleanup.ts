@@ -1,11 +1,4 @@
-// #54 v1: guarded Docker cleanup. Plan returns reclaim candidates;
-// execute re-validates each one against current Docker state and only
-// then runs the actual prune / delete. The two operations are stateless:
-// the caller passes the candidate list from `plan` back into `execute`
-// verbatim, and `execute` ignores every field except the identifiers
-// (`category` + `id` where applicable). No plan IDs, no TTLs.
-
-import db from "./db";
+import db, { requireRow } from "./db";
 import { SOCKET as SOCKET_PATH } from "./docker";
 import { parseSystemDf, type SystemDfResponse } from "./server-stats";
 
@@ -49,7 +42,6 @@ type ImageSummary = {
   Containers?: number;
 };
 
-/** Reject scope tokens we don't recognize. v1 is build_cache + dangling_image. */
 export function validateScope(input: unknown):
   | {
       ok: true;
@@ -61,21 +53,17 @@ export function validateScope(input: unknown):
   const out: CleanupScope[] = [];
   for (const item of input) {
     if (typeof item !== "string") return { ok: false, error: "scope items must be strings" };
-    if (!(SCOPES as readonly string[]).includes(item)) {
+    if (!isCleanupScope(item)) {
       return {
         ok: false,
         error: `unknown scope "${item}". v1 supports: ${SCOPES.join(", ")}`,
       };
     }
-    if (!out.includes(item as CleanupScope)) out.push(item as CleanupScope);
+    if (!out.includes(item)) out.push(item);
   }
   return { ok: true, value: out.length > 0 ? out : [...SCOPES] };
 }
 
-/** Strip caller-supplied metadata down to the identifying fields. The
- *  rest (reclaimable_bytes, repo_tags, label) is computed fresh at
- *  execute time so a stale or fabricated value can't reach the deletion
- *  code. */
 export function validateExecuteCandidates(input: unknown):
   | {
       ok: true;
@@ -93,7 +81,8 @@ export function validateExecuteCandidates(input: unknown):
   for (const raw of input) {
     if (!raw || typeof raw !== "object")
       return { ok: false, error: "each candidate must be an object" };
-    const c = raw as { category?: unknown; id?: unknown };
+    if (!isRecord(raw)) return { ok: false, error: "each candidate must be an object" };
+    const c = raw;
     if (c.category === "build_cache") {
       out.push({ category: "build_cache" });
       continue;
@@ -113,9 +102,14 @@ export function validateExecuteCandidates(input: unknown):
   return { ok: true, value: out };
 }
 
-/** Aggregate `/system/df` into the single build_cache plan row. Returns
- *  null when there's nothing safely reclaimable, so the plan response
- *  doesn't surface a candidate the caller can't actually act on. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCleanupScope(value: string): value is CleanupScope {
+  return value === "build_cache" || value === "dangling_image";
+}
+
 export function summarizeBuildCachePlan(df: SystemDfResponse): PlanCandidate | null {
   const summary = parseSystemDf(df).build_cache;
   if (summary.reclaimable_bytes <= 0) return null;
@@ -126,21 +120,6 @@ export function summarizeBuildCachePlan(df: SystemDfResponse): PlanCandidate | n
   };
 }
 
-/** Turn the dangling-image listing into per-ID plan candidates, excluding
- *  any image still referenced by a container (running OR stopped).
- *
- *  Production smoke showed that ~5–7% of plan candidates failed with
- *  HTTP 409 "image is being used by stopped container" — Docker refuses
- *  to delete an image whose metadata a stopped container still needs,
- *  unless `force=true` is set (which we deliberately don't use, since
- *  it would silently destroy that stopped-container record too).
- *
- *  `inUseImageIds` is the set of ImageIDs (full `sha256:...`) currently
- *  referenced by any container per `/containers/json?all=true`.
- *  Filtering here makes plan output match what execute can actually
- *  free, instead of surfacing predictable errors in every audit row.
- *  Container creation between plan and execute is still possible — the
- *  rare race-case 409 is handled in `executeDanglingImage`. */
 export function summarizeDanglingImagesPlan(
   images: ImageSummary[],
   inUseImageIds: ReadonlySet<string> = new Set(),
@@ -172,7 +151,7 @@ async function dockerJson<T>(path: string, init?: RequestInit): Promise<T> {
       `docker ${init?.method ?? "GET"} ${path} -> ${res.status}: ${await res.text()}`,
     );
   }
-  return (await res.json()) as T;
+  return await res.json<T>();
 }
 
 async function fetchSystemDf(): Promise<SystemDfResponse> {
@@ -184,11 +163,6 @@ async function fetchDanglingImages(): Promise<ImageSummary[]> {
   return dockerJson<ImageSummary[]>(`/v1.44/images/json?shared-size=true&filters=${q}`);
 }
 
-/** Build the set of ImageIDs referenced by *any* container — running or
- *  stopped. Docker's per-image `Containers` count is -1 by default and
- *  requires a separate flag (and even then is inconsistent across
- *  daemon versions), so we enumerate from /containers/json?all=true,
- *  which always populates `ImageID` reliably. */
 async function fetchContainerImageIds(): Promise<Set<string>> {
   const containers = await dockerJson<Array<{ ImageID?: string }>>(
     "/v1.44/containers/json?all=true",
@@ -218,8 +192,6 @@ export async function planCleanup(scope: CleanupScope[]): Promise<PlanResponse> 
   return { candidates, total_reclaimable_bytes };
 }
 
-/** Re-validate that an image ID is still in the current dangling set.
- *  Returns the unique reclaimable bytes if eligible, null otherwise. */
 async function revalidateDanglingImage(id: string): Promise<number | null> {
   const current = await fetchDanglingImages();
   const match = current.find((img) => img.Id === id);
@@ -254,14 +226,11 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
         category: "dangling_image",
         id,
         reclaimed_bytes: 0,
-        // Honest "no longer dangling" — the image may have been pulled,
-        // tagged, or removed between plan and execute.
+
         error: "no longer dangling at execute time; skipped",
       };
     }
-    // noprune=true is load-bearing. Without it, Docker also removes
-    // untagged parent images, which would silently reclaim more than the
-    // plan listed and break the "delete exactly the planned IDs" contract.
+
     const res = await fetch(
       `http://localhost/v1.44/images/${encodeURIComponent(id)}?noprune=true`,
       {
@@ -272,11 +241,7 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
     );
     if (!res.ok && res.status !== 404) {
       const body = await res.text();
-      // 409 with "being used" is the race case: a container appeared
-      // between plan and execute that now references the image (or a
-      // stopped container slipped past the plan-time filter). Label it
-      // honestly so the audit row distinguishes "container conflict"
-      // from real Docker failures.
+
       if (res.status === 409 && body.includes("is being used")) {
         return {
           category: "dangling_image",
@@ -292,8 +257,7 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
         error: `docker DELETE /images/${id} -> ${res.status}: ${body}`,
       };
     }
-    // 404 means it disappeared between revalidate and delete; treat as
-    // a no-op rather than failure. The audit row still records the row.
+
     return {
       category: "dangling_image",
       id,
@@ -323,15 +287,20 @@ export async function executeCleanup(candidates: ExecuteCandidate[]): Promise<Ex
 
   const total_reclaimed_bytes = results.reduce((s, r) => s + r.reclaimed_bytes, 0);
 
-  const inserted = db
-    .query(
-      `INSERT INTO cleanup_audit (candidates_json, results_json, reclaimed_bytes)
+  const inserted = requireRow(
+    db
+      .query<
+        {
+          id: number;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >(
+        `INSERT INTO cleanup_audit (candidates_json, results_json, reclaimed_bytes)
        VALUES (?, ?, ?)
        RETURNING id`,
-    )
-    .get(JSON.stringify(candidates), JSON.stringify(results), total_reclaimed_bytes) as {
-    id: number;
-  };
+      )
+      .get(JSON.stringify(candidates), JSON.stringify(results), total_reclaimed_bytes),
+  );
 
   return { audit_id: inserted.id, results, total_reclaimed_bytes };
 }

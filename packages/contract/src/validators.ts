@@ -1,6 +1,3 @@
-// Must stay in lockstep with the API's check (apps/api/github-url.ts): https only,
-// hostname exactly github.com or www.github.com. Anything looser passes client
-// validation but is rejected by the API at build time.
 export function validateGithubUrl(url: string): void {
   let parsed: URL;
   try {

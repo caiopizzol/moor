@@ -9,14 +9,8 @@ export type PortMapping = {
   protocol: string;
 };
 
-/** Host ports moor itself binds (see docker-compose.yml). Never allocate these
- *  to project containers, even though they aren't tracked in port_mappings. */
 const RESERVED_HOST_PORTS = new Set<number>([3000]);
 
-/**
- * Find an available host port starting from containerPort.
- * Checks port_mappings AND moor's own reserved bindings.
- */
 export function findAvailableHostPort(containerPort: number): number {
   let port = containerPort;
   for (let i = 0; i < 100; i++) {
@@ -31,11 +25,6 @@ export function findAvailableHostPort(containerPort: number): number {
   throw new Error(`No available host port found starting from ${containerPort}`);
 }
 
-/**
- * Auto-detect exposed ports from a Docker image and persist them.
- * Always re-detects on rebuild (force=true) to catch changed EXPOSE directives.
- * Returns the resulting port mappings.
- */
 export async function autoDetectPorts(
   projectId: number,
   imageTag: string,
@@ -46,7 +35,6 @@ export async function autoDetectPorts(
     if (existing.length > 0) return existing;
   }
 
-  // Clear old mappings before re-detecting
   db.query("DELETE FROM port_mappings WHERE project_id = ?").run(projectId);
 
   const exposedPorts = await getImageExposedPorts(imageTag);
@@ -59,9 +47,7 @@ export async function autoDetectPorts(
     try {
       const hostPort = findAvailableHostPort(containerPort);
       insert.run(projectId, hostPort, containerPort);
-    } catch {
-      // No available port — skip this mapping
-    }
+    } catch {}
   }
 
   return getProjectPorts(projectId);
@@ -69,8 +55,8 @@ export async function autoDetectPorts(
 
 export function getProjectPorts(projectId: number): PortMapping[] {
   return db
-    .query(
+    .query<PortMapping, import("bun:sqlite").SQLQueryBindings[]>(
       "SELECT id, project_id, host_port, container_port, protocol FROM port_mappings WHERE project_id = ? ORDER BY container_port",
     )
-    .all(projectId) as PortMapping[];
+    .all(projectId);
 }

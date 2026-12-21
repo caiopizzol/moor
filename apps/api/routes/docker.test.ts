@@ -1,15 +1,8 @@
-// Integration tests for #34 Phase A: timeout_ms validation on POST /exec.
-// Runs against an in-memory SQLite DB. Tests that exercise the "accept" path
-// inject a fake container_id so the request gets past the route's running-
-// container guard; the Docker call itself then fails at the engine layer
-// (which is fine — we're only verifying validation, not real exec behavior).
-// Live timing and kill semantics are verified manually post-deploy.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { handleDocker } = await import("./docker");
 
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
@@ -24,15 +17,17 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 async function errorMessage(res: Response): Promise<string> {
-  return ((await res.json()) as { error: string }).error;
+  return (await res.json<{ error: string }>()).error;
 }
 
 function insertProject(name: string): { id: number } {
-  return db
-    .query(
-      "INSERT INTO projects (name, docker_image, branch, dockerfile, restart_policy, status, container_id) VALUES (?, 'alpine:latest', 'main', 'Dockerfile', 'unless-stopped', 'running', 'fake-container-id') RETURNING id",
-    )
-    .get(name) as { id: number };
+  return requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, docker_image, branch, dockerfile, restart_policy, status, container_id) VALUES (?, 'alpine:latest', 'main', 'Dockerfile', 'unless-stopped', 'running', 'fake-container-id') RETURNING id",
+      )
+      .get(name),
+  );
 }
 
 describe("#34 POST /exec timeout_ms validation", () => {
@@ -81,8 +76,6 @@ describe("#34 POST /exec timeout_ms validation", () => {
   });
 
   test("accepts a valid timeout_ms and reaches the Docker layer", async () => {
-    // Container ID is fake; the request reaches dockerFetch and fails there.
-    // We only care that input validation passed (we got past the 400 path).
     const p = insertProject("e");
     const res = await call("POST", `/api/projects/${p.id}/exec`, {
       command: "echo hi",
@@ -110,42 +103,35 @@ describe("#34 POST /exec timeout_ms validation", () => {
     db.query(
       "INSERT INTO projects (name, docker_image, branch, dockerfile, restart_policy, status) VALUES ('stopped-p', 'alpine:latest', 'main', 'Dockerfile', 'unless-stopped', 'stopped')",
     ).run();
-    const row = db.query("SELECT id FROM projects WHERE name = 'stopped-p'").get() as {
-      id: number;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            id: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT id FROM projects WHERE name = 'stopped-p'")
+        .get(),
+    );
     const res = await call("POST", `/api/projects/${row.id}/exec`, {
       command: "echo hi",
       timeout_ms: 30_000,
     });
-    // #73: container_id is null → "no_container" → 400 with more
-    // specific wording. Previously this was "Container is not running"
-    // for both no-container and not-running cases; #73 distinguishes
-    // them (no_container=400, not_running=409 with live_status).
+
     expect(res.status).toBe(400);
     expect(await errorMessage(res)).toBe("Project has no container; build/start it first");
   });
 });
-
-// #74: deterministic tests. The flaky "missing or docker_error
-// depending on env" test was replaced with three layers:
-//  - getContainerLogs() called with an injected mock fetcher
-//  - buildLogsResponse() called with each fetch-result variant
-//  - the route end-to-end for no_container (no Docker required)
-//
-// This locks down the contract without depending on a real Docker
-// daemon and exercises every state path explicitly.
 
 const { getContainerLogs, parseDockerLogsBody } = await import("../docker");
 const { buildLogsResponse, buildErrorEvents, buildErrorResponse } = await import("./docker");
 
 function dockerFrame(text: string): Uint8Array {
   const bytes = new TextEncoder().encode(text);
-  // Allocate on a plain ArrayBuffer (not SharedArrayBuffer) so the
-  // resulting Uint8Array's `.buffer` is accepted by `new Response()`
-  // and Blob() across lib versions.
+
   const buf = new ArrayBuffer(8 + bytes.length);
   const frame = new Uint8Array(buf);
-  frame[0] = 1; // stdout
+  frame[0] = 1;
   frame[4] = (bytes.length >>> 24) & 0xff;
   frame[5] = (bytes.length >>> 16) & 0xff;
   frame[6] = (bytes.length >>> 8) & 0xff;
@@ -166,7 +152,7 @@ describe("#74 parseDockerLogsBody (pure)", () => {
     const body = dockerFrame("no timestamp\n");
     const parsed = parseDockerLogsBody(body, 42);
     expect(parsed.logs).toBe("no timestamp\n");
-    expect(parsed.lastTimestamp).toBe(42); // since fallback
+    expect(parsed.lastTimestamp).toBe(42);
   });
 });
 
@@ -174,11 +160,8 @@ describe("#74 getContainerLogs union — each branch via injected fetcher", () =
   test("ok branch returns { ok: true, logs, lastTimestamp }", async () => {
     const fetcher = async () => {
       const frame = dockerFrame("2026-05-24T10:00:00.000000000Z line\n");
-      // Blob accepts BlobPart, but the Uint8Array generic in some TS
-      // libs is ArrayBufferLike which isn't strictly BodyInit-compatible.
-      // Cast through unknown to satisfy the type without changing
-      // runtime behavior — Bun/Node accept Uint8Array at runtime.
-      return new Response(frame as unknown as BodyInit, { status: 200 });
+
+      return new Response(Buffer.from(frame), { status: 200 });
     };
     const result = await getContainerLogs("any", {}, fetcher);
     expect(result.ok).toBe(true);
@@ -228,12 +211,12 @@ describe("#74 buildLogsResponse — each state branch", () => {
 
   test("ok + live_status='error' → state='exited' (non-running counts as exited)", () => {
     const r = buildLogsResponse({ ok: true, logs: "x", lastTimestamp: 0 }, "error");
-    expect((r.body as { state: string }).state).toBe("exited");
+    expect(r.body.state).toBe("exited");
   });
 
   test("ok + live_status=null (reconciler hasn't ticked) → state='ok'", () => {
     const r = buildLogsResponse({ ok: true, logs: "x", lastTimestamp: 0 }, null);
-    expect((r.body as { state: string }).state).toBe("ok");
+    expect(r.body.state).toBe("ok");
   });
 
   test("missing → state='missing', 200, empty logs", () => {
@@ -260,12 +243,16 @@ describe("#74 GET /api/projects/:id/logs — end-to-end no_container path", () =
   });
 
   test("no container_id → state='no_container', empty logs, 200 (no Docker call)", async () => {
-    const p = db
-      .query("INSERT INTO projects (name, status) VALUES ('a', 'stopped') RETURNING id")
-      .get() as { id: number };
+    const p = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, status) VALUES ('a', 'stopped') RETURNING id",
+        )
+        .get(),
+    );
     const res = await call("GET", `/api/projects/${p.id}/logs`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { logs: string; lastTimestamp: number; state: string };
+    const body = await res.json<{ logs: string; lastTimestamp: number; state: string }>();
     expect(body).toEqual({ logs: "", lastTimestamp: 0, state: "no_container" });
   });
 });
@@ -281,11 +268,13 @@ describe("#112 build path credential resolution", () => {
     label: string,
     state: "active" | "failed" = "active",
   ): number {
-    const row = db
-      .query(
-        "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES (?, ?, 'x-access-token', 'ghp_a', ?) RETURNING id",
-      )
-      .get(hostname, label, state) as { id: number };
+    const row = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES (?, ?, 'x-access-token', 'ghp_a', ?) RETURNING id",
+        )
+        .get(hostname, label, state),
+    );
     return row.id;
   }
 
@@ -294,18 +283,27 @@ describe("#112 build path credential resolution", () => {
     source_credential_id: number | null = null,
     githubUrl = "https://github.com/owner/repo",
   ): number {
-    const row = db
-      .query(
-        "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy, status, source_credential_id) VALUES (?, ?, 'main', 'Dockerfile', 'unless-stopped', 'stopped', ?) RETURNING id",
-      )
-      .get(name, githubUrl, source_credential_id) as { id: number };
+    const row = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy, status, source_credential_id) VALUES (?, ?, 'main', 'Dockerfile', 'unless-stopped', 'stopped', ?) RETURNING id",
+        )
+        .get(name, githubUrl, source_credential_id),
+    );
     return row.id;
   }
 
   function statusOf(id: number): string {
-    const row = db.query("SELECT status FROM projects WHERE id = ?").get(id) as {
-      status: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            status: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT status FROM projects WHERE id = ?")
+        .get(id),
+    );
     return row.status;
   }
 
@@ -314,13 +312,20 @@ describe("#112 build path credential resolution", () => {
     const pId = makeGithubProject("p1", wrongHost);
     const res = await call("POST", `/api/projects/${pId}/build`);
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string };
+    const body = await res.json<{ code: string }>();
     expect(body.code).toBe("credential_host_mismatch");
-    // Side effect guard: status must still be 'stopped', no build_run row
+
     expect(statusOf(pId)).toBe("stopped");
-    const runCount = db.query("SELECT COUNT(*) as n FROM runs WHERE project_id = ?").get(pId) as {
-      n: number;
-    };
+    const runCount = requireRow(
+      db
+        .query<
+          {
+            n: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT COUNT(*) as n FROM runs WHERE project_id = ?")
+        .get(pId),
+    );
     expect(runCount.n).toBe(0);
   });
 
@@ -329,7 +334,7 @@ describe("#112 build path credential resolution", () => {
     const pId = makeGithubProject("p2", dead);
     const res = await call("POST", `/api/projects/${pId}/build`);
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string; state: string };
+    const body = await res.json<{ code: string; state: string }>();
     expect(body.code).toBe("credential_not_active");
     expect(body.state).toBe("failed");
     expect(statusOf(pId)).toBe("stopped");
@@ -340,7 +345,7 @@ describe("#112 build path credential resolution", () => {
     const pId = makeGithubProject("p-run-host", wrongHost);
     const res = await call("POST", `/api/projects/${pId}/run`);
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string };
+    const body = await res.json<{ code: string }>();
     expect(body.code).toBe("credential_host_mismatch");
     expect(statusOf(pId)).toBe("stopped");
   });
@@ -356,7 +361,7 @@ describe("#112 build path credential resolution", () => {
       const pId = makeGithubProject(`p-${name}`, wrongHost, githubUrl);
       const res = await call("POST", `/api/projects/${pId}/build`);
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { code: string; request_hostname: string };
+      const body = await res.json<{ code: string; request_hostname: string }>();
       expect(body.code).toBe("credential_host_mismatch");
       expect(body.request_hostname).toBe(requestHostname);
       expect(statusOf(pId)).toBe("stopped");
@@ -380,12 +385,12 @@ describe("#112 build path credential resolution", () => {
   });
 
   test("build and start action validation errors use the JSON error envelope", async () => {
-    const noGithubId = (
+    const noGithubId = requireRow(
       db
-        .query(
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
           "INSERT INTO projects (name, branch, dockerfile, restart_policy, status) VALUES ('p-no-github', 'main', 'Dockerfile', 'unless-stopped', 'stopped') RETURNING id",
         )
-        .get() as { id: number }
+        .get(),
     ).id;
     const buildRes = await call("POST", `/api/projects/${noGithubId}/build`);
     expect(buildRes.status).toBe(400);
@@ -398,17 +403,20 @@ describe("#112 build path credential resolution", () => {
   });
 
   test("invalid github_url (legacy migration edge) returns 400 BEFORE side effects", async () => {
-    // Project with a non-conformant URL slipping past earlier validation.
     db.query(
       "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy, status) VALUES ('p5', 'https://github.com/owner/repo?branch=main', 'main', 'Dockerfile', 'unless-stopped', 'stopped')",
     ).run();
-    const pId = (db.query("SELECT id FROM projects WHERE name = 'p5'").get() as { id: number }).id;
+    const pId = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id FROM projects WHERE name = 'p5'",
+        )
+        .get(),
+    ).id;
     const res = await call("POST", `/api/projects/${pId}/build`);
-    // ?branch=main makes parseRepoUrl reject (query string disallowed).
-    // The route URL validator only checks protocol and host; the resolver
-    // catches the repo-shape error before the build starts.
+
     expect(res.status).toBe(400);
-    const body = (await res.json()) as { code: string };
+    const body = await res.json<{ code: string }>();
     expect(body.code).toBe("invalid_url");
     expect(statusOf(pId)).toBe("stopped");
   });
@@ -421,7 +429,7 @@ describe("#119 build-failure classification (pure helpers)", () => {
       const res = buildErrorResponse(msg);
       expect(res.status).toBe(401);
       expect(res.headers.get("content-type") || "").toContain("application/json");
-      const body = (await res.json()) as { code: string; message: string };
+      const body = await res.json<{ code: string; message: string }>();
       expect(body.code).toBe("source_credential_required");
       expect(body.message).toBe(msg);
     });
@@ -467,9 +475,6 @@ describe("#119 build-failure classification (pure helpers)", () => {
     });
 
     test("structured-error precedes error so legacy consumers still terminate", () => {
-      // Order matters: an MCP/CLI consumer that already broke out of its
-      // read loop on event: error would miss a trailing structured-error.
-      // The new event has to come first to be observable.
       const events = buildErrorEvents("fatal: Authentication failed");
       const idxStructured = events.findIndex((e) => e.event === "structured-error");
       const idxError = events.findIndex((e) => e.event === "error");

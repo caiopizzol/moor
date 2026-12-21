@@ -2,8 +2,6 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { runMigrations } from "./db-migrations";
 
-// Tests set MOOR_DB_PATH=":memory:" to run against a transient SQLite DB without
-// touching the dev/prod file. Default path is unchanged for normal startup.
 const DB_PATH = process.env.MOOR_DB_PATH ?? join(import.meta.dir, "..", "..", "data", "moor.db");
 
 const db = new Database(DB_PATH, { create: true });
@@ -264,10 +262,6 @@ db.exec(`
   );
 `);
 
-// #34 Phase B: orphan sweep. On moor restart, the in-memory map of active runs
-// is lost — we can't kill or observe those processes anymore. Any exec_runs row
-// still in 'running' state is from a prior process and has no path back to a
-// terminal state, so mark it as error with an honest message.
 db.exec(`
   UPDATE exec_runs
   SET state = 'error',
@@ -276,25 +270,8 @@ db.exec(`
   WHERE state = 'running'
 `);
 
-// Schema migrations are versioned from the old pre-runner state. Existing
-// pre-versioning DBs report user_version=0 even when the former blind ALTER
-// blocks already added every column; each migration checks PRAGMA table_info
-// before ADD COLUMN, skips existing columns, and still records its version.
 runMigrations(db);
 
-// #65 orphan sweep for build/manual runs. cron_id IS NULL && finished_at
-// IS NULL means a build was in flight when moor crashed/restarted — the
-// in-memory tail buffer and SSE consumer are gone, so the row has no path
-// back to a terminal state. Mark it failed with an honest stderr note,
-// matching the #34 Phase B pattern for exec_runs. Cron runs follow a
-// different lifecycle (cron.ts owns its own sweep) and are excluded by
-// the cron_id IS NOT NULL guard.
-//
-// Force exit_code = 1 rather than COALESCE: an interrupted row has
-// terminal-unknown outcome, and preserving any earlier value would be
-// dishonest. The appended stderr note has to also bump
-// stderr_total_bytes — moor_runs reports bytes from total, and
-// reporting "0 B" while we just wrote a note would mislead.
 db.exec(`
   UPDATE runs
   SET finished_at = datetime('now'),
@@ -313,24 +290,6 @@ db.exec(`
   WHERE finished_at IS NULL AND cron_id IS NULL
 `);
 
-// Project observability history. Three additive tables, all keyed on the
-// project so "what happened to this project around this case?" can be answered
-// from stored evidence rather than a live snapshot.
-//
-// Design notes that are load-bearing:
-//  - resource samples store RAW Docker counters, not pre-rendered percentages.
-//    CPU is the cumulative cpu_total_ns / cpu_system_ns pair so query-time can
-//    average CPU across the inter-sample interval; network/block are cumulative
-//    since container start, so query-time computes deltas/rates. Both must be
-//    segmented by container_id (Docker resets these counters when a container
-//    is recreated). NULL metric columns mean "not running at sample time" — we
-//    store a status-only row rather than fake zeros, so gaps stay honest.
-//  - project_events is append-only with provenance (docker_event | poll |
-//    moor_action). UNIQUE(container_id, action, time_nano) dedups Docker event
-//    replays after a /events reconnect (those rows carry a non-null time_nano);
-//    poll/action edges carry time_nano = NULL, and SQLite treats NULLs as
-//    distinct in a UNIQUE index, so every genuine state change still records.
-//  - host samples are a flat gauge snapshot; no counters to segment.
 db.exec(`
   CREATE TABLE IF NOT EXISTS project_resource_samples (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -383,5 +342,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_project_events_project_occurred
     ON project_events(project_id, occurred_at_ms);
 `);
+
+export function requireRow<T>(row: T | null): T {
+  if (row === null) throw new Error("Expected SQLite row");
+  return row;
+}
 
 export default db;

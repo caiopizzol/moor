@@ -1,0 +1,12 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`stats keeps human summary and legacy disk fallback 1`] = `
+"Host:        host
+OS:          Linux
+Uptime:      1h
+CPU:         12% (4 cores)
+Memory:      2 GB / 8 GB (25%)
+Disk:        root (/)  10 GB / 100 GB (10%)
+Containers:  2 running / 3 total
+"
+`;

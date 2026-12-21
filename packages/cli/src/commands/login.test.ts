@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
@@ -34,7 +35,7 @@ function startServer(fetcher?: (req: Request) => Response | Promise<Response>) {
       requests.push(path);
       if (fetcher) return fetcher(req);
       if (path === "/api/auth/token") {
-        const { password } = (await req.json()) as { password: string };
+        const { password } = await req.json<{ password: string }>();
         return password === "test-password"
           ? Response.json({ token: "test-session" })
           : Response.json({ error: "Invalid password" }, { status: 401 });
@@ -82,14 +83,14 @@ test("saves an owner-only session without the password and uses it on the next p
   const url = startServer();
   const result = await login(url);
   const saved = readFileSync(configFile(), "utf8");
-  expect(JSON.parse(saved)).toEqual({ baseUrl: url, apiKey: "test-session" });
+  expect(parseJsonUnknown(saved)).toEqual({ baseUrl: url, apiKey: "test-session" });
   expect(saved).not.toContain("test-password");
   expect(result.stdout + result.stderr).not.toContain("test-session");
   expect(statSync(configFile()).mode & 0o777).toBe(0o600);
   expect(statSync(join(directory, "moor")).mode & 0o777).toBe(0o700);
   const command = await cli(["server", "drain", "status", "--json"]);
   expect(command.exitCode).toBe(0);
-  expect(JSON.parse(command.stdout)).toEqual({ authorization: "Bearer test-session" });
+  expect(parseJsonUnknown(command.stdout)).toEqual({ authorization: "Bearer test-session" });
   expect((await cli(["logout"])).exitCode).toBe(0);
   expect(existsSync(configFile())).toBe(false);
   expect(requests).toEqual(["/api/auth/token", "/api/server/drain", "/api/auth/logout"]);
@@ -102,14 +103,14 @@ test("never mixes environment URLs or keys with saved credentials", async () => 
   for (const env of [{ MOOR_URL: "https://different.test" }, { MOOR_API_KEY: "override-key" }]) {
     const result = await cli(["server", "drain", "status", "--json"], "", env);
     expect(result.exitCode).toBe(1);
-    expect(JSON.parse(result.stderr).error).toContain("is not set");
+    expect(parseJsonRecord(result.stderr).error).toContain("is not set");
   }
   expect(requests.length).toBe(before);
   const result = await cli(["server", "drain", "status", "--json"], "", {
     MOOR_URL: url,
     MOOR_API_KEY: "override-key",
   });
-  expect(JSON.parse(result.stdout)).toEqual({ authorization: "Bearer override-key" });
+  expect(parseJsonUnknown(result.stdout)).toEqual({ authorization: "Bearer override-key" });
 });
 
 test("failed login, unsafe URL, unsupported arguments, and non-TTY login do not save credentials", async () => {
@@ -133,7 +134,7 @@ test("saved-session 401 gives a login instruction and valid JSON", async () => {
   writeFileSync(configFile(), JSON.stringify({ baseUrl: url, apiKey: "expired" }));
   const result = await cli(["server", "drain", "status", "--json"]);
   expect(result.exitCode).toBe(1);
-  expect(JSON.parse(result.stderr).error).toContain("moor login");
+  expect(parseJsonRecord(result.stderr).error).toContain("moor login");
 });
 
 test("failed logout retains the session so revocation can be retried", async () => {
@@ -176,7 +177,9 @@ test("concurrent login keeps one credential and revokes the losing session", asy
       await bothArrived.promise;
       return Response.json({ token });
     }
-    revoked.push(req.headers.get("authorization")!);
+    const authorization = req.headers.get("authorization");
+    if (!authorization) throw new Error("Expected authorization header");
+    revoked.push(authorization);
     return Response.json({ ok: true });
   });
   const results = await Promise.all([
@@ -184,7 +187,8 @@ test("concurrent login keeps one credential and revokes the losing session", asy
     cli(["login", url, "--password-stdin"], "test-password\n"),
   ]);
   expect(results.map((result) => result.exitCode).sort((a, b) => a - b)).toEqual([0, 1]);
-  const saved = JSON.parse(readFileSync(configFile(), "utf8")) as { apiKey: string };
+  const saved = parseJsonRecord(readFileSync(configFile(), "utf8"));
+  if (typeof saved.apiKey !== "string") throw new Error("missing api key");
   expect(revoked).toHaveLength(1);
   expect(revoked[0]).not.toBe(`Bearer ${saved.apiKey}`);
   expect(["session-1", "session-2"]).toContain(saved.apiKey);

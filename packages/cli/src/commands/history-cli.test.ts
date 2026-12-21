@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -120,7 +121,7 @@ test("history rejects invalid arguments and duplicate hours before requests", as
     const result = await run([...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   expect(requests).toEqual([]);
 });
@@ -137,7 +138,7 @@ test("history missing and malformed projects make no history request", async () 
     const result = await run(["8", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     expect(requests.map((r) => r.url.pathname)).toEqual(["/api/projects"]);
   }
 });
@@ -146,7 +147,11 @@ test("history preserves API error details and exits nonzero", async () => {
   const result = await run(["7", "--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(JSON.parse(result.stderr)).toEqual({ error: "unavailable", code: "BUSY", status: 503 });
+  expect(parseJsonUnknown(result.stderr)).toEqual({
+    error: "unavailable",
+    code: "BUSY",
+    status: 503,
+  });
   const human = await run(["7"]);
   expect(human.exitCode).toBe(1);
   expect(human.stdout).toBe("");

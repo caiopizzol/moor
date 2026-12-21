@@ -24,14 +24,30 @@ export async function readSSE(res: Response): Promise<SseReadResult> {
       if (line.startsWith("event: ")) {
         currentEvent = line.slice(7).trim();
       } else if (line.startsWith("data: ")) {
-        const data = JSON.parse(line.slice(6));
-        if (currentEvent === "log") logs += data;
-        else if (currentEvent === "error") error = data;
-        else if (currentEvent === "structured-error") structuredError = data;
-        else if (currentEvent === "deploy") deploy = data;
+        const data: unknown = JSON.parse(line.slice(6));
+        if (currentEvent === "log" && typeof data === "string") logs += data;
+        else if (currentEvent === "error" && typeof data === "string") error = data;
+        else if (currentEvent === "structured-error" && isStructuredError(data))
+          structuredError = data;
+        else if (currentEvent === "deploy" && isDeploy(data)) deploy = data;
         currentEvent = "";
       }
     }
   }
   return { logs, error, structuredError, deploy };
+}
+
+function isStructuredError(value: unknown): value is NonNullable<SseReadResult["structuredError"]> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "code" in value &&
+    typeof value.code === "string" &&
+    "message" in value &&
+    typeof value.message === "string"
+  );
+}
+
+function isDeploy(value: unknown): value is NonNullable<SseReadResult["deploy"]> {
+  return typeof value === "object" && value !== null;
 }

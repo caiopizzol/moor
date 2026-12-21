@@ -1,3 +1,4 @@
+import { parseJsonRecord } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -35,7 +36,7 @@ beforeEach(async () => {
         path: new URL(req.url).pathname,
         method: req.method,
         auth: req.headers.get("Authorization"),
-        body: req.method === "GET" ? null : await req.json(),
+        body: req.method === "GET" ? null : await req.json<unknown>(),
       });
       return respond();
     },
@@ -205,7 +206,7 @@ test("source update rejects invalid IDs, arguments and input before requesting",
     const result = await run(["source", "update", ...args, "--json"], JSON.stringify({ secret }));
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     expect(result.stderr).not.toContain(secret);
   }
   for (const body of [`{"secret":"${secret}"`, "[]", "null"]) {
@@ -346,7 +347,7 @@ test("credential syntax errors and help make no requests", async () => {
     const result = await run([...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     expect(result.stderr).not.toContain(secret);
   }
   const help = await run(["--help"]);
@@ -497,7 +498,7 @@ test("registry syntax, kind-specific options and invalid files fail without requ
     const result = await run([...args, "--json"], "{}");
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     expect(result.stderr).not.toContain(secret);
   }
   for (const verb of ["create", "update"]) {

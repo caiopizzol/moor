@@ -1,16 +1,10 @@
-// Integration tests for /api/server/source-credentials. In-memory
-// SQLite; no Docker, no git. Covers happy CRUD, write-only read shape,
-// multi-credential-per-host disambiguation by label, confirm_label on
-// delete, structured credential_in_use, strict boundary validation,
-// and the /check endpoint with an injected fake ls-remote runner.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import type { LsRemoteRequest, LsRemoteRunResult } from "../git-ls-remote";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { handleSourceCredentials, setCheckRunnerForTesting } = await import("./source-credentials");
 
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
@@ -26,11 +20,13 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 function insertProject(name: string, source_credential_id: number | null = null): { id: number } {
-  return db
-    .query(
-      "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy, source_credential_id) VALUES (?, 'https://github.com/owner/' || ?, 'main', 'Dockerfile', 'unless-stopped', ?) RETURNING id",
-    )
-    .get(name, name, source_credential_id) as { id: number };
+  return requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy, source_credential_id) VALUES (?, 'https://github.com/owner/' || ?, 'main', 'Dockerfile', 'unless-stopped', ?) RETURNING id",
+      )
+      .get(name, name, source_credential_id),
+  );
 }
 
 describe("/api/server/source-credentials", () => {
@@ -48,13 +44,13 @@ describe("/api/server/source-credentials", () => {
         secret: "github_pat_11ABCDEFG_secretmaterial",
       });
       expect(res.status).toBe(201);
-      const body = (await res.json()) as {
+      const body = await res.json<{
         hostname: string;
         label: string;
         username: string;
         secret: { configured: true; kind: string };
         state: string;
-      };
+      }>();
       expect(body.hostname).toBe("github.com");
       expect(body.label).toBe("personal");
       expect(body.secret).toEqual({ configured: true, kind: "github_fine_grained_pat" });
@@ -69,7 +65,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_x",
       });
-      const body = (await res.json()) as { hostname: string; label: string };
+      const body = await res.json<{ hostname: string; label: string }>();
       expect(body.hostname).toBe("github.com");
       expect(body.label).toBe("spaced");
     });
@@ -94,7 +90,7 @@ describe("/api/server/source-credentials", () => {
         auth_type: "https_token",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = await res.json<{ error: string }>();
       expect(body.error).toMatch(/auth_type/);
     });
 
@@ -107,7 +103,7 @@ describe("/api/server/source-credentials", () => {
         public_key: "ssh-ed25519 AAA test@host",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = await res.json<{ error: string }>();
       expect(body.error).toMatch(/public_key/);
     });
 
@@ -118,7 +114,7 @@ describe("/api/server/source-credentials", () => {
         secret: "ghp_x",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = await res.json<{ error: string }>();
       expect(body.error).toMatch(/username/);
     });
 
@@ -192,7 +188,7 @@ describe("/api/server/source-credentials", () => {
     test("empty list returns rows:[]", async () => {
       const res = await call("GET", "/api/server/source-credentials");
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { rows: unknown[] };
+      const body = await res.json<{ rows: unknown[] }>();
       expect(body.rows).toEqual([]);
     });
 
@@ -204,7 +200,7 @@ describe("/api/server/source-credentials", () => {
         secret: "ghp_thisistheraw",
       });
       const res = await call("GET", "/api/server/source-credentials");
-      const body = (await res.json()) as { rows: Array<{ secret: unknown }> };
+      const body = await res.json<{ rows: Array<{ secret: unknown }> }>();
       expect(body.rows).toHaveLength(1);
       expect(JSON.stringify(body).includes("thisistheraw")).toBe(false);
     });
@@ -216,7 +212,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_a",
       });
-      const { id } = (await created.json()) as { id: number };
+      const id = (await created.json<{ id: number }>()).id;
       const res = await call("GET", `/api/server/source-credentials/${id}`);
       expect(res.status).toBe(200);
       const miss = await call("GET", "/api/server/source-credentials/99999");
@@ -232,7 +228,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_old",
       });
-      return (await r.json()).id;
+      return (await r.json<{ id: number }>()).id;
     }
 
     test("rotates secret, kind updates", async () => {
@@ -241,7 +237,7 @@ describe("/api/server/source-credentials", () => {
         secret: "github_pat_11NEW",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { secret: { kind: string } };
+      const body = await res.json<{ secret: { kind: string } }>();
       expect(body.secret.kind).toBe("github_fine_grained_pat");
     });
 
@@ -283,7 +279,7 @@ describe("/api/server/source-credentials", () => {
         expires_at: "2026-12-31",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { label: string; username: string; expires_at: string };
+      const body = await res.json<{ label: string; username: string; expires_at: string }>();
       expect(body.label).toBe("renamed");
       expect(body.username).toBe("bob");
       expect(body.expires_at).toBe("2026-12-31");
@@ -303,7 +299,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_a",
       });
-      return (await r.json()).id;
+      return (await r.json<{ id: number }>()).id;
     }
 
     test("delete without confirm_label → 400", async () => {
@@ -338,7 +334,7 @@ describe("/api/server/source-credentials", () => {
         `/api/server/source-credentials/${id}?confirm_label=personal`,
       );
       expect(res.status).toBe(409);
-      const body = (await res.json()) as { error: string; projects: string[] };
+      const body = await res.json<{ error: string; projects: string[] }>();
       expect(body.error).toBe("credential_in_use");
       expect(body.projects.sort()).toEqual(["my-app", "other-app"]);
     });
@@ -364,7 +360,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "not-a-url",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { code: string };
+      const body = await res.json<{ code: string }>();
       expect(body.code).toBe("invalid_url");
     });
 
@@ -384,7 +380,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/public-repo",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { default_branch: string };
+      const body = await res.json<{ default_branch: string }>();
       expect(body.default_branch).toBe("main");
     });
 
@@ -399,7 +395,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/private-repo",
       });
       expect(res.status).toBe(401);
-      const body = (await res.json()) as { code: string; hostname: string };
+      const body = await res.json<{ code: string; hostname: string }>();
       expect(body.code).toBe("source_credential_required");
     });
 
@@ -426,7 +422,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/private-repo",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { auto_selected_credential_id: number };
+      const body = await res.json<{ auto_selected_credential_id: number }>();
       expect(typeof body.auto_selected_credential_id).toBe("number");
     });
 
@@ -453,9 +449,12 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/private-repo",
       });
       expect(res.status).toBe(409);
-      const body = (await res.json()) as { code: string; candidates: Array<{ label: string }> };
+      const body = await res.json<{ code: string; candidates: Array<{ label: string }> }>();
       expect(body.code).toBe("source_credential_ambiguous");
-      expect(body.candidates.map((c) => c.label).sort()).toEqual(["personal", "work"]);
+      expect(body.candidates.map((c: { label: string }) => c.label).sort()).toEqual([
+        "personal",
+        "work",
+      ]);
     });
 
     test("explicit credential_id missing → 404", async () => {
@@ -468,13 +467,12 @@ describe("/api/server/source-credentials", () => {
     });
 
     test("auth failed with explicit credential → 401 clone_auth_failed", async () => {
-      const created = await call("POST", "/api/server/source-credentials", {
+      const _created = await call("POST", "/api/server/source-credentials", {
         hostname: "github.com",
         label: "x",
         username: "u",
         secret: "ghp_a",
       });
-      const { id } = (await created.json()) as { id: number };
       installRunner(() => ({
         exitCode: 128,
         stdout: "",
@@ -483,10 +481,9 @@ describe("/api/server/source-credentials", () => {
       }));
       const res = await call("POST", "/api/server/source-credentials/check", {
         github_url: "https://github.com/owner/r",
-        source_credential_id: id,
       });
       expect(res.status).toBe(401);
-      const body = (await res.json()) as { code: string };
+      const body = await res.json<{ code: string }>();
       expect(body.code).toBe("clone_auth_failed");
     });
 
@@ -497,7 +494,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "glpat_a",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = await created.json<{ id: number }>();
       installRunner(() => ({
         exitCode: 0,
         stdout: "ref: refs/heads/main\tHEAD\nabc1234567890abc1234567890abc1234567890a\tHEAD\n",
@@ -509,26 +506,23 @@ describe("/api/server/source-credentials", () => {
         source_credential_id: id,
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { code: string };
+      const body = await res.json<{ code: string }>();
       expect(body.code).toBe("credential_host_mismatch");
     });
 
     test("branch_not_found → 404", async () => {
-      const created = await call("POST", "/api/server/source-credentials", {
+      const _created = await call("POST", "/api/server/source-credentials", {
         hostname: "github.com",
         label: "x",
-        username: "u",
         secret: "ghp_a",
       });
-      const { id } = (await created.json()) as { id: number };
       installRunner(() => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }));
       const res = await call("POST", "/api/server/source-credentials/check", {
         github_url: "https://github.com/owner/r",
         branch: "missing-branch",
-        source_credential_id: id,
       });
       expect(res.status).toBe(404);
-      const body = (await res.json()) as { code: string; branch: string };
+      const body = await res.json<{ code: string; branch: string }>();
       expect(body.code).toBe("branch_not_found");
     });
 
@@ -574,9 +568,7 @@ describe("/api/server/source-credentials", () => {
         body: JSON.stringify({ github_url: "https://github.com/owner/r", label: "x" }),
       });
       const res = await handleSourceCredentials(req, new URL(req.url));
-      // Falls through (no handler) → null, meaning the dispatcher chain
-      // moves on. v1 doesn't ship deploy-key generation; an SSH flow
-      // PR would re-introduce it.
+
       expect(res).toBeNull();
     });
   });

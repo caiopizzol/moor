@@ -1,3 +1,4 @@
+import { parseJsonUnknown } from "../test-json";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Project } from "../../../contract/src/index";
 import { projectGetCommand, projectListCommand } from "./project";
@@ -32,7 +33,7 @@ const project: Project = {
 };
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  Object.assign(globalThis, { fetch: originalFetch });
   restoreEnv("MOOR_URL", originalMoorUrl);
   restoreEnv("MOOR_API_KEY", originalMoorApiKey);
 });
@@ -59,11 +60,13 @@ function configureClient(response: (url: URL) => Response): string[] {
   process.env.MOOR_URL = "https://moor.test";
   process.env.MOOR_API_KEY = "test-key";
   const paths: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request): Promise<Response> => {
-    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-    paths.push(url.pathname);
-    return response(url);
-  }) as typeof fetch;
+  Object.assign(globalThis, {
+    fetch: async (input: string | URL | Request): Promise<Response> => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      paths.push(url.pathname);
+      return response(url);
+    },
+  });
   return paths;
 }
 
@@ -76,7 +79,7 @@ describe("project inspection commands", () => {
 
     expect(exitCode).toBe(0);
     expect(paths).toEqual(["/api/projects"]);
-    expect(JSON.parse(capture.stdout.join(""))).toEqual([project]);
+    expect(parseJsonUnknown(capture.stdout.join(""))).toEqual([project]);
     expect(capture.stderr).toEqual([]);
   });
 
@@ -110,7 +113,7 @@ describe("project inspection commands", () => {
     const exitCode = await projectGetCommand(["007", "--json"], capture.output);
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(capture.stdout.join(""))).toEqual(project);
+    expect(parseJsonUnknown(capture.stdout.join(""))).toEqual(project);
   });
 
   test("resolves a project name from the list", async () => {
@@ -121,7 +124,7 @@ describe("project inspection commands", () => {
 
     expect(exitCode).toBe(0);
     expect(paths).toEqual(["/api/projects"]);
-    expect(JSON.parse(capture.stdout.join(""))).toEqual(project);
+    expect(parseJsonUnknown(capture.stdout.join(""))).toEqual(project);
   });
 
   test("prefers an exact numeric project name over the same project ID", async () => {
@@ -132,7 +135,7 @@ describe("project inspection commands", () => {
     const exitCode = await projectGetCommand(["7", "--json"], capture.output);
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(capture.stdout.join(""))).toEqual(numericName);
+    expect(parseJsonUnknown(capture.stdout.join(""))).toEqual(numericName);
   });
 
   test("returns a structured not-found error for agents", async () => {

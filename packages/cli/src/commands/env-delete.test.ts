@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -17,7 +18,7 @@ test("env delete CLI sends one operation and preserves structured partial failur
       calls.push({
         method: req.method,
         path,
-        body: raw ? JSON.parse(raw) : null,
+        body: raw ? parseJsonUnknown(raw) : null,
         auth: req.headers.get("Authorization"),
       });
       if (path === "/api/projects") return Response.json(projects);
@@ -70,7 +71,7 @@ test("env delete CLI sends one operation and preserves structured partial failur
     const failure = await run(["7", "A", "--json"]);
     expect(failure.exitCode).toBe(1);
     expect(failure.stdout).toBe("");
-    expect(JSON.parse(failure.stderr)).toMatchObject({
+    expect(parseJsonUnknown(failure.stderr)).toMatchObject({
       status: 500,
       env_updated: true,
       deleted_keys: ["A"],
@@ -79,7 +80,7 @@ test("env delete CLI sends one operation and preserves structured partial failur
     for (const args of [["7"], ["7", "--bad"], ["7", ""]]) {
       const result = await run([...args, "--json"]);
       expect(result.exitCode).toBe(1);
-      expect(typeof JSON.parse(result.stderr).error).toBe("string");
+      expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     }
     expect((await run(["--help"])).exitCode).toBe(0);
     expect(calls).toEqual([]);
