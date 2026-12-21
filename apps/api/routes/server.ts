@@ -10,7 +10,7 @@ import {
   parseProcMeminfo,
   parseProcUptime,
   parseSystemDf,
-  type SystemDfResponse,
+  parseSystemDfResponse,
 } from "../server-stats";
 import type { ApplyInput, ApplyResult } from "../update-apply";
 
@@ -98,10 +98,7 @@ export async function handleUpdateApply(
   if (result.ok) {
     return Response.json({ audit_id: result.audit_id }, { status: 202 });
   }
-  // Map error codes → HTTP status. Preflight refusals and races are 409
-  // (request was understood but state conflicts); context_failed is 412
-  // (precondition labels missing); current_image_unknown is 503 (Docker
-  // unreachable); backup/launch failures are 500 (moor-side I/O).
+
   const statusByCode: Record<typeof result.error.code, number> = {
     preflight_failed: 409,
     context_failed: 412,
@@ -139,8 +136,7 @@ async function handleUpdateStatus(): Promise<Response> {
 async function handleDrainStatus(): Promise<Response> {
   const { getDrainState } = await import("../drain");
   const { getActiveWorkCounts } = await import("../update-status");
-  // active_work uses the same counter as update-status so the two
-  // tools never disagree about what's in flight.
+
   return Response.json({
     state: getDrainState(),
     active_work: getActiveWorkCounts(),
@@ -149,10 +145,7 @@ async function handleDrainStatus(): Promise<Response> {
 
 async function handleDrainEnable(req: Request): Promise<Response> {
   const { enableDrain } = await import("../drain");
-  const parsed =
-    req.body === null
-      ? { ok: true as const, value: {} as Record<string, unknown> }
-      : await readJsonObject(req);
+  const parsed = req.body === null ? { ok: true as const, value: {} } : await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
   const { reason, ttl_minutes, clear_after_version } = parsed.value;
   if (reason !== undefined && typeof reason !== "string")
@@ -213,7 +206,8 @@ async function getDockerDiskInfo(): Promise<DockerDisk | null> {
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return null;
-    return parseSystemDf((await res.json()) as SystemDfResponse);
+    const payload = parseSystemDfResponse(await res.json());
+    return payload ? parseSystemDf(payload) : null;
   } catch {
     return null;
   }
@@ -235,8 +229,6 @@ function getOsInfo(): string {
 }
 
 function getUptime(): string {
-  // The production image (oven/bun:1-slim) does not ship `uptime`. Read
-  // /proc/uptime directly; only fall back to the shell for macOS dev.
   const proc = tryReadProc("/proc/uptime");
   if (proc) {
     const formatted = parseProcUptime(proc);
@@ -244,7 +236,8 @@ function getUptime(): string {
   }
   const raw = tryExec("uptime -p 2>/dev/null || uptime");
   const match = raw.match(/up\s+(.+)/);
-  return match ? match[1].replace(/,\s*$/, "").trim() : raw;
+  const since = match?.[1];
+  return since === undefined ? raw : since.replace(/,\s*$/, "").trim();
 }
 
 function getCpuUsage(): { percent: number; cores: number } {
@@ -252,21 +245,19 @@ function getCpuUsage(): { percent: number; cores: number } {
 
   const loadAvg = tryExec("cat /proc/loadavg 2>/dev/null");
   if (loadAvg) {
-    const load1m = Number.parseFloat(loadAvg.split(" ")[0]);
+    const load1m = Number.parseFloat(loadAvg.split(" ")[0] ?? "");
     const percent = Math.min(100, Math.round((load1m / cores) * 100));
     return { percent, cores };
   }
 
-  // macOS fallback
   const topOut = tryExec("top -l 1 -n 0 2>/dev/null | grep 'CPU usage'");
   const cpuMatch = topOut.match(/([\d.]+)%\s*user/);
-  const percent = cpuMatch ? Math.round(Number.parseFloat(cpuMatch[1])) : 0;
+  const userPercent = cpuMatch?.[1];
+  const percent = userPercent === undefined ? 0 : Math.round(Number.parseFloat(userPercent));
   return { percent, cores };
 }
 
 function getMemoryInfo(): { total: string; used: string; percent: number } {
-  // The production image (oven/bun:1-slim) does not ship `free`. Read
-  // /proc/meminfo directly; only fall back to macOS sysctl/vm_stat for dev.
   const proc = tryReadProc("/proc/meminfo");
   if (proc) {
     const parsed = parseProcMeminfo(proc);
@@ -279,7 +270,6 @@ function getMemoryInfo(): { total: string; used: string; percent: number } {
     }
   }
 
-  // macOS fallback (dev only)
   const totalRaw = tryExec("sysctl -n hw.memsize 2>/dev/null");
   const total = Number(totalRaw) || 0;
   const vmStat = tryExec("vm_stat 2>/dev/null");
@@ -327,9 +317,6 @@ function getDiskInfo(): { total: string; used: string; percent: number } {
   return { total: "?", used: "?", percent: 0 };
 }
 
-// #137: the single-root `disk` above hides additional mounted volumes (e.g. a
-// separate data disk holding project databases that can be near-full while
-// root looks empty). Report every real filesystem instead.
 export type DiskFs = {
   mount: string;
   total: string;
@@ -338,12 +325,6 @@ export type DiskFs = {
   label?: string;
 };
 
-// #140: moor runs in a container, so the df-derived list above only sees
-// filesystems mounted INTO the container — it can't see a host data volume
-// that isn't bind-mounted in. MOOR_MONITORED_DISKS lets an operator bind-mount
-// specific host paths read-only and have moor report them with friendly
-// labels. Format: comma-separated `containerPath` entries, each optionally
-// `|label` (e.g. `/host/mnt/volume-hil-1|CNPJ data`).
 export type MonitoredDiskConfig = { path: string; label: string };
 
 export function parseMonitoredDisks(raw: string | undefined): MonitoredDiskConfig[] {
@@ -360,8 +341,6 @@ export function parseMonitoredDisks(raw: string | undefined): MonitoredDiskConfi
   return out;
 }
 
-/** Pure: parse a `df -B1 --output=size,used,pcent <path>` body into totals.
- *  Returns null when the path isn't a mounted filesystem (df failed / empty). */
 export function parseDfOne(raw: string): { total: number; used: number; percent: number } | null {
   for (const line of raw.trim().split("\n")) {
     const p = line.trim().split(/\s+/);
@@ -379,9 +358,6 @@ export function parseDfOne(raw: string): { total: number; used: number; percent:
   return null;
 }
 
-/** A monitored path reaches a shell, so require an absolute path of plain
- *  characters. This blocks injection AND option-shaped values like `-h` (which
- *  df would treat as a flag). The `--` in the df command is a second guard. */
 export function isSafeMonitoredPath(path: string): boolean {
   return path.startsWith("/") && /^[A-Za-z0-9_./-]+$/.test(path);
 }
@@ -392,7 +368,7 @@ function getMonitoredDisks(): DiskFs[] {
     if (!isSafeMonitoredPath(cfg.path)) continue;
     const raw = tryExec(`df -B1 --output=size,used,pcent -- ${cfg.path} 2>/dev/null`);
     const d = raw ? parseDfOne(raw) : null;
-    if (!d) continue; // not mounted into the container — skip rather than show a phantom
+    if (!d) continue;
     out.push({
       mount: cfg.path,
       label: cfg.label,
@@ -404,16 +380,13 @@ function getMonitoredDisks(): DiskFs[] {
   return out;
 }
 
-/** Pure: parse `df -B1 --output=source,size,used,pcent,target` into real
- *  filesystems. Skips pseudo filesystems (tmpfs/overlay/devtmpfs — their
- *  source isn't a /dev/ node) and the boot partition. */
 export function parseDiskList(raw: string): DiskFs[] {
   const out: DiskFs[] = [];
   for (const line of raw.trim().split("\n")) {
     const p = line.trim().split(/\s+/);
     if (p.length < 5) continue;
     const source = p[0];
-    if (!source.startsWith("/dev/")) continue; // drops header + tmpfs/overlay/etc.
+    if (!source?.startsWith("/dev/")) continue;
     const total = Number(p[1]);
     const used = Number(p[2]);
     const pct = Number((p[3] ?? "").replace("%", ""));
@@ -430,10 +403,6 @@ export function parseDiskList(raw: string): DiskFs[] {
   return out;
 }
 
-/** Merge container-visible filesystems with operator-configured monitored
- *  disks, deduping by mount. A monitored path is bind-mounted in, so df also
- *  lists it as a container-visible filesystem; the labeled monitored entry
- *  wins over that unlabeled duplicate. Pure + exported for tests. */
 export function mergeDisks(visible: DiskFs[], monitored: DiskFs[]): DiskFs[] {
   const monitoredMounts = new Set(monitored.map((d) => d.mount));
   return [...visible.filter((d) => !monitoredMounts.has(d.mount)), ...monitored];
@@ -442,9 +411,8 @@ export function mergeDisks(visible: DiskFs[], monitored: DiskFs[]): DiskFs[] {
 function getAllDisks(): DiskFs[] {
   const raw = tryExec("df -B1 --output=source,size,used,pcent,target 2>/dev/null");
   const visible = raw ? parseDiskList(raw) : [];
-  // df --output unsupported (older coreutils / non-Linux dev host): fall back
-  // to the root-only figure so the card still shows something.
-  const base = visible.length > 0 ? visible : [{ mount: "/", ...getDiskInfo() } satisfies DiskFs];
+
+  const base = visible.length > 0 ? visible : [{ mount: "/", ...getDiskInfo() }];
   return mergeDisks(base, getMonitoredDisks());
 }
 
@@ -460,9 +428,12 @@ async function getContainerInfo(): Promise<{ running: number; total: number }> {
         signal: AbortSignal.timeout(5000),
       }),
     ]);
-    const all = allRes.ok ? ((await allRes.json()) as unknown[]) : [];
-    const running = runningRes.ok ? ((await runningRes.json()) as unknown[]) : [];
-    return { running: running.length, total: all.length };
+    const all: unknown = allRes.ok ? await allRes.json() : [];
+    const running: unknown = runningRes.ok ? await runningRes.json() : [];
+    return {
+      running: Array.isArray(running) ? running.length : 0,
+      total: Array.isArray(all) ? all.length : 0,
+    };
   } catch {
     return { running: 0, total: 0 };
   }

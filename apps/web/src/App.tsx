@@ -50,7 +50,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    checkAuth();
+    void checkAuth();
   }, [checkAuth]);
 
   useEffect(() => {
@@ -60,15 +60,19 @@ export function App() {
   }, []);
 
   const load = useCallback(async () => {
-    const data = await api.projects.list();
-    setProjects(data);
+    try {
+      setProjects(await api.projects.list());
+    } catch (err) {
+      setActionError(
+        `Failed to load projects: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }, []);
 
   useEffect(() => {
-    if (authState === "authenticated") load();
+    if (authState === "authenticated") void load();
   }, [authState, load]);
 
-  // Poll project list to keep sidebar status dots up to date
   useEffect(() => {
     if (authState !== "authenticated") return;
     const interval = setInterval(load, 3000);

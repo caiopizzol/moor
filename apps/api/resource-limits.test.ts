@@ -59,13 +59,10 @@ describe("validateCpus", () => {
   });
 
   test(`rejects positive values below ${MIN_CPUS} (would round to NanoCpus=0, Docker reads as unlimited)`, () => {
-    // Math.round(0.0001 * 1e9) = 100000 ≠ 0, but it's below our floor — we
-    // reject conservatively to avoid the surprising "tiny cpus = unlimited"
-    // edge near the rounding boundary.
     expect(validateCpus(0.0005)).toContain(`>= ${MIN_CPUS}`);
     expect(validateCpus(1e-9)).toContain(`>= ${MIN_CPUS}`);
-    // And the value that actually rounds to zero is rejected
-    expect(Math.round(1e-10 * 1e9)).toBe(0); // sanity: this WOULD become NanoCpus=0
+
+    expect(Math.round(1e-10 * 1e9)).toBe(0);
     expect(validateCpus(1e-10)).toContain(`>= ${MIN_CPUS}`);
   });
 

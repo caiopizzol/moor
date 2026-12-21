@@ -26,17 +26,14 @@ export function ContainerLogs({ projectId, running }: Props) {
       if (data.lastTimestamp) {
         lastTimestampRef.current = data.lastTimestamp;
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
   }, [projectId]);
 
   useEffect(() => {
-    // Reset state when project changes
     lastTimestampRef.current = 0;
     initializedRef.current = false;
     xtermRef.current?.clear();
-    load();
+    void load();
     if (!running) return;
     const interval = setInterval(load, 5000);
     return () => clearInterval(interval);

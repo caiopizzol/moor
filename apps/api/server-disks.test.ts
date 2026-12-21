@@ -1,17 +1,10 @@
-// #137: parseDiskList must report every real filesystem and skip pseudo ones,
-// so the Server disk card stops hiding additional data volumes.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { describe, expect, test } from "bun:test";
 
-// Dynamic import: routes/server pulls in db.ts (side-effect opens the DB), so
-// the in-memory path must be set first.
 const { parseDiskList, parseMonitoredDisks, parseDfOne, isSafeMonitoredPath, mergeDisks } =
   await import("./routes/server");
 
-// `df -B1 --output=source,size,used,pcent,target` shape (bytes), mirroring the
-// real host: root + a large data volume + pseudo filesystems + boot.
 const DF = `Filesystem      1B-blocks         Used  Use% Mounted on
 /dev/sda1    161061273600  16106127360   11% /
 /dev/sdb     369435906048 180457364684   49% /mnt/volume-hil-1
@@ -64,7 +57,6 @@ describe("parseDfOne (#140)", () => {
 
 describe("mergeDisks (#140 dedup)", () => {
   test("drops the container-visible duplicate of a monitored mount; labeled wins", () => {
-    // Bind-mounting the monitored path makes df list it too (unlabeled).
     const visible = [
       { mount: "/app/data", total: "150 GB", used: "15 GB", percent: 11 },
       { mount: "/host/mnt/volume-hil-1", total: "343 GB", used: "168 GB", percent: 49 },
@@ -79,7 +71,7 @@ describe("mergeDisks (#140 dedup)", () => {
       },
     ];
     const merged = mergeDisks(visible, monitored);
-    expect(merged).toHaveLength(2); // not 3 — the duplicate is gone
+    expect(merged).toHaveLength(2);
     expect(merged.map((d) => d.mount)).toEqual(["/app/data", "/host/mnt/volume-hil-1"]);
     expect(merged.find((d) => d.mount === "/host/mnt/volume-hil-1")?.label).toBe("CNPJ data");
   });
@@ -96,9 +88,9 @@ describe("isSafeMonitoredPath (#140)", () => {
     expect(isSafeMonitoredPath("/app/data")).toBe(true);
   });
   test("rejects option-shaped, relative, and metacharacter paths", () => {
-    expect(isSafeMonitoredPath("-h")).toBe(false); // df flag, not a path
-    expect(isSafeMonitoredPath("relative/path")).toBe(false); // not absolute
-    expect(isSafeMonitoredPath("/path; rm -rf /")).toBe(false); // injection
+    expect(isSafeMonitoredPath("-h")).toBe(false);
+    expect(isSafeMonitoredPath("relative/path")).toBe(false);
+    expect(isSafeMonitoredPath("/path; rm -rf /")).toBe(false);
     expect(isSafeMonitoredPath("/a $(whoami)")).toBe(false);
     expect(isSafeMonitoredPath("")).toBe(false);
   });

@@ -82,8 +82,6 @@ describe("parseImageRef - other registries", () => {
 
 describe("parseImageRef - localhost with port (the bug fix)", () => {
   test("localhost:5000/img with no tag returns latest", () => {
-    // The naive lastIndexOf(":") split parsed this as
-    // image=localhost, tag=5000/img. Confirms the dormant bug is gone.
     expect(parseImageRef("localhost:5000/img")).toEqual({
       registryHost: "localhost:5000",
       serverAddress: "localhost:5000",
@@ -124,8 +122,6 @@ describe("parseImageRef - digest refs", () => {
   });
 
   test("tag+digest: digest wins, tag is dropped", () => {
-    // Daemon ignores tag when fromImage carries a digest; the parser
-    // strips the tag rather than passing two competing identifiers.
     expect(parseImageRef(`nginx:1.25${DIGEST}`)).toEqual({
       registryHost: HUB_HOST,
       serverAddress: HUB_SERVER,

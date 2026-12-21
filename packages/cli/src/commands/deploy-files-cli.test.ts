@@ -1,3 +1,4 @@
+import { parseJsonRecord } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -120,7 +121,7 @@ test("deploy rejects two stdin readers and duplicate or missing files options be
     const result = await run(["app", ...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toMatch(
+    expect(parseJsonRecord(result.stderr).error).toMatch(
       /cannot both read stdin|may be used only once|requires a value/,
     );
   }
@@ -131,7 +132,7 @@ test("deploy reports a missing manifest without making requests", async () => {
   const result = await run(["app", "--files", join(directory, "missing.json"), "--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(JSON.parse(result.stderr).error).toContain("Failed to read --files:");
+  expect(parseJsonRecord(result.stderr).error).toContain("Failed to read --files:");
   expect(requests).toEqual([]);
 });
 

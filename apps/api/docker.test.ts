@@ -1,7 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 process.env.HOSTNAME = "";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ResolvedFile } from "./container-config";
 import type { DockerFetch } from "./docker";
 
@@ -9,11 +9,23 @@ const {
   buildContainerCreateBody,
   buildImageStreaming,
   createAndStartContainer,
+  execInContainer,
+  execInContainerStreaming,
   pullImageStreaming,
 } = await import("./docker");
 const { classifyBuildError } = await import("./build-error-classifier");
 const { default: db } = await import("./db");
 const { createCredential } = await import("./registry-credentials-db");
+
+async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw new Error(`expected an Error rejection, got ${String(error)}`, { cause: error });
+  }
+  throw new Error("expected promise to reject");
+}
 
 type DockerCall = {
   path: string;
@@ -46,11 +58,13 @@ function recordCall(calls: DockerCall[], path: string, opts?: RequestInit & { ti
   });
 }
 
-function parseJsonBody<T>(body: BodyInit | null | undefined): T {
+function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
   if (typeof body !== "string") {
     throw new Error("expected JSON string body");
   }
-  return JSON.parse(body) as T;
+  const parsed: unknown = JSON.parse(body);
+  if (!isRecord(parsed)) throw new Error("expected JSON object");
+  return parsed;
 }
 
 function headerValue(headers: HeadersInit | undefined, name: string): string | null {
@@ -121,14 +135,16 @@ describe("buildImageStreaming", () => {
       "plain text\n",
     ]);
     expect(calls).toHaveLength(1);
-    const url = new URL(`http://localhost${calls[0].path}`);
+    const [buildCall] = calls;
+    if (!buildCall) throw new Error("expected a build call");
+    const url = new URL(`http://localhost${buildCall.path}`);
     expect(url.pathname).toBe("/v1.44/build");
     expect(url.searchParams.get("remote")).toBe("https://github.com/acme/app.git#main");
     expect(url.searchParams.get("dockerfile")).toBe("Dockerfile.prod");
     expect(url.searchParams.get("t")).toBe("moor/app:latest");
     expect(url.searchParams.get("nocache")).toBe("true");
-    expect(calls[0].method).toBe("POST");
-    expect(calls[0].timeout).toBe(1_800_000);
+    expect(buildCall.method).toBe("POST");
+    expect(buildCall.timeout).toBe(1_800_000);
   });
 
   test("redacts Docker error frames while preserving build-error classification", async () => {
@@ -204,11 +220,7 @@ describe("pullImageStreaming", () => {
     const authHeader = headerValue(createCall.headers, "X-Registry-Auth");
     expect(authHeader).toBeTruthy();
     if (!authHeader) throw new Error("missing X-Registry-Auth header");
-    const decoded = JSON.parse(Buffer.from(authHeader, "base64url").toString("utf8")) as {
-      username: string;
-      password: string;
-      serveraddress: string;
-    };
+    const decoded = parseJsonBody(Buffer.from(authHeader, "base64url").toString("utf8"));
     expect(decoded).toEqual({
       username: "alice",
       password: "ghp_secret",
@@ -223,14 +235,15 @@ describe("pullImageStreaming", () => {
     };
     const lines: string[] = [];
 
-    await expect(
+    const error = await rejectionOf(
       pullImageStreaming(
         "ghcr.io/acme/missing:latest",
         (line) => lines.push(line),
         undefined,
         fetchImpl,
       ),
-    ).rejects.toThrow("ERROR: manifest unknown");
+    );
+    expect(error.message).toContain("ERROR: manifest unknown");
     expect(lines).toEqual(["ERROR: manifest unknown\n"]);
   });
 });
@@ -262,7 +275,8 @@ describe("container create body and file injection", () => {
     expect(body.Cmd).toEqual(["bun", "start"]);
     expect(body.Entrypoint).toEqual(["/usr/bin/env"]);
 
-    const hostConfig = body.HostConfig as Record<string, unknown>;
+    if (!isRecord(body.HostConfig)) throw new Error("expected host config object");
+    const hostConfig = body.HostConfig;
     expect(hostConfig.RestartPolicy).toEqual({ Name: "on-failure" });
     expect(hostConfig.PortBindings).toEqual({
       "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: "18080" }],
@@ -301,7 +315,9 @@ describe("container create body and file injection", () => {
     expect(archiveIdx).toBeGreaterThan(createIdx);
     expect(startIdx).toBeGreaterThan(archiveIdx);
 
-    const createBody = parseJsonBody<Record<string, unknown>>(calls[createIdx].body);
+    const createCall = calls[createIdx];
+    if (!createCall) throw new Error("expected a create call");
+    const createBody = parseJsonBody(createCall.body);
     expect(createBody.Image).toBe("ghcr.io/acme/app:1.2.3");
     expect(createBody.Env).toEqual(["NODE_ENV=production"]);
     expect(createBody.Cmd).toEqual(["serve"]);
@@ -309,14 +325,20 @@ describe("container create body and file injection", () => {
     expect(createBody.Labels).toEqual({ "sh.moor.project_name": "api" });
 
     const archiveCall = calls[archiveIdx];
+    if (!archiveCall) throw new Error("expected an archive call");
     expect(headerValue(archiveCall.headers, "Content-Type")).toBe("application/x-tar");
     expect(archiveCall.body).toBeInstanceOf(Uint8Array);
-    const tar = archiveCall.body as Uint8Array;
+    if (!(archiveCall.body instanceof Uint8Array)) throw new Error("expected tar archive body");
+    const tar = archiveCall.body;
     expect(tarField(tar, 0, 100)).toBe("etc/moor/config.json");
     expect(Number.parseInt(tarField(tar, 100, 8), 8)).toBe(0o600);
     expect(tarContent(tar, '{"ok":true}'.length)).toBe('{"ok":true}');
   });
 });
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 describe("compose network attach", () => {
   test("discovers the compose project and connects the new container before start", async () => {
@@ -367,8 +389,10 @@ describe("compose network attach", () => {
     const startIdx = calls.findIndex((call) => call.path.endsWith("/start"));
     expect(connectIdx).toBeGreaterThanOrEqual(0);
     expect(startIdx).toBeGreaterThan(connectIdx);
-    expect(calls[connectIdx].path).toBe("/v1.44/networks/moorproj_default/connect");
-    expect(parseJsonBody<{ Container: string }>(calls[connectIdx].body)).toEqual({
+    const connectCall = calls[connectIdx];
+    if (!connectCall) throw new Error("expected a network connect call");
+    expect(connectCall.path).toBe("/v1.44/networks/moorproj_default/connect");
+    expect(parseJsonBody(connectCall.body)).toEqual({
       Container: "container-net",
     });
   });
@@ -395,7 +419,7 @@ describe("compose network attach", () => {
       return new Response("", { status: 204 });
     };
 
-    await expect(
+    const error = await rejectionOf(
       createAndStartContainer(
         "alpine:latest",
         "moor-api",
@@ -408,7 +432,8 @@ describe("compose network attach", () => {
         {},
         fetchImpl,
       ),
-    ).rejects.toThrow("Network connect failed (500): bridge unavailable");
+    );
+    expect(error.message).toContain("Network connect failed (500): bridge unavailable");
 
     expect(calls.some((call) => call.path.endsWith("/start"))).toBe(false);
     expect(
@@ -459,7 +484,7 @@ describe("start cleanup and status handling", () => {
       return new Response("", { status: 204 });
     };
 
-    await expect(
+    const error = await rejectionOf(
       createAndStartContainer(
         "alpine:latest",
         "moor-api",
@@ -472,7 +497,8 @@ describe("start cleanup and status handling", () => {
         {},
         fetchImpl,
       ),
-    ).rejects.toThrow("Container start failed: boom");
+    );
+    expect(error.message).toContain("Container start failed: boom");
 
     const startIdx = calls.findIndex((call) => call.path.endsWith("/start"));
     const cleanupIdx = calls.findIndex(
@@ -480,5 +506,114 @@ describe("start cleanup and status handling", () => {
     );
     expect(startIdx).toBeGreaterThanOrEqual(0);
     expect(cleanupIdx).toBeGreaterThan(startIdx);
+  });
+});
+
+describe("exec exit-code inspection", () => {
+  let restoreFetch: () => void = () => {};
+  afterEach(() => restoreFetch());
+
+  function fakeExecDaemon(inspect: () => Response): {
+    inspectCalls: () => number;
+    execBodies: string[];
+  } {
+    let inspectCount = 0;
+    const execBodies: string[] = [];
+    const handler = async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input);
+      if (pathname === "/v1.44/containers/container-1/exec") {
+        execBodies.push(typeof init?.body === "string" ? init.body : "");
+        return Response.json({ Id: "exec-1" }, { status: 201 });
+      }
+      if (pathname === "/v1.44/exec/exec-1/start") return new Response(new Uint8Array(0));
+      if (pathname === "/v1.44/exec/exec-1/json") {
+        inspectCount++;
+        return inspect();
+      }
+      return new Response("unexpected path", { status: 404 });
+    };
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(handler, { preconnect: () => {} }),
+    );
+    restoreFetch = () => fetchSpy.mockRestore();
+    return { inspectCalls: () => inspectCount, execBodies };
+  }
+
+  async function settled(daemon: { inspectCalls: () => number }, count: number): Promise<void> {
+    for (let i = 0; i < 100 && daemon.inspectCalls() < count; i++) await Bun.sleep(1);
+    expect(daemon.inspectCalls()).toBe(count);
+  }
+
+  const streamCallbacks = { onStdout: () => {}, onStderr: () => {} };
+
+  test("streaming exec rejects when exec inspect returns 500", async () => {
+    fakeExecDaemon(() => new Response("daemon exploded", { status: 500 }));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect failed: 500 daemon exploded");
+  });
+
+  test("streaming exec still removes its pid file when exec inspect fails", async () => {
+    const daemon = fakeExecDaemon(() => new Response("daemon exploded", { status: 500 }));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect failed: 500 daemon exploded");
+    for (let i = 0; i < 100 && daemon.execBodies.length < 2; i++) await Bun.sleep(1);
+    expect(daemon.execBodies).toHaveLength(2);
+    expect(daemon.execBodies[1]).toContain("rm -f /tmp/.moor-exec-");
+  });
+
+  test("streaming exec rejects when exec inspect returns a non-JSON body", async () => {
+    fakeExecDaemon(() => new Response("not json", { status: 200 }));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect returned an invalid payload");
+  });
+
+  test("streaming exec rejects when exec inspect omits ExitCode", async () => {
+    fakeExecDaemon(() => Response.json({}));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect returned an invalid payload");
+  });
+
+  test("streaming exec reports a null ExitCode as null", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: null }));
+    expect(await execInContainerStreaming("container-1", "true", streamCallbacks)).toEqual({
+      exitCode: null,
+    });
+    await settled(daemon, 2);
+  });
+
+  test("streaming exec reports a numeric ExitCode", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: 3 }));
+    expect(await execInContainerStreaming("container-1", "true", streamCallbacks)).toEqual({
+      exitCode: 3,
+    });
+    await settled(daemon, 2);
+  });
+
+  test("buffered exec requires a numeric ExitCode", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: null }));
+    const error = await rejectionOf(execInContainer("container-1", "true"));
+    expect(error.message).toBe("Exec exec-1 finished without an exit code");
+    await settled(daemon, 2);
+  });
+
+  test("buffered exec returns a numeric ExitCode", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: 3 }));
+    expect(await execInContainer("container-1", "true")).toEqual({
+      exitCode: 3,
+      stdout: "",
+      stderr: "",
+    });
+    await settled(daemon, 2);
   });
 });

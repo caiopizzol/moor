@@ -1,8 +1,46 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { readJsonResponse } from "../api-schemas";
 import { appendStream, formatMs } from "../format";
-import type { ToolContext } from "./context";
-export function registerExecTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+
+const ExecTimeoutSchema = z.object({
+  timeout_ms: z.number(),
+  killed: z.boolean(),
+  killed_pid: z.string().nullable(),
+  live_remaining: z.number(),
+  message: z.string(),
+});
+
+const ExecResultSchema = z.object({
+  exitCode: z.number(),
+  stdout: z.string(),
+  stderr: z.string(),
+});
+
+const ExecAsyncStartSchema = z.object({ run_id: z.number().int() });
+
+const ExecRunStatusSchema = z.object({
+  id: z.number(),
+  state: z.string(),
+  exit_code: z.number().nullable(),
+  stdout: z.string(),
+  stderr: z.string(),
+  stdout_total_bytes: z.number(),
+  stderr_total_bytes: z.number(),
+  duration_ms: z.number(),
+  command: z.string(),
+  killed_pid: z.string().nullable(),
+  error_message: z.string().nullable(),
+});
+
+const ExecStopSchema = z.object({
+  ok: z.boolean(),
+  state: z.string(),
+  killed_pid: z.string().nullable(),
+  live_remaining: z.number(),
+  message: z.string(),
+});
+export function registerExecTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
@@ -29,18 +67,11 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
       const p = await resolveProject(project);
       const body: Record<string, unknown> = { command };
       if (timeout_ms !== undefined) body.timeout_ms = timeout_ms;
-      const res = await apiResponse.post(`/api/projects/${p.id}/exec`, body);
-      // The API returns 504 with a structured timeout body when the exec hit
-      // timeout_ms. Surface the kill outcome in the tool error so the agent can
-      // tell "the process was actually stopped" from "we just stopped waiting."
+      const path = `/api/projects/${p.id}/exec`;
+      const res = await apiResponse.post(path, body);
+
       if (res.status === 504) {
-        const t = (await res.json()) as {
-          timeout_ms: number;
-          killed: boolean;
-          killed_pid: string | null;
-          live_remaining: number;
-          message: string;
-        };
+        const t = await readJsonResponse(res, path, ExecTimeoutSchema);
         let detail: string;
         if (t.killed) {
           detail = `Process tree terminated (container pid ${t.killed_pid}).`;
@@ -53,11 +84,7 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
         throw new Error(`Exec timed out after ${t.timeout_ms}ms. ${detail}`);
       }
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const result = (await res.json()) as {
-        exitCode: number;
-        stdout: string;
-        stderr: string;
-      };
+      const result = await readJsonResponse(res, path, ExecResultSchema);
       let text = "";
       if (result.stdout) text += result.stdout;
       if (result.stderr) text += `\n[stderr] ${result.stderr}`;
@@ -90,9 +117,10 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
       const p = await resolveProject(project);
       const body: Record<string, unknown> = { command };
       if (timeout_ms !== undefined) body.timeout_ms = timeout_ms;
-      const res = await apiResponse.post(`/api/projects/${p.id}/exec/async`, body);
+      const path = `/api/projects/${p.id}/exec/async`;
+      const res = await apiResponse.post(path, body);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as { run_id: number };
+      const data = await readJsonResponse(res, path, ExecAsyncStartSchema);
       return {
         content: [
           {
@@ -125,24 +153,11 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
     },
     async ({ run_id, tail_bytes }) => {
       const cap = tail_bytes ?? 8192;
-      const res = await apiResponse.get(`/api/exec/${run_id}`);
+      const path = `/api/exec/${run_id}`;
+      const res = await apiResponse.get(path);
       if (res.status === 404) throw new Error(`run_id ${run_id} not found`);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as {
-        id: number;
-        state: string;
-        exit_code: number | null;
-        stdout: string;
-        stderr: string;
-        stdout_total_bytes: number;
-        stderr_total_bytes: number;
-        duration_ms: number;
-        command: string;
-        killed_pid: string | null;
-        error_message: string | null;
-        started_at: string;
-        finished_at: string | null;
-      };
+      const data = await readJsonResponse(res, path, ExecRunStatusSchema);
       const lines: string[] = [];
       lines.push(
         `run_id=${data.id} state=${data.state} duration=${formatMs(data.duration_ms)}` +
@@ -168,15 +183,13 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
       }),
     },
     async ({ run_id }) => {
-      const res = await apiResponse.post(`/api/exec/${run_id}/stop`);
+      const path = `/api/exec/${run_id}/stop`;
+      const res = await apiResponse.post(path);
       if (res.status === 404) throw new Error(`run_id ${run_id} not found`);
-      const data = (await res.json()) as {
-        ok: boolean;
-        state: string;
-        killed_pid: string | null;
-        live_remaining: number;
-        message: string;
-      };
+      if (!res.ok && res.status !== 409) {
+        throw new Error(`Failed to stop run_id ${run_id}: ${await readErrorMessage(res)}`);
+      }
+      const data = await readJsonResponse(res, path, ExecStopSchema);
       return {
         content: [
           {

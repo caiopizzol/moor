@@ -1,5 +1,5 @@
+import { DeploySummarySchema, StructuredErrorSchema, RunStartedSchema } from "./api-schemas";
 import type { SseReadResult } from "./tools/context";
-import type { RunStartedEvent } from "../../contract/src/index";
 
 export async function readSSE(
   res: Response,
@@ -29,13 +29,17 @@ export async function readSSE(
       if (line.startsWith("event: ")) {
         currentEvent = line.slice(7).trim();
       } else if (line.startsWith("data: ")) {
-        const data = JSON.parse(line.slice(6));
-        if (currentEvent === "log") logs += data;
-        else if (currentEvent === "error") error = data;
-        else if (currentEvent === "structured-error") structuredError = data;
-        else if (currentEvent === "deploy") deploy = data;
-        else if (currentEvent === "run") {
-          run = data as RunStartedEvent;
+        const data: unknown = JSON.parse(line.slice(6));
+        if (currentEvent === "log" && typeof data === "string") logs += data;
+        else if (currentEvent === "error" && typeof data === "string") error = data;
+        else if (currentEvent === "structured-error") {
+          const parsed = StructuredErrorSchema.safeParse(data);
+          if (parsed.success) structuredError = parsed.data;
+        } else if (currentEvent === "deploy") {
+          const parsed = DeploySummarySchema.safeParse(data);
+          if (parsed.success) deploy = parsed.data;
+        } else if (currentEvent === "run") {
+          run = RunStartedSchema.parse(data);
           if (options.stopAfterRun) {
             await reader.cancel("run id received");
             return { logs, error, structuredError, deploy, run };

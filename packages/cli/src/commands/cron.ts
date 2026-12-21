@@ -40,7 +40,7 @@ export async function cronCommand(
   let file: string | undefined;
   for (let index = 1; index < args.length; index++) {
     const arg = args[index];
-    if (arg === "--json") continue;
+    if (arg === undefined || arg === "--json") continue;
     if (arg === "--file" && (verb === "create" || verb === "update")) {
       if (file !== undefined) return fail("--file may be used only once");
       const value = args[++index];
@@ -81,7 +81,7 @@ export async function cronCommand(
     if (!body || typeof body !== "object" || Array.isArray(body))
       return fail("Cron file must contain a JSON object");
   }
-  const response = await requestJson<unknown>(
+  const response = await requestJson(
     () =>
       verb === "run"
         ? apiPost(`/api/crons/${id}/run`, {})

@@ -7,8 +7,8 @@ import {
   validateFileMode,
   validateFilePath,
 } from "../container-config";
-import db from "../db";
-import { errorResponse } from "../http";
+import db, { requireRow } from "../db";
+import { errorResponse, readJsonObject } from "../http";
 
 type Project = { id: number; name: string };
 
@@ -21,9 +21,6 @@ type FileRow = {
   mode: string;
 };
 
-/** Shape returned to API clients: the destination + how content is sourced, but
- *  never the raw inline body (kept out of list responses; it may be large and,
- *  for env-sourced files, the secret lives in the env store, not here). */
 function presentFile(row: FileRow) {
   return {
     id: row.id,
@@ -36,40 +33,43 @@ function presentFile(row: FileRow) {
 }
 
 export async function handleFiles(req: Request, url: URL): Promise<Response | null> {
-  // GET  /api/projects/:id/files — list
-  // POST /api/projects/:id/files — create
   const projectMatch = url.pathname.match(/^\/api\/projects\/(\d+)\/files$/);
   if (projectMatch) {
     const projectId = Number(projectMatch[1]);
     const project = db
-      .query("SELECT id, name FROM projects WHERE id = ?")
-      .get(projectId) as Project | null;
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT id, name FROM projects WHERE id = ?",
+      )
+      .get(projectId);
     if (!project) return errorResponse("Project not found", 404);
 
     if (req.method === "GET") {
       const rows = db
-        .query(
+        .query<FileRow, import("bun:sqlite").SQLQueryBindings[]>(
           "SELECT id, project_id, path, content, env_ref, mode FROM project_files WHERE project_id = ? ORDER BY path",
         )
-        .all(project.id) as FileRow[];
+        .all(project.id);
       return Response.json(rows.map(presentFile));
     }
 
     if (req.method === "POST") {
-      return setProjectFile(project.id, await req.json());
+      const body = await readJsonObject(req);
+      if (!body.ok) return body.response;
+      return setProjectFile(project.id, body.value);
     }
 
     return null;
   }
 
-  // DELETE /api/projects/:id/files/:fid — remove a file spec
   const fileMatch = url.pathname.match(/^\/api\/projects\/(\d+)\/files\/(\d+)$/);
   if (fileMatch && req.method === "DELETE") {
     const projectId = Number(fileMatch[1]);
     const fileId = Number(fileMatch[2]);
     const row = db
-      .query("SELECT id FROM project_files WHERE id = ? AND project_id = ?")
-      .get(fileId, projectId) as { id: number } | null;
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT id FROM project_files WHERE id = ? AND project_id = ?",
+      )
+      .get(fileId, projectId);
     if (!row) return errorResponse("File not found", 404);
     db.query("DELETE FROM project_files WHERE id = ?").run(row.id);
     return Response.json({ ok: true });
@@ -78,10 +78,7 @@ export async function handleFiles(req: Request, url: URL): Promise<Response | nu
   return null;
 }
 
-export function setProjectFile(
-  projectId: number,
-  body: { path?: string; content?: string; env_ref?: string; mode?: string },
-): Response {
+export function setProjectFile(projectId: number, body: Record<string, unknown>): Response {
   const pathErr = validateFilePath(body.path);
   if (pathErr) return errorResponse(pathErr, 400);
   const contentErr = validateFileContent(body.content, body.env_ref);
@@ -89,36 +86,46 @@ export function setProjectFile(
   const modeErr = validateFileMode(body.mode);
   if (modeErr) return errorResponse(modeErr, 400);
 
-  const filePath = body.path as string;
+  const filePath = body.path;
+  if (typeof filePath !== "string") return errorResponse("file path is required", 400);
   const mode = body.mode ?? DEFAULT_FILE_MODE;
-  const content = body.content ?? null;
-  const envRef = body.env_ref ?? null;
+  const content = body.content === undefined ? null : body.content;
+  const envRef = body.env_ref === undefined ? null : body.env_ref;
+  if (content !== null && typeof content !== "string") {
+    return errorResponse("content must be a string", 400);
+  }
+  if (envRef !== null && typeof envRef !== "string") {
+    return errorResponse("env_ref must be a string", 400);
+  }
+  if (typeof mode !== "string") return errorResponse("file mode must be a string", 400);
 
   const existing = db
-    .query("SELECT id FROM project_files WHERE project_id = ? AND path = ?")
-    .get(projectId, filePath) as { id: number } | null;
-  const row = db
-    .query(
-      `INSERT INTO project_files (project_id, path, content, env_ref, mode)
+    .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT id FROM project_files WHERE project_id = ? AND path = ?",
+    )
+    .get(projectId, filePath);
+  const row = requireRow(
+    db
+      .query<FileRow, import("bun:sqlite").SQLQueryBindings[]>(
+        `INSERT INTO project_files (project_id, path, content, env_ref, mode)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(project_id, path)
        DO UPDATE SET content = excluded.content, env_ref = excluded.env_ref, mode = excluded.mode
        RETURNING id, project_id, path, content, env_ref, mode`,
-    )
-    .get(projectId, filePath, content, envRef, mode) as FileRow;
+      )
+      .get(projectId, filePath, content, envRef, mode),
+  );
   return Response.json(presentFile(row), { status: existing ? 200 : 201 });
 }
 
-/** Raw file specs for a project (inline content + env_ref + octal mode text). */
 export function getProjectFiles(projectId: number): FileSpec[] {
   return db
-    .query("SELECT id, path, content, env_ref, mode FROM project_files WHERE project_id = ?")
-    .all(projectId) as FileSpec[];
+    .query<FileSpec, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT id, path, content, env_ref, mode FROM project_files WHERE project_id = ?",
+    )
+    .all(projectId);
 }
 
-/** Files resolved against the project's env vars and ready to inject into a
- *  container (content + numeric mode). Used by createAndStartContainer callers.
- *  Throws if a file's env_ref names a var that isn't set on the project. */
 export function getResolvedProjectFiles(
   projectId: number,
   envVars: { key: string; value: string }[],

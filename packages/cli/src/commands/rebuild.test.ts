@@ -1,3 +1,4 @@
+import { parseJsonRecord } from "../test-json";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -101,8 +102,11 @@ test("rebuild CLI streams JSONL and fails safely across request and stream error
       const lines = result.stdout
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(["error", "structured-error"]).toContain(lines.at(-1).event);
+        .map((line) => parseJsonRecord(line));
+      const last = lines.at(-1);
+      if (!last) throw new Error("expected stream event");
+      if (typeof last.event !== "string") throw new Error("expected event name");
+      expect(["error", "structured-error"]).toContain(last.event);
     }
     mode = "structured";
     expect(await run(["7"])).toEqual({

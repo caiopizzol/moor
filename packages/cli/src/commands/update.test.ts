@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -83,7 +84,7 @@ test("update status preserves unsafe and unknown readiness in both modes with on
     });
   }
   expect(requests).toEqual(
-    Array(2).fill({
+    Array<(typeof requests)[number]>(2).fill({
       path: "/api/server/update-status",
       method: "GET",
       auth: "Bearer test-key",
@@ -103,7 +104,7 @@ test("update apply reports acceptance in both modes with one authenticated POST"
     });
   }
   expect(requests).toEqual(
-    Array(2).fill({
+    Array<(typeof requests)[number]>(2).fill({
       path: "/api/server/update/apply",
       method: "POST",
       auth: "Bearer test-key",
@@ -150,7 +151,7 @@ test("update apply syntax and configuration fail before any request", async () =
     const result = await run(["update", ...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   expect(await run(["update", "apply", "--json"], { MOOR_URL: "" })).toEqual({
     exitCode: 1,
@@ -189,7 +190,7 @@ test("update apply rejects non-202 successes without claiming acceptance", async
     const result = await run(["update", "apply", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain(
+    expect(parseJsonRecord(result.stderr).error).toContain(
       `Unexpected update response status ${status}`,
     );
   }
@@ -211,13 +212,13 @@ test("update apply reports unusable 202 replies without guessing outcome or retr
     const result = await run(["update", "apply", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain("acceptance details are invalid");
+    expect(parseJsonRecord(result.stderr).error).toContain("acceptance details are invalid");
   }
   response = () => new Response("broken", { status: 202 });
   const result = await run(["update", "apply", "--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(JSON.parse(result.stderr).error).toContain("acceptance details are unreadable");
+  expect(parseJsonRecord(result.stderr).error).toContain("acceptance details are unreadable");
   expect(requests).toHaveLength(payloads.length + 1);
 });
 
@@ -226,8 +227,8 @@ test("update apply transport failure reports unknown outcome and an inspection p
   const result = await run(["update", "apply", "--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(JSON.parse(result.stderr).error).toContain("outcome unknown");
-  expect(JSON.parse(result.stderr).error).toContain("update audit");
+  expect(parseJsonRecord(result.stderr).error).toContain("outcome unknown");
+  expect(parseJsonRecord(result.stderr).error).toContain("update audit");
 });
 
 test("update status preserves safe readiness and extension fields", async () => {
@@ -261,7 +262,7 @@ test("update audit returns all lifecycle states without treating remote failure 
     });
   }
   expect(requests).toEqual(
-    Array(2).fill({
+    Array<(typeof requests)[number]>(2).fill({
       path: "/api/server/update/audit",
       method: "GET",
       auth: "Bearer test-key",
@@ -298,10 +299,10 @@ test("update audit forwards limit bounds and supports empty history", async () =
 test("update inspection preserves signed wall-clock differences from the API", async () => {
   const payload = { ...status, db_backup: { ...status.db_backup, age_seconds: -5 } };
   response = () => Response.json(payload);
-  expect(JSON.parse((await run(["update", "status", "--json"])).stdout)).toEqual(payload);
+  expect(parseJsonUnknown((await run(["update", "status", "--json"])).stdout)).toEqual(payload);
   const audit = { rows: [{ ...row, duration_ms: -1000, finished_at_ms: 0 }] };
   response = () => Response.json(audit);
-  expect(JSON.parse((await run(["update", "audit", "--json"])).stdout)).toEqual(audit);
+  expect(parseJsonUnknown((await run(["update", "audit", "--json"])).stdout)).toEqual(audit);
 });
 
 test("update rejects invalid syntax and limits before requests", async () => {
@@ -321,7 +322,7 @@ test("update rejects invalid syntax and limits before requests", async () => {
     const result = await run(["update", ...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   expect(requests).toEqual([]);
 });
@@ -372,7 +373,7 @@ test("update rejects malformed readiness and audit documents without success out
       const result = await run(["update", action, "--json"]);
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr).error).toBe(`Invalid update ${action} response`);
+      expect(parseJsonRecord(result.stderr).error).toBe(`Invalid update ${action} response`);
     }
   }
 });
@@ -391,7 +392,7 @@ test("update reports HTTP and unreadable JSON errors in both modes without retri
         expect(result.stdout).toBe("");
         expect(result.stderr.length).toBeGreaterThan(0);
         if (json && http)
-          expect(JSON.parse(result.stderr)).toEqual({ error: "unavailable", status: 503 });
+          expect(parseJsonUnknown(result.stderr)).toEqual({ error: "unavailable", status: 503 });
         expect(requests.length).toBe(before + 1);
       }
     }

@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -135,7 +136,7 @@ test("job syntax fails before HTTP and invalid files never start execution", asy
     const result = await run([...args, "--json"], "{}");
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   expect(requests).toEqual([]);
   for (const body of ['{"command":"private-marker"', "[]", "null"]) {
@@ -192,7 +193,7 @@ test("job HTTP errors preserve server outcome and do not retry", async () => {
     const result = await run(["stop", "12", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr)).toMatchObject({ ...body, status });
+    expect(parseJsonUnknown(result.stderr)).toMatchObject({ ...body, status });
     expect(requests).toHaveLength(1);
   }
 });
@@ -212,7 +213,7 @@ test("job start and stop reject unusable success responses without a retry", asy
       );
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr).error).toContain(`Invalid job ${verb} response`);
+      expect(parseJsonRecord(result.stderr).error).toContain(`Invalid job ${verb} response`);
       expect(requests).toHaveLength(verb === "start" ? 2 : 1);
     }
   }

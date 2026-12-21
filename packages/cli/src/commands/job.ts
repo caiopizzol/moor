@@ -37,7 +37,7 @@ export async function jobCommand(
   let file: string | undefined;
   for (let index = 1; index < args.length; index++) {
     const arg = args[index];
-    if (arg === "--json") continue;
+    if (arg === undefined || arg === "--json") continue;
     if (arg === "--file" && verb === "start") {
       if (file !== undefined) return fail("--file may be used only once");
       const value = args[++index];
@@ -72,7 +72,7 @@ export async function jobCommand(
     if (!isRecord(body)) return fail("Job file must contain a JSON object");
   } else if (!/^\d+$/.test(selector) || !Number.isSafeInteger(id) || id <= 0)
     return fail("Job ID must be a positive safe integer");
-  const response = await requestJson<unknown>(
+  const response = await requestJson(
     () =>
       verb === "start"
         ? apiPost(`/api/projects/${id}/exec/async`, body)

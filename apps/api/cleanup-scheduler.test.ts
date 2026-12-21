@@ -1,10 +1,8 @@
-// Tests for scheduler interval parsing and a call with the overlap guard set.
-// These do not exercise interval ticking or prove that overlapping work is skipped.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 
+const cleanup = await import("./cleanup");
 const { _setCycleRunningForTest, parseIntervalHours, runScheduledCleanup } =
   await import("./cleanup-scheduler");
 
@@ -28,33 +26,50 @@ describe("#59 parseIntervalHours — env-driven, off by default", () => {
   });
 
   test("rejects intervals above setInterval ms cap — would silently become a tight loop", () => {
-    // setInterval clamps any ms > 2_147_483_647 (~596h) to 1ms with a
-    // TimeoutOverflowWarning. An operator setting "monthly-ish" 720h
-    // would unknowingly hammer cleanup continuously.
     expect(parseIntervalHours("720")).toBeNull();
     expect(parseIntervalHours("1000")).toBeNull();
   });
 
   test("rejects intervals below 1 minute — never useful, only misconfiguration", () => {
-    expect(parseIntervalHours("0.0001")).toBeNull(); // 0.36 seconds
-    expect(parseIntervalHours("0.01")).toBeNull(); // 36 seconds
+    expect(parseIntervalHours("0.0001")).toBeNull();
+    expect(parseIntervalHours("0.01")).toBeNull();
   });
 
   test("just-above-floor and just-below-ceiling values are accepted", () => {
-    // 1 minute = 1/60 hours ≈ 0.01666...
     expect(parseIntervalHours(`${1 / 60}`)).toBe(1 / 60);
-    // Just under 596.523h (the cap).
+
     expect(parseIntervalHours("596")).toBe(596);
   });
 });
 
 describe("#59 runScheduledCleanup overlap guard", () => {
-  test("skips when a previous cycle is still running — never overlaps", async () => {
-    _setCycleRunningForTest(true);
-    // This checks only that the call resolves with the guard set. Caught
-    // plan/execute failures also resolve, so it does not prove work was skipped.
-    await runScheduledCleanup();
+  afterEach(() => {
+    mock.restore();
     _setCycleRunningForTest(false);
-    expect(true).toBe(true);
+  });
+
+  test("skips when a previous cycle is still running — never overlaps", async () => {
+    const plan = spyOn(cleanup, "planCleanup").mockResolvedValue({
+      candidates: [],
+      total_reclaimable_bytes: 0,
+    });
+    _setCycleRunningForTest(true);
+
+    await runScheduledCleanup();
+
+    expect(plan).not.toHaveBeenCalled();
+  });
+
+  test("runs a cleanup plan when no previous cycle is running", async () => {
+    const plan = spyOn(cleanup, "planCleanup").mockResolvedValue({
+      candidates: [],
+      total_reclaimable_bytes: 0,
+    });
+    _setCycleRunningForTest(false);
+
+    await runScheduledCleanup();
+
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(plan).toHaveBeenCalledWith(["dangling_image"]);
   });
 });

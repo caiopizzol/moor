@@ -1,24 +1,4 @@
-// DB layer for source_credentials. Two type shapes:
-//
-//   - StoredCredential: the raw row including the secret. Used by the
-//     source clone/check path to authenticate to git. NEVER returned from an
-//     API/MCP read.
-//
-//   - CredentialMetadata: includes `secret: { configured, kind }`
-//     derived at read time. The shape all read paths return.
-//
-// Multiple rows can share a hostname (`UNIQUE(hostname, label)`).
-// Builds use the project's explicit `source_credential_id`; without one,
-// stored credentials are not selected. Hostname discovery and ambiguity
-// handling belong to the source check path.
-//
-// State machine:
-//   active  ready for use
-//   failed  last check rejected; a successful recheck can reactivate it
-//
-// v1 is HTTPS PAT only.
-
-import db from "./db";
+import db, { requireRow } from "./db";
 import {
   type CredentialState,
   deriveSecretKind,
@@ -137,31 +117,37 @@ function validatePatchInput(patch: { username?: string; secret?: string; label?:
 
 export function listCredentials(): CredentialMetadata[] {
   const rows = db
-    .query(`SELECT ${SELECT_COLUMNS} FROM source_credentials ORDER BY hostname, label`)
-    .all() as FullRow[];
+    .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
+      `SELECT ${SELECT_COLUMNS} FROM source_credentials ORDER BY hostname, label`,
+    )
+    .all();
   return rows.map(toMetadata);
 }
 
 export function getCredentialById(id: number): CredentialMetadata | null {
   const row = db
-    .query(`SELECT ${SELECT_COLUMNS} FROM source_credentials WHERE id = ?`)
-    .get(id) as FullRow | null;
+    .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
+      `SELECT ${SELECT_COLUMNS} FROM source_credentials WHERE id = ?`,
+    )
+    .get(id);
   return row ? toMetadata(row) : null;
 }
 
-/** Internal-only: returns the raw secret. Used by the source clone/check path to
- *  authenticate. Never expose from an API or MCP response. */
 export function getStoredCredentialById(id: number): StoredCredential | null {
   const row = db
-    .query(`SELECT ${SELECT_COLUMNS} FROM source_credentials WHERE id = ?`)
-    .get(id) as FullRow | null;
+    .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
+      `SELECT ${SELECT_COLUMNS} FROM source_credentials WHERE id = ?`,
+    )
+    .get(id);
   return row ? toStored(row) : null;
 }
 
 export function listCredentialsByHostname(hostname: string): CredentialMetadata[] {
   const rows = db
-    .query(`SELECT ${SELECT_COLUMNS} FROM source_credentials WHERE hostname = ? ORDER BY label`)
-    .all(normalizeHostname(hostname)) as FullRow[];
+    .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
+      `SELECT ${SELECT_COLUMNS} FROM source_credentials WHERE hostname = ? ORDER BY label`,
+    )
+    .all(normalizeHostname(hostname));
   return rows.map(toMetadata);
 }
 
@@ -175,29 +161,26 @@ export function createCredential(input: {
 }): CredentialMetadata {
   validateCreateInput(input);
   const state = input.state ?? "active";
-  const row = db
-    .query(
-      `INSERT INTO source_credentials
+  const row = requireRow(
+    db
+      .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
+        `INSERT INTO source_credentials
          (hostname, label, username, secret, state, expires_at)
        VALUES (?, ?, ?, ?, ?, ?)
        RETURNING ${SELECT_COLUMNS}`,
-    )
-    .get(
-      normalizeHostname(input.hostname),
-      input.label.trim(),
-      input.username,
-      input.secret,
-      state,
-      input.expires_at ?? null,
-    ) as FullRow;
+      )
+      .get(
+        normalizeHostname(input.hostname),
+        input.label.trim(),
+        input.username,
+        input.secret,
+        state,
+        input.expires_at ?? null,
+      ),
+  );
   return toMetadata(row);
 }
 
-/** Rotate fields on an existing credential. Returns updated metadata,
- *  or null if the row doesn't exist. Hostname is intentionally NOT
- *  patchable: changing the lookup key on an existing row would silently
- *  break the source clone/check path for in-flight refs. To change hostname, delete
- *  and recreate. */
 export function updateCredential(
   id: number,
   patch: { username?: string; secret?: string; label?: string; expires_at?: string | null },
@@ -228,15 +211,13 @@ export function updateCredential(
   params.push(id);
 
   const row = db
-    .query(
+    .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
       `UPDATE source_credentials SET ${sets.join(", ")} WHERE id = ? RETURNING ${SELECT_COLUMNS}`,
     )
-    .get(...params) as FullRow | null;
+    .get(...params);
   return row ? toMetadata(row) : null;
 }
 
-/** Update last_checked_at and last_check_status; optionally flip state.
- *  Called by the check endpoint after each ls-remote. */
 export function recordCheckResult(
   id: number,
   result: { state?: CredentialState; status: string },
@@ -251,17 +232,19 @@ export function recordCheckResult(
   params.push(id);
 
   const row = db
-    .query(
+    .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
       `UPDATE source_credentials SET ${sets.join(", ")} WHERE id = ? RETURNING ${SELECT_COLUMNS}`,
     )
-    .get(...params) as FullRow | null;
+    .get(...params);
   return row ? toMetadata(row) : null;
 }
 
 export function projectsUsingCredential(id: number): string[] {
   const rows = db
-    .query("SELECT name FROM projects WHERE source_credential_id = ? ORDER BY name")
-    .all(id) as Array<{ name: string }>;
+    .query<{ name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT name FROM projects WHERE source_credential_id = ? ORDER BY name",
+    )
+    .all(id);
   return rows.map((r) => r.name);
 }
 

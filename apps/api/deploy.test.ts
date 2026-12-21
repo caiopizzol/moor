@@ -109,15 +109,15 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
       imageTag,
       name,
       envs,
-      ports = [],
-      restartPolicy = "unless-stopped",
-      limits = {},
-      volumes = [],
-      _labels = {},
-      extras = {},
+      ports,
+      restartPolicy,
+      limits,
+      volumes,
+      _labels,
+      extras,
     ) => {
       ops.push(
-        `create:${imageTag}:${name}:envs=${envs.length}:ports=${ports.length}:restart=${restartPolicy}:mem=${limits.memoryLimitMb ?? "null"}:cpus=${limits.cpus ?? "null"}:volumes=${volumes.length}:cmd=${extras.command?.length ?? 0}:entrypoint=${extras.entrypoint?.length ?? 0}:files=${extras.files?.length ?? 0}`,
+        `create:${imageTag}:${name}:envs=${envs.length}:ports=${ports?.length ?? 0}:restart=${restartPolicy ?? "unless-stopped"}:mem=${limits?.memoryLimitMb ?? "null"}:cpus=${limits?.cpus ?? "null"}:volumes=${volumes?.length ?? 0}:cmd=${extras?.command?.length ?? 0}:entrypoint=${extras?.entrypoint?.length ?? 0}:files=${extras?.files?.length ?? 0}`,
       );
       return "container-1";
     },

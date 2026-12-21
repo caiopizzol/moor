@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { Project } from "../../contract/src/index";
 import { apiGet, apiPost, apiPut, findProject, readErrorMessage } from "./client";
 
 const originalFetch = globalThis.fetch;
@@ -12,7 +11,7 @@ type FetchCall = {
 };
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  Object.assign(globalThis, { fetch: originalFetch });
   restoreEnv("MOOR_URL", originalMoorUrl);
   restoreEnv("MOOR_API_KEY", originalMoorApiKey);
 });
@@ -29,11 +28,13 @@ function configureClientEnv(): void {
 
 function captureFetch(response: Response): FetchCall[] {
   const calls: FetchCall[] = [];
-  globalThis.fetch = (async (...args: Parameters<typeof fetch>): Promise<Response> => {
-    const [input, init] = args;
-    calls.push({ input, init });
-    return response;
-  }) as typeof fetch;
+  Object.assign(globalThis, {
+    fetch: async (...args: Parameters<typeof fetch>): Promise<Response> => {
+      const [input, init] = args;
+      calls.push({ input, init });
+      return response;
+    },
+  });
   return calls;
 }
 
@@ -45,10 +46,10 @@ function firstCall(calls: FetchCall[]): FetchCall {
 
 describe("client API helpers", () => {
   test("findProject prefers exact names before normalized numeric IDs", () => {
-    const projects = [
+    const projects: { id: number; name: string }[] = [
       { id: 7, name: "api" },
       { id: 8, name: "007" },
-    ] as Project[];
+    ];
 
     expect(findProject(projects, "007")?.id).toBe(8);
     expect(findProject(projects, "0007")?.id).toBe(7);
@@ -91,9 +92,9 @@ describe("client API helpers", () => {
   });
 
   test("readErrorMessage keeps existing response parsing behavior", async () => {
-    await expect(readErrorMessage(new Response("", { status: 503 }))).resolves.toBe("HTTP 503");
-    await expect(
-      readErrorMessage(new Response('{"error":"bad key"}', { status: 401 })),
-    ).resolves.toBe("bad key");
+    expect(readErrorMessage(new Response("", { status: 503 }))).resolves.toBe("HTTP 503");
+    expect(readErrorMessage(new Response('{"error":"bad key"}', { status: 401 }))).resolves.toBe(
+      "bad key",
+    );
   });
 });

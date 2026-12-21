@@ -8,8 +8,8 @@ export default defineConfig({
       "/api": {
         target: "http://localhost:3000",
         ws: true,
-        timeout: 0, // No timeout for SSE streams
-        // Disable buffering so SSE streams arrive in real time
+        timeout: 0,
+
         configure: (proxy) => {
           proxy.on("proxyRes", (proxyRes) => {
             if (proxyRes.headers["content-type"]?.includes("text/event-stream")) {

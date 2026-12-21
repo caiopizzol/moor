@@ -37,14 +37,9 @@ export function deriveRunStatus(row: {
   return row.exit_code === 0 ? "success" : "failed";
 }
 
-// A runs row can be a cron run, a build/manual run, OR a cron run whose cron
-// was deleted (cron_id was SET NULL by the FK). The list alone can't tell the
-// latter two apart, so labels are honest about ambiguity instead of confidently
-// calling NULL cron_id "build."
-export function deriveRunType(row: { cron_id: number | null; cron_name: string | null }): string {
+export function deriveRunType(row: { cron_id: number | null; cron_name?: string | null }): string {
   if (row.cron_name) return `cron(${row.cron_name})`;
-  // cron_id IS NULL — could be a genuine build/manual run, or a cron run
-  // whose cron has since been deleted (ON DELETE SET NULL on the FK).
+
   return "build_or_manual";
 }
 
@@ -66,8 +61,6 @@ export function appendStream(
 ): void {
   if (!raw && totalBytes === 0) return;
   if (!raw) {
-    // API returned an empty string but the stream did emit data (totalBytes > 0
-    // is possible when no bytes survived API-side tail cap, though unlikely).
     lines.push(`${name}_total_bytes=${totalBytes}`);
     return;
   }

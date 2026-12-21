@@ -1,3 +1,4 @@
+import { writeError, writeLog } from "../log";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -12,8 +13,6 @@ const CLIENT_ALIASES: Record<string, Client> = {
 const DEFAULT_URL = "http://127.0.0.1:8080";
 const PLACEHOLDER_KEY = "<your-api-key>";
 
-/** Parse cwd's .env conservatively. Skips blank/comment lines, strips one
- *  matching pair of surrounding quotes, does not interpolate or expand. */
 function parseDotEnv(path: string): Record<string, string> {
   if (!existsSync(path)) return {};
   const content = readFileSync(path, "utf8");
@@ -61,9 +60,7 @@ function configFor(client: Client, url: string, apiKey: string): string {
       2,
     );
   }
-  // codex TOML. TOML basic-string escape rules (" and \) are a subset of
-  // JSON's, so JSON.stringify produces a valid quoted TOML string for any
-  // value - including URLs/keys that contain quotes or backslashes.
+
   return [
     "[mcp_servers.moor]",
     'command = "bunx"',
@@ -87,7 +84,7 @@ function parseFlags(args: string[]): { client?: string; url?: string; apiKey?: s
 }
 
 function printHelp() {
-  console.log(`moor mcp config - Generate MCP client config snippet for moor
+  writeLog(`moor mcp config - Generate MCP client config snippet for moor
 
 Usage: moor mcp config --client <name> [--url <url>] [--api-key <key>]
 
@@ -113,24 +110,24 @@ export function mcpCommand(args: string[]) {
   }
 
   if (subcommand !== "config") {
-    console.error(`Unknown mcp subcommand: ${subcommand}\n`);
+    writeError(`Unknown mcp subcommand: ${subcommand}\n`);
     printHelp();
     process.exit(1);
   }
 
   const flags = parseFlags(args.slice(1));
   if (!flags.client) {
-    console.error("moor mcp config requires --client <claude|claude-code|codex>\n");
+    writeError("moor mcp config requires --client <claude|claude-code|codex>\n");
     printHelp();
     process.exit(1);
   }
   const client = CLIENT_ALIASES[flags.client];
   if (!client) {
-    console.error(`Unknown client: ${flags.client}. Expected one of: claude, claude-code, codex`);
+    writeError(`Unknown client: ${flags.client}. Expected one of: claude, claude-code, codex`);
     process.exit(1);
   }
 
   const url = flags.url || DEFAULT_URL;
   const apiKey = resolveApiKey(flags.apiKey);
-  console.log(configFor(client, url, apiKey));
+  writeLog(configFor(client, url, apiKey));
 }

@@ -1,20 +1,16 @@
 #!/usr/bin/env bun
-// Generates the tool reference table embedded in packages/mcp/README.md.
-//
-// Approach: runtime import, no live server needed. Each register*Tools function
-// only touches its `client` argument inside tool handler closures, never at
-// registration time, so we call them with a stub client and a stub server that
-// records the name + title + description passed to registerTool. This keeps the
-// docs in lockstep with the actual registrations (single source of truth) rather
-// than re-parsing source with brittle regexes.
-//
-// Run: bun run scripts/generate-tool-docs.ts        (rewrites README section)
-//      bun run scripts/generate-tool-docs.ts --check (fails if README is stale)
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format } from "vite-plus/fmt";
+import {
+  McpServer,
+  type RegisteredTool,
+  type StandardSchemaWithJSON,
+  type ToolAnnotations,
+  type ToolCallback,
+} from "@modelcontextprotocol/server";
 
 import { registerCleanupTools } from "../src/tools/cleanup";
 import type { ToolContext } from "../src/tools/context";
@@ -26,28 +22,51 @@ import { registerRunTools } from "../src/tools/runs";
 import { registerServerTools } from "../src/tools/server";
 import { registerUpdateTools } from "../src/tools/update";
 
-type CapturedTool = { name: string; title: string; description: string; domain: string };
+type CapturedTool = { name: string; title: string; description: string };
 
-// Minimal stand-in for McpServer: records each registration. The register
-// functions type their first arg as McpServer, so we cast at the call site.
-function makeCaptureServer(sink: CapturedTool[], domain: string) {
-  return {
-    registerTool(name: string, config: { title?: string; description?: string }): void {
-      sink.push({
-        name,
-        title: config.title ?? "",
-        description: (config.description ?? "").replace(/\s+/g, " ").trim(),
-        domain,
-      });
+class CaptureServer extends McpServer {
+  constructor(private readonly sink: CapturedTool[]) {
+    super({ name: "moor-docs", version: "0.0.0" });
+  }
+
+  override registerTool<
+    OutputArgs extends StandardSchemaWithJSON,
+    InputArgs extends StandardSchemaWithJSON | undefined = undefined,
+  >(
+    name: string,
+    config: {
+      title?: string;
+      description?: string;
+      inputSchema?: InputArgs;
+      outputSchema?: OutputArgs;
+      annotations?: ToolAnnotations;
+      _meta?: Record<string, unknown>;
     },
-  };
+    handler: ToolCallback<InputArgs>,
+  ): RegisteredTool {
+    this.sink.push({
+      name,
+      title: config.title ?? "",
+      description: (config.description ?? "").replace(/\s+/g, " ").trim(),
+    });
+    return super.registerTool(name, config, handler);
+  }
 }
 
-// The register functions never call into the client during registration, so an
-// empty stub is enough to collect metadata.
-const stubClient = {} as ToolContext;
+const stubClient: ToolContext = {
+  apiResponse: {
+    get: async () => new Response(),
+    post: async () => new Response(),
+    put: async () => new Response(),
+    delete: async () => new Response(),
+  },
+  resolveProject: async () => {
+    throw new Error("documentation generation does not call the client");
+  },
+  readErrorMessage: async () => "",
+  readSSE: async () => ({ logs: "" }),
+};
 
-// Ordered so the table reads deploy-first, matching the recommended workflow.
 const domains: { name: string; register: typeof registerProjectTools }[] = [
   { name: "Projects", register: registerProjectTools },
   { name: "Deployments & runs", register: registerRunTools },
@@ -59,9 +78,6 @@ const domains: { name: string; register: typeof registerProjectTools }[] = [
   { name: "Cleanup", register: registerCleanupTools },
 ];
 
-// Keep the default agent surface small and outcome-oriented. Every tool remains
-// registered. Tools outside this set are grouped under advanced administration
-// so an agent can discover them when the task actually needs host maintenance.
 const CORE_TOOL_NAMES = new Set([
   "moor_status",
   "moor_project_get",
@@ -94,7 +110,7 @@ const sections: { domain: string; tools: CapturedTool[] }[] = [];
 let total = 0;
 for (const { name, register } of domains) {
   const tools: CapturedTool[] = [];
-  register(makeCaptureServer(tools, name) as never, stubClient);
+  register(new CaptureServer(tools), stubClient);
   sections.push({ domain: name, tools });
   total += tools.length;
 }
@@ -115,20 +131,14 @@ function renderMarkdown(): string {
   ]) {
     lines.push(`### ${category.title}`);
     lines.push("");
-    for (const { domain } of sections) {
-      const domainTools = category.tools.filter((tool) => tool.domain === domain);
-      if (domainTools.length === 0) continue;
-      lines.push(`#### ${domain}`);
-      lines.push("");
-      lines.push("| Tool | Title | Description |");
-      lines.push("| --- | --- | --- |");
-      for (const t of domainTools) {
-        const desc = t.description.replace(/\|/g, "\\|");
-        const title = t.title.replace(/\|/g, "\\|");
-        lines.push(`| \`${t.name}\` | ${title} | ${desc} |`);
-      }
-      lines.push("");
+    lines.push("| Tool | Title | Description |");
+    lines.push("| --- | --- | --- |");
+    for (const t of category.tools) {
+      const desc = t.description.replace(/\|/g, "\\|");
+      const title = t.title.replace(/\|/g, "\\|");
+      lines.push(`| \`${t.name}\` | ${title} | ${desc} |`);
     }
+    lines.push("");
   }
   return lines.join("\n").trimEnd();
 }
@@ -143,8 +153,8 @@ const readme = readFileSync(readmePath, "utf8");
 const beginIdx = readme.indexOf(BEGIN);
 const endIdx = readme.indexOf(END);
 if (beginIdx === -1 || endIdx === -1 || endIdx < beginIdx) {
-  console.error(`Could not find generated-section markers in ${readmePath}.`);
-  console.error(`Add these markers where the table should live:\n${BEGIN}\n${END}`);
+  writeError(`Could not find generated-section markers in ${readmePath}.`);
+  writeError(`Add these markers where the table should live:\n${BEGIN}\n${END}`);
   process.exit(1);
 }
 
@@ -158,11 +168,13 @@ const next = formatted.code;
 
 if (process.argv.includes("--check")) {
   if (next !== readme) {
-    console.error("README tool table is stale. Run `bun run docs` and commit.");
+    writeError("README tool table is stale. Run `bun run docs` and commit.");
     process.exit(1);
   }
-  console.log(`README tool table is up to date (${total} tools).`);
+  writeLog(`README tool table is up to date (${total} tools).`);
 } else {
   writeFileSync(readmePath, next);
-  console.log(`Wrote ${total} tools across ${sections.length} domains to README.md.`);
+  writeLog(`Wrote ${total} tools across ${sections.length} domains to README.md.`);
 }
+
+import { writeError, writeLog } from "../src/log";

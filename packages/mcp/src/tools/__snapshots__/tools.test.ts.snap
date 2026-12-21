@@ -1,0 +1,28 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`project tools moor_deploy renders create plus run output 1`] = `
+"Created project app (id=10).
+
+Deployment run id: 42. Use moor_run_get to poll it.
+Build/run output:
+pull complete
+started
+"
+`;
+
+exports[`server tools moor_drain_status renders drain state and active work 1`] = `
+"drain: ON (reason: updating moor)
+  started_at:  2026-07-06T12:00:00Z
+  expires_at:  2026-07-06T12:30:00Z (auto-clear)
+active: builds=1 execs=2 crons=0 terminals=3"
+`;
+
+exports[`update tools moor_update_status renders preflight state 1`] = `
+"moor 0.53.0 (image_id: sha256:local)
+repo_digest: (none — locally built or stale inspect)
+update availability unknown — registry unreachable: timeout
+active: builds=1 execs=0 crons=0 terminals=0
+safe_to_update: NO
+  - builds in flight
+recommended: docker compose pull moor && docker compose up -d moor"
+`;

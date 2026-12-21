@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 type Props = { projectId: number };
@@ -13,19 +13,29 @@ export function EnvVars({ projectId }: Props) {
   const [dirty, setDirty] = useState(false);
   const [rawMode, setRawMode] = useState(false);
   const [rawText, setRawText] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  const latestLoad = useRef(0);
 
   const load = useCallback(async () => {
+    const request = ++latestLoad.current;
+    setLoaded(false);
+    setLoadError(null);
     try {
       const data = await api.envs.list(projectId);
+      if (request !== latestLoad.current) return;
       setRows(data.map((e) => ({ id: makeId(), key: e.key, value: e.value })));
       setDirty(false);
-    } catch {
-      // ignore
+      setLoaded(true);
+    } catch (e) {
+      if (request !== latestLoad.current) return;
+      setLoadError(e instanceof Error ? e.message : String(e));
     }
   }, [projectId]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   const update = (i: number, field: "key" | "value", val: string) => {
@@ -53,7 +63,7 @@ export function EnvVars({ projectId }: Props) {
         if (eq === -1) return null;
         const key = line.slice(0, eq).trim();
         let value = line.slice(eq + 1).trim();
-        // Strip surrounding quotes
+
         if (
           (value.startsWith('"') && value.endsWith('"')) ||
           (value.startsWith("'") && value.endsWith("'"))
@@ -93,13 +103,28 @@ export function EnvVars({ projectId }: Props) {
       setDirty(false);
       setRawMode(false);
     } catch (e) {
-      alert(`Failed to save: ${e}`);
+      alert(`Failed to save: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSaving(false);
     }
   };
 
   const isDirty = rawMode ? rawText !== rowsToRawText(rows) : dirty;
+
+  if (loadError !== null) {
+    return (
+      <div>
+        <div className="auth-error">Failed to load environment variables: {loadError}</div>
+        <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={load}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!loaded) {
+    return <div style={{ color: "var(--text-muted)", fontSize: "0.8em" }}>Loading...</div>;
+  }
 
   return (
     <div>

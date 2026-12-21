@@ -270,11 +270,8 @@ export async function deployCommand(
 
   if (response.status === 202) {
     try {
-      const accepted = (await response.json()) as DeploySummary & {
-        run_id?: number;
-        status?: "running";
-      };
-      if (!isDeploySummary(accepted) || typeof accepted.run_id !== "number") {
+      const accepted: unknown = await response.json();
+      if (!isDeploySummary(accepted) || !isRunStartedEvent(accepted)) {
         throw new Error("Deploy response did not include project metadata or run id");
       }
       if (parsed.json) {
@@ -366,12 +363,13 @@ function parseEnvJson(text: string): Record<string, string> {
   if (Object.values(value).some((entry) => typeof entry !== "string")) {
     throw new Error("expected every environment value to be a string");
   }
-  return value as Record<string, string>;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, String(entry)]));
 }
 
 function isDeploySummary(value: unknown): value is DeploySummary {
   if (typeof value !== "object" || value === null) return false;
-  const summary = value as Partial<DeploySummary>;
+  if (Array.isArray(value)) return false;
+  const summary: Partial<DeploySummary> = value;
   return (
     (summary.action === "created" || summary.action === "updated") &&
     typeof summary.project_id === "number" &&
@@ -385,7 +383,8 @@ function isDeploySummary(value: unknown): value is DeploySummary {
 
 function isStructuredError(value: unknown): value is { code: string; message: string } {
   if (typeof value !== "object" || value === null) return false;
-  const error = value as { code?: unknown; message?: unknown };
+  if (Array.isArray(value)) return false;
+  const error: { code?: unknown; message?: unknown } = value;
   return typeof error.code === "string" && typeof error.message === "string";
 }
 
@@ -393,7 +392,7 @@ function isRunStartedEvent(
   value: unknown,
 ): value is { run_id: number; project_id: number; status: "running" } {
   if (typeof value !== "object" || value === null) return false;
-  const event = value as { run_id?: unknown; project_id?: unknown; status?: unknown };
+  const event: { run_id?: unknown; project_id?: unknown; status?: unknown } = value;
   return (
     typeof event.run_id === "number" &&
     typeof event.project_id === "number" &&

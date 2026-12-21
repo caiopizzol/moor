@@ -1,13 +1,3 @@
-// #80 PR #6: pure renderers for moor_update_audit. Lives next to its
-// consumer (the MCP tool) so the formatting that operators actually
-// see has direct test coverage.
-//
-// Each row renders as a multi-line block with id, state, duration,
-// digest deltas, prev_image_id, backup path, and per-field tailed
-// error_log / rollback_error.
-
-/** API row shape returned by GET /api/server/update/audit. Subset of
- *  the full DB row — only what the renderer needs. */
 export type UpdateAuditApiRow = {
   id: number;
   state: string;
@@ -24,18 +14,13 @@ export type UpdateAuditApiRow = {
 export const DEFAULT_LOG_TAIL_BYTES = 4096;
 export const MAX_LOG_TAIL_BYTES = 16384;
 
-/** Pure: short-form a sha256 digest for compact rendering (first 7 +
- *  last 7). Accepts both raw `sha256:<hex>` and `repo@sha256:<hex>`
- *  forms; returns the input unchanged on anything else. */
 export function shortDigest(s: string | null | undefined): string {
   if (!s) return "(none)";
-  const m = s.match(/^(?:[^@]+@)?sha256:([0-9a-f]{64})$/);
-  if (!m) return s;
-  const hex = m[1];
+  const hex = s.match(/^(?:[^@]+@)?sha256:([0-9a-f]{64})$/)?.[1];
+  if (!hex) return s;
   return `sha256:${hex.slice(0, 7)}…${hex.slice(-7)}`;
 }
 
-/** Pure: human-readable duration. Mirrors the format moor_runs uses. */
 export function fmtDuration(ms: number | null): string {
   if (ms == null) return "—";
   if (ms < 1000) return `${ms}ms`;
@@ -46,10 +31,6 @@ export function fmtDuration(ms: number | null): string {
   return `${m}m${rem}s`;
 }
 
-/** Pure: tail-truncate a string to maxBytes with a visible marker.
- *  maxBytes=0 means omit the field body entirely (returns the marker
- *  alone). Used per-field for error_log + rollback_error so a
- *  crashed update with a long log doesn't blow up the token budget. */
 export function tailLog(s: string | null | undefined, maxBytes: number): string {
   if (s == null) return "";
   if (maxBytes <= 0) {
@@ -64,8 +45,6 @@ export function tailLog(s: string | null | undefined, maxBytes: number): string 
   return `[...${dropped} earlier bytes truncated]\n${tail}`;
 }
 
-/** Pure: render one audit row. tail_bytes applies separately to
- *  error_log and rollback_error; absent fields are skipped. */
 export function renderAuditRow(row: UpdateAuditApiRow, opts: { tail_bytes?: number } = {}): string {
   const tail = Math.min(opts.tail_bytes ?? DEFAULT_LOG_TAIL_BYTES, MAX_LOG_TAIL_BYTES);
   const lines: string[] = [
@@ -81,8 +60,6 @@ export function renderAuditRow(row: UpdateAuditApiRow, opts: { tail_bytes?: numb
   return lines.join("\n");
 }
 
-/** Pure: render a list of rows separated by a blank line. Empty list
- *  returns the documented "no updates yet" string. */
 export function renderAuditList(
   rows: UpdateAuditApiRow[],
   opts: { tail_bytes?: number } = {},

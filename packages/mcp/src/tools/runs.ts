@@ -1,8 +1,42 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { readJsonResponse, readStructuredApiError, RunStartedSchema } from "../api-schemas";
 import { appendStream, deriveRunStatus, deriveRunType, formatMsShort } from "../format";
-import type { ToolContext } from "./context";
-export function registerRunTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+
+const LogsSchema = z.object({ logs: z.string(), state: z.string().optional() });
+
+const RunBaseSchema = z.object({
+  id: z.number(),
+  cron_id: z.number().nullable(),
+  cron_name: z.string().nullable().optional(),
+  cron_command: z.string().nullable().optional(),
+  started_at: z.string(),
+  finished_at: z.string().nullable(),
+  exit_code: z.number().nullable(),
+  duration_ms: z.number().nullable(),
+});
+
+const RunListSchema = z.object({
+  runs: z.array(
+    RunBaseSchema.extend({
+      stdout_bytes: z.number(),
+      stderr_bytes: z.number(),
+      stdout_total_bytes: z.number().nullable().optional(),
+      stderr_total_bytes: z.number().nullable().optional(),
+    }),
+  ),
+  total: z.number(),
+});
+
+const RunDetailSchema = RunBaseSchema.extend({
+  stdout: z.string().nullable(),
+  stderr: z.string().nullable(),
+  stdout_total_bytes: z.number().nullable().optional(),
+  stderr_total_bytes: z.number().nullable().optional(),
+});
+
+const RunStopSchema = z.object({ result: z.string() });
+export function registerRunTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage, readSSE } = client;
 
   server.registerTool(
@@ -18,16 +52,19 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
     },
     async ({ project, lines }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.get(`/api/projects/${p.id}/logs?tail=${lines}`);
-      // 502 = API surfaced a Docker daemon failure. Throw so the agent
-      // gets a tool error, not silent empty logs.
+      const path = `/api/projects/${p.id}/logs?tail=${lines}`;
+      const res = await apiResponse.get(path);
+
       if (res.status === 502) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(`Docker error: ${data.error ?? "unknown"}`);
+        const data: unknown = await res.json().catch(() => ({}));
+        const message = isRecord(data) && typeof data.error === "string" ? data.error : "unknown";
+        throw new Error(`Docker error: ${message}`);
       }
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as { logs: string; state?: string };
+      const data = await readJsonResponse(res, path, LogsSchema);
       switch (data.state) {
+        case undefined:
+          return { content: [{ type: "text", text: data.logs || "(no logs)" }] };
         case "no_container":
           return {
             content: [{ type: "text", text: "(project hasn't been started yet — no container)" }],
@@ -51,7 +88,6 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
             ],
           };
         default:
-          // "ok" or undefined (older API) — render raw.
           return {
             content: [{ type: "text", text: data.logs || "(no logs)" }],
           };
@@ -72,7 +108,9 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
           .boolean()
           .optional()
           .default(true)
-          .describe("Wait for the build and container start. Set false to return a run_id immediately."),
+          .describe(
+            "Wait for the build and container start. Set false to return a run_id immediately.",
+          ),
       }),
     },
     async ({ project, no_cache, wait }) => {
@@ -82,12 +120,6 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
       if (!wait) params.set("wait", "false");
       const query = params.toString() ? `?${params.toString()}` : "";
       const res = await apiResponse.post(`/api/projects/${p.id}/run${query}`);
-      // /run can fail BEFORE opening the SSE stream — resolver validation,
-      // drain mode, invalid URL, credential_not_active. Those land as a
-      // plain JSON or text body that readSSE walks without matching any
-      // event:/data: lines, returning empty everything. Without this guard
-      // the tool would silently report "Rebuild complete." on a failed build.
-      // Mirrors the existing moor_deploy guard at the /run call site.
       if (!res.ok) {
         const structured = await readStructuredApiError(res);
         if (structured) {
@@ -104,19 +136,12 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
         }
         throw new Error(`[run] ${await readErrorMessage(res)}`);
       }
-      if (!wait) {
-        const accepted = (await res.json()) as {
-          run_id: number;
-          project_id: number;
-          status: "running";
-        };
+      if (res.status === 202) {
+        const accepted = await readJsonResponse(res, "/run", RunStartedSchema);
         const text = `Deployment accepted as run ${accepted.run_id}. Poll it with moor_run_get.`;
         return { content: [{ type: "text", text }], structuredContent: accepted };
       }
       const { logs, error, structuredError, run } = await readSSE(res);
-      // #119: a classified failure (today: source_credential_required) gets
-      // returned as isError with a structured payload the agent can branch
-      // on. Unclassified errors keep throwing so the existing UX is preserved.
       if (structuredError) {
         return {
           content: [
@@ -180,27 +205,10 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
     },
     async ({ project, page }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.get(
-        `/api/projects/${p.id}/runs?include_output=false&page=${page}`,
-      );
+      const path = `/api/projects/${p.id}/runs?include_output=false&page=${page}`;
+      const res = await apiResponse.get(path);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const data = (await res.json()) as {
-        runs: Array<{
-          id: number;
-          cron_id: number | null;
-          cron_name: string | null;
-          cron_command: string | null;
-          started_at: string;
-          finished_at: string | null;
-          exit_code: number | null;
-          duration_ms: number | null;
-          stdout_bytes: number;
-          stderr_bytes: number;
-          stdout_total_bytes?: number;
-          stderr_total_bytes?: number;
-        }>;
-        total: number;
-      };
+      const data = await readJsonResponse(res, path, RunListSchema);
       if (data.runs.length === 0) {
         return {
           content: [{ type: "text", text: `No runs recorded for ${p.name}.` }],
@@ -215,11 +223,7 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
         const status = deriveRunStatus(r);
         const exit = r.exit_code != null ? ` exit=${r.exit_code}` : "";
         const cmd = r.cron_command ? ` cmd="${r.cron_command}"` : "";
-        // #65: surface "what was emitted" (total) per byte field. For live or
-        // already-truncated build runs total > stored; for crons and historical
-        // build rows they're equal. Showing total is the operationally useful
-        // number — "what did Docker actually produce" — and stays accurate as a
-        // build streams in. Fall back to stdout_bytes if the API is old.
+
         const outTotal = r.stdout_total_bytes ?? r.stdout_bytes;
         const errTotal = r.stderr_total_bytes ?? r.stderr_bytes;
         lines.push(
@@ -251,23 +255,11 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
     },
     async ({ run_id, tail_bytes }) => {
       const cap = tail_bytes ?? 8192;
-      const res = await apiResponse.get(`/api/runs/${run_id}`);
+      const path = `/api/runs/${run_id}`;
+      const res = await apiResponse.get(path);
       if (res.status === 404) throw new Error(`run_id ${run_id} not found`);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
-      const r = (await res.json()) as {
-        id: number;
-        cron_id: number | null;
-        cron_name: string | null;
-        cron_command: string | null;
-        started_at: string;
-        finished_at: string | null;
-        exit_code: number | null;
-        duration_ms: number | null;
-        stdout: string | null;
-        stderr: string | null;
-        stdout_total_bytes?: number | null;
-        stderr_total_bytes?: number | null;
-      };
+      const r = await readJsonResponse(res, path, RunDetailSchema);
       const lines: string[] = [];
       const type = deriveRunType(r);
       const status = deriveRunStatus(r);
@@ -278,11 +270,7 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
       if (r.cron_command) lines.push(`cron_command: ${r.cron_command}`);
       lines.push(`started_at: ${r.started_at}`);
       if (r.finished_at) lines.push(`finished_at: ${r.finished_at}`);
-      // #65: runs.stdout/stderr for build runs is a server-side 64 KiB tail
-      // (TAIL_CAP_BYTES). Use stdout_total_bytes / stderr_total_bytes when the
-      // API provides them so appendStream can honestly report "last X of Y".
-      // For cron rows the stored payload IS the full output, and total == stored.
-      // Fall back to encoded length for older APIs that don't return the totals.
+
       const stdoutStr = r.stdout ?? "";
       const stderrStr = r.stderr ?? "";
       const enc = new TextEncoder();
@@ -306,20 +294,13 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
     },
     async ({ run_id }) => {
       const res = await apiResponse.post(`/api/runs/${run_id}/stop`);
-      // The /stop route returns 200 for cancelled/cancelled_cron and 4xx
-      // for the rest of the known result categories (with a result field
-      // either way). All of those are expected outcomes — render them as
-      // content so the agent can react without try/catch. Only surface as
-      // an error if the response doesn't fit the documented shape (server
-      // error, parse failure, etc).
-      let data: { ok?: boolean; result?: string; error?: string };
-      try {
-        data = (await res.json()) as { ok?: boolean; result?: string; error?: string };
-      } catch {
+
+      const data: unknown = await res.json().catch(() => {
         throw new Error(`run_id=${run_id} server error: ${res.status} ${res.statusText}`);
-      }
-      if (typeof data.result === "string") {
-        return { content: [{ type: "text", text: `run_id=${run_id} ${data.result}` }] };
+      });
+      const stop = RunStopSchema.safeParse(data);
+      if (stop.success) {
+        return { content: [{ type: "text", text: `run_id=${run_id} ${stop.data.result}` }] };
       }
       throw new Error(
         `run_id=${run_id} unexpected response: status=${res.status} body=${JSON.stringify(data)}`,
@@ -328,16 +309,6 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
   );
 }
 
-async function readStructuredApiError(
-  response: Response,
-): Promise<{ code: string; message: string; [key: string]: unknown } | null> {
-  const body = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body || typeof body.code !== "string") return null;
-  const detail =
-    typeof body.message === "string"
-      ? body.message
-      : typeof body.error === "string"
-        ? body.error
-        : `HTTP ${response.status}`;
-  return { ...body, message: detail } as { code: string; message: string; [key: string]: unknown };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

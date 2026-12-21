@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, describe, expect, test } from "bun:test";
 import { deployCommand, parseDeployArgs } from "./deploy";
 
@@ -6,7 +7,7 @@ const originalMoorUrl = process.env.MOOR_URL;
 const originalMoorApiKey = process.env.MOOR_API_KEY;
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  Object.assign(globalThis, { fetch: originalFetch });
   restoreEnv("MOOR_URL", originalMoorUrl);
   restoreEnv("MOOR_API_KEY", originalMoorApiKey);
 });
@@ -136,15 +137,20 @@ describe("project deploy command", () => {
   test("reads env values outside argv and renders the human stream", async () => {
     configureClientEnv();
     const calls: Array<{ path: string; body: unknown }> = [];
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-      calls.push({ path: url.pathname, body: JSON.parse(String(init?.body)) });
-      return sseResponse([
-        'event: deploy\ndata: {"action":"created","project_id":7,"project_name":"app",',
-        '"env_keys":["TOKEN"],"run":true,"env_changes_pending_restart":false}\n\n',
-        'event: log\ndata: "pull complete\\n"\n\nevent: done\ndata: "Container started"\n\n',
-      ]);
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        calls.push({
+          path: url.pathname,
+          body: typeof init?.body === "string" ? parseJsonUnknown(init.body) : undefined,
+        });
+        return sseResponse([
+          'event: deploy\ndata: {"action":"created","project_id":7,"project_name":"app",',
+          '"env_keys":["TOKEN"],"run":true,"env_changes_pending_restart":false}\n\n',
+          'event: log\ndata: "pull complete\\n"\n\nevent: done\ndata: "Container started"\n\n',
+        ]);
+      },
+    });
     const readPaths: string[] = [];
     const capture = captureOutput(async (path) => {
       readPaths.push(path);
@@ -168,21 +174,21 @@ describe("project deploy command", () => {
         },
       },
     ]);
-    expect(capture.stdout.join("")).toBe(
-      "Created project app (id=7).\nMerged 1 env var(s): TOKEN.\npull complete\nContainer started\n",
-    );
+    expect(capture.stdout.join("")).toMatchSnapshot();
     expect(capture.stderr).toEqual([]);
   });
 
   test("emits each chunked stream event as JSONL", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> =>
-      sseResponse([
-        'event: deploy\ndata: {"action":"updated","project_id":7,',
-        '"project_name":"app","env_keys":[],"run":true,',
-        '"env_changes_pending_restart":false}\n\nevent: log\nda',
-        'ta: "started\\n"\n\nevent: done\ndata: "Container started"\n\n',
-      ])) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        sseResponse([
+          'event: deploy\ndata: {"action":"updated","project_id":7,',
+          '"project_name":"app","env_keys":[],"run":true,',
+          '"env_changes_pending_restart":false}\n\nevent: log\nda',
+          'ta: "started\\n"\n\nevent: done\ndata: "Container started"\n\n',
+        ]),
+    });
     const capture = captureOutput();
 
     const exitCode = await deployCommand(
@@ -191,7 +197,7 @@ describe("project deploy command", () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(capture.stdout.map((line) => JSON.parse(line))).toEqual([
+    expect(capture.stdout.map((line) => parseJsonUnknown(line))).toEqual([
       {
         event: "deploy",
         data: {
@@ -211,12 +217,14 @@ describe("project deploy command", () => {
 
   test("returns a nonzero exit for a structured stream failure", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> =>
-      sseResponse([
-        'event: deploy\ndata: {"action":"created","project_id":7,"project_name":"app","env_keys":[],"run":true,"env_changes_pending_restart":false}\n\n',
-        'event: structured-error\ndata: {"code":"source_credential_required","message":"credential required"}\n\n',
-        'event: error\ndata: "clone failed"\n\n',
-      ])) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        sseResponse([
+          'event: deploy\ndata: {"action":"created","project_id":7,"project_name":"app","env_keys":[],"run":true,"env_changes_pending_restart":false}\n\n',
+          'event: structured-error\ndata: {"code":"source_credential_required","message":"credential required"}\n\n',
+          'event: error\ndata: "clone failed"\n\n',
+        ]),
+    });
     const capture = captureOutput();
 
     const exitCode = await deployCommand(
@@ -230,11 +238,13 @@ describe("project deploy command", () => {
 
   test("keeps reader failures in the JSONL stream after streaming begins", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> =>
-      sseResponse([
-        'event: deploy\ndata: {"action":"created","project_id":7,"project_name":"app","env_keys":[],"run":true,"env_changes_pending_restart":false}\n\n',
-        "event: log\ndata: not-json\n\n",
-      ])) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        sseResponse([
+          'event: deploy\ndata: {"action":"created","project_id":7,"project_name":"app","env_keys":[],"run":true,"env_changes_pending_restart":false}\n\n',
+          "event: log\ndata: not-json\n\n",
+        ]),
+    });
     const capture = captureOutput();
 
     const exitCode = await deployCommand(
@@ -244,7 +254,7 @@ describe("project deploy command", () => {
 
     expect(exitCode).toBe(1);
     expect(capture.stderr).toEqual([]);
-    const events = capture.stdout.map((line) => JSON.parse(line));
+    const events = capture.stdout.map((line) => parseJsonRecord(line));
     expect(events[0]).toEqual({
       event: "deploy",
       data: {
@@ -262,8 +272,10 @@ describe("project deploy command", () => {
 
   test("renders pre-stream API failures as JSON on stderr", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> =>
-      Response.json({ error: "project already exists" }, { status: 409 })) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        Response.json({ error: "project already exists" }, { status: 409 }),
+    });
     const capture = captureOutput();
 
     const exitCode = await deployCommand(
@@ -278,17 +290,19 @@ describe("project deploy command", () => {
 
   test("preserves structured pre-stream API failures in JSON mode", async () => {
     configureClientEnv();
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> =>
-      Response.json(
-        {
-          ok: false,
-          code: "credential_not_active",
-          source_credential_id: 42,
-          state: "failed",
-          error: "credential is not active",
-        },
-        { status: 400 },
-      )) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        Response.json(
+          {
+            ok: false,
+            code: "credential_not_active",
+            source_credential_id: 42,
+            state: "failed",
+            error: "credential is not active",
+          },
+          { status: 400 },
+        ),
+    });
     const capture = captureOutput();
 
     const exitCode = await deployCommand(
@@ -297,7 +311,7 @@ describe("project deploy command", () => {
     );
 
     expect(exitCode).toBe(1);
-    expect(JSON.parse(capture.stderr.join(""))).toEqual({
+    expect(parseJsonUnknown(capture.stderr.join(""))).toEqual({
       ok: false,
       code: "credential_not_active",
       source_credential_id: 42,
@@ -310,10 +324,12 @@ describe("project deploy command", () => {
   test("rejects invalid env JSON before making a request", async () => {
     configureClientEnv();
     let fetchCalled = false;
-    globalThis.fetch = (async (..._args: Parameters<typeof fetch>): Promise<Response> => {
-      fetchCalled = true;
-      return Response.json({});
-    }) as typeof fetch;
+    Object.assign(globalThis, {
+      fetch: async (..._args: Parameters<typeof fetch>): Promise<Response> => {
+        fetchCalled = true;
+        return Response.json({});
+      },
+    });
     const capture = captureOutput(async () => '{"PORT":3000}');
 
     const exitCode = await deployCommand(

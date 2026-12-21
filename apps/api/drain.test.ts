@@ -1,12 +1,9 @@
-// Tests for #79 drain mode. Pure helpers tested directly; DB helpers
-// against an in-memory SQLite; the boot auto-clear path tested via
-// the public API with explicit version injection. No mocks needed.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const {
   DRAIN_TTL_DEFAULT_MINUTES,
   DRAIN_TTL_MAX_MINUTES,
@@ -46,7 +43,7 @@ describe("#79 parseTtlMinutes", () => {
   });
   test("passes through valid values", () => {
     expect(parseTtlMinutes(30)).toBe(30);
-    expect(parseTtlMinutes(0.1)).toBe(0.1); // 6 seconds — acceptance test value
+    expect(parseTtlMinutes(0.1)).toBe(0.1);
   });
 });
 
@@ -129,8 +126,14 @@ describe("#79 enable/disable/get round-trip", () => {
     enableDrain({ reason: "first" });
     enableDrain({ reason: "second" });
     expect(getDrainState().reason).toBe("second");
-    // Singleton check: only one row exists
-    const count = (db.query("SELECT COUNT(*) as n FROM drain_state").get() as { n: number }).n;
+
+    const count = requireRow(
+      db
+        .query<{ n: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT COUNT(*) as n FROM drain_state",
+        )
+        .get(),
+    ).n;
     expect(count).toBe(1);
   });
 
@@ -138,24 +141,31 @@ describe("#79 enable/disable/get round-trip", () => {
     const before = Date.now();
     const state = enableDrain({ ttl_minutes: 10 });
     const after = Date.now();
-    const exp = Date.parse(state.expires_at as string);
-    // Allow generous bounds for slow CI; ~10 min from now is the target.
+    if (!state.expires_at) throw new Error("expected expiration");
+    const exp = Date.parse(state.expires_at);
+
     expect(exp).toBeGreaterThanOrEqual(before + 10 * 60_000 - 10);
     expect(exp).toBeLessThanOrEqual(after + 10 * 60_000 + 10);
   });
 
   test("getDrainState lazily clears an expired row", () => {
-    // Backdate expires_at directly to test lazy expiry without waiting.
     enableDrain({ ttl_minutes: 50 / 60_000 });
     db.query("UPDATE drain_state SET expires_at = ? WHERE id = 1").run(
       new Date(Date.now() - 1000).toISOString(),
     );
     const state = getDrainState();
     expect(state.enabled).toBe(false);
-    // Confirm the row was actually disabled on disk, not just hidden:
-    const row = db.query("SELECT enabled FROM drain_state WHERE id = 1").get() as {
-      enabled: number;
-    };
+
+    const row = requireRow(
+      db
+        .query<
+          {
+            enabled: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT enabled FROM drain_state WHERE id = 1")
+        .get(),
+    );
     expect(row.enabled).toBe(0);
   });
 });
@@ -189,10 +199,6 @@ describe("#79 maybeAutoClearForBoot", () => {
   });
 
   test("bypasses TTL auto-clear — boot path is its own semantic", () => {
-    // An expired row with a matching clear_after_version still clears via
-    // the boot path. (It would also clear via TTL, but the boot path is
-    // for when the upgrade ACTUALLY HAPPENED, which is a separate signal
-    // worth a different log message.)
     enableDrain({ reason: "upgrade", clear_after_version: "0.34.0", ttl_minutes: 30 });
     db.query("UPDATE drain_state SET expires_at = ? WHERE id = 1").run(
       new Date(Date.now() - 1000).toISOString(),
@@ -214,13 +220,16 @@ describe("#79 requireNotDraining guard", () => {
     enableDrain({ reason: "upgrading to 0.34", ttl_minutes: 30 });
     const res = requireNotDraining();
     expect(res).not.toBeNull();
-    expect(res?.status).toBe(503);
-    const body = (await res?.json()) as {
-      error: string;
-      reason: string | null;
-      expires_at: string | null;
-      hint: string;
-    };
+    if (!res) throw new Error("expected drain response");
+    expect(res.status).toBe(503);
+    const body = z
+      .object({
+        error: z.string(),
+        reason: z.string().nullable(),
+        expires_at: z.string().nullable(),
+        hint: z.string(),
+      })
+      .parse(await res.json());
     expect(body.error).toBe("moor is draining");
     expect(body.reason).toBe("upgrading to 0.34");
     expect(body.expires_at).not.toBeNull();

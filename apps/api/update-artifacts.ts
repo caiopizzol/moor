@@ -1,24 +1,4 @@
-// Sweep update artifacts once their matching audit row is terminal.
-// The current apply path writes .update-context-<id>.json; legacy
-// .update-override-<id>.yml and .update-rollback-<id>.yml files are also
-// cleanup inputs. Startup and post-ingestion sweeps remove these files.
-//
-// Two trigger points:
-//   - One-shot sweep at startup (after marker ingestion + stale-audit
-//     sweep). Catches anything left by a crash, manual SQL finalize,
-//     or pre-#98 history.
-//   - Targeted sweep after each successful marker ingestion (just the
-//     three files for that audit_id; no dir scan). The common path.
-//
-// We intentionally don't periodic-sweep. Startup + on-finalize covers
-// every case the operator surface generates. A long-running moor with
-// only failed orphans would still see them swept at next restart.
-//
-// Filename parsing mirrors the strictness in update-marker.ts:
-// decimal-positive-integer audit_id, exact prefix/suffix, no leading
-// zeros, no scientific notation. Anything else gets ignored (might
-// be an operator's own file we shouldn't touch).
-
+import { writeWarn } from "./log";
 import { readdirSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import db from "./db";
@@ -33,14 +13,8 @@ const SPECS: readonly Spec[] = [
   { kind: "rollback", prefix: ".update-rollback-", suffix: ".yml" },
 ];
 
-// Same shape as update-marker.ts: only decimal positive integers,
-// no leading zeros, no scientific notation. Keeps filename → audit_id
-// bijective so we never confuse `.update-context-001.json` with
-// `.update-context-1.json`.
 const AUDIT_ID_PATTERN = /^[1-9]\d*$/;
 
-/** Pure: parse an artifact filename into `{ kind, audit_id }` or null
- *  when it doesn't match any of the three documented patterns. */
 export function parseArtifactFilename(
   name: string,
 ): { kind: ArtifactKind; audit_id: number } | null {
@@ -53,8 +27,6 @@ export function parseArtifactFilename(
   return null;
 }
 
-/** Pure helper to build the expected filename for a given kind+id.
- *  Used by sweepArtifactsForAudit (targeted, post-finalize). */
 export function artifactFilename(kind: ArtifactKind, auditId: number): string {
   const spec = SPECS.find((s) => s.kind === kind);
   if (!spec) throw new Error(`unknown artifact kind: ${kind}`);
@@ -69,10 +41,6 @@ export type SweepResult = {
   skipped_unknown_audit: number[];
 };
 
-/** Targeted sweep for one audit_id. Use after marker ingestion
- *  finalizes a row: we know exactly which files belong to it and
- *  whether the row is terminal, so this is O(1) on the filesystem.
- *  No DB read needed — callers pass `is_terminal` explicitly. */
 export function sweepArtifactsForAudit(
   dir: string,
   auditId: number,
@@ -85,18 +53,11 @@ export function sweepArtifactsForAudit(
     try {
       unlinkSync(path);
       deleted.push(path);
-    } catch {
-      // File not present — nothing to do. We don't distinguish ENOENT
-      // from permission errors here because we're best-effort; the
-      // startup sweep will catch leftovers on next boot.
-    }
+    } catch {}
   }
   return deleted;
 }
 
-/** Full directory scan + delete. Used at startup AND as the
- *  catch-all if anyone bypasses sweepArtifactsForAudit. Returns
- *  counts so callers can log. */
 export function sweepAllArtifacts(dir: string): SweepResult {
   let names: string[];
   try {
@@ -109,7 +70,6 @@ export function sweepAllArtifacts(dir: string): SweepResult {
   const skippedInProgress = new Set<number>();
   const skippedUnknownAudit = new Set<number>();
 
-  // Cache audit states in one query to avoid N round-trips.
   type AuditRow = { id: number; state: string };
   const ids = new Set<number>();
   const parsed = names
@@ -122,17 +82,16 @@ export function sweepAllArtifacts(dir: string): SweepResult {
   const placeholders = Array.from(ids, () => "?").join(",");
   const stateById = new Map<number, string>();
   for (const row of db
-    .query(`SELECT id, state FROM update_audit WHERE id IN (${placeholders})`)
-    .all(...ids) as AuditRow[]) {
+    .query<AuditRow, import("bun:sqlite").SQLQueryBindings[]>(
+      `SELECT id, state FROM update_audit WHERE id IN (${placeholders})`,
+    )
+    .all(...ids)) {
     stateById.set(row.id, row.state);
   }
 
   for (const { n, m } of parsed) {
     const state = stateById.get(m.audit_id);
     if (state === undefined) {
-      // Unknown audit row: minimal-PR scope per #98 is "skip + warn,
-      // manual cleanup only." A 24h quarantine policy could layer on
-      // later if accumulating orphans becomes a real problem.
       skippedUnknownAudit.add(m.audit_id);
       continue;
     }
@@ -145,7 +104,7 @@ export function sweepAllArtifacts(dir: string): SweepResult {
       unlinkSync(path);
       deleted.push(path);
     } catch (e) {
-      console.warn(
+      writeWarn(
         `[update-artifacts] failed to unlink ${basename(path)}:`,
         e instanceof Error ? e.message : e,
       );

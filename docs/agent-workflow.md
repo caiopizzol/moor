@@ -19,22 +19,7 @@ Confirm `moor --version` works, read `moor --help`, then read the relevant comma
 | `moor run list scraper --json`                | Find build and cron run history.                                 |
 | `moor run get 11 --json`                      | Inspect a returned run ID and its stored output.                 |
 
-For a long build, add `--no-wait` to deploy so the command returns after the
-server has created the run. Capture its `run_id`, then use `moor run get` or
-`moor run list` to poll the status and inspect output. The default deploy path
-still waits for the container to start.
-
-The MCP equivalent is `moor_deploy({ ..., wait: false })`, followed by
-`moor_run_get({ run_id })`. A returned `run_id` means the deployment was
-accepted. Check the run's `status` and `exit_code` before treating it as a
-successful deployment.
-
-Before an MCP deployment, use `moor_deploy_preflight` with the project name and
-source. It reports whether the local deployment plan is ready, whether the
-project will be created or updated, and a structured blocker when a private
-source needs a credential or an existing project needs explicit update consent.
-It does not pull or build the source. Use `moor_source_credential_check` when
-repository reachability needs verification.
+Deploy waits for the container by default. For a long build, use `--no-wait` or `moor_deploy({ ..., wait: false })`. Poll the accepted `run_id` with `moor run get` or `moor_run_get` and check status and exit code before declaring success.
 
 Rebuild when source or the Dockerfile changed. Restart when the current image is still appropriate, such as after configuration changes or to recover a stopped container. Read the mutation's response before adding a restart: environment updates can already restart the container.
 
@@ -42,20 +27,7 @@ Project selectors accept names or numeric IDs; an exact name wins when both matc
 
 ## A worked flow
 
-These are separate steps, not a script to run blindly. Replace `OWNER/REPO` with the intended repository, choose the project name, and inspect each result before continuing.
-
-First inspect existing projects. Creating a project with a colliding name should not silently become an update:
-
-```sh
-moor project list --json
-moor project deploy --help
-```
-
-For MCP, preflight the same intent before calling `moor_deploy`:
-
-```text
-moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO" })
-```
+Inspect existing projects with `moor project list --json` and review `moor project deploy --help`. Replace `OWNER/REPO` below. For MCP, call `moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO" })` before deploying. It checks local configuration, conflicts, and pinned credentials. Use `moor_source_credential_check` to verify remote access.
 
 Deploy with environment values supplied through stdin. This example contains only a non-secret setting; use the same input channel for secrets, keeping them out of arguments and shared logs:
 
@@ -125,7 +97,4 @@ Use the [CLI reference](../packages/cli/README.md) and command help when the tas
 
 The CLI deliberately does not mirror every MCP tool. If the installed help lacks a required operation, report that gap rather than inventing a command. Further additions should follow demonstrated workflow gaps.
 
-The MCP reference separates the core agent loop from advanced administration.
-Use the core group for application work. Treat cleanup, drain, backup, update,
-registry, DNS, server statistics, and project-history tools as deliberate host
-operations rather than default deployment steps.
+The [MCP reference](../packages/mcp/README.md) groups the core workflow and advanced administration separately. For local smoke checks, build `fixtures/agent-smoke`, run it with a disposable `SMOKE_SECRET`, inspect heartbeat logs, and schedule `test -n "$SMOKE_SECRET"` to verify secret access without logging the value.

@@ -1,22 +1,3 @@
-// Low-level git ls-remote wrapper used by source-check.ts.
-//
-// Two responsibilities:
-//   - runGitLsRemote: spawn `git ls-remote --symref <url> <ref>` with
-//     askpass + GIT_TOKEN env plumbing for HTTPS PATs. Always sets
-//     GIT_TERMINAL_PROMPT=0 so prompts fail fast. Output bounded
-//     (stdout + stderr both capped). Cleanup runs in finally.
-//
-//   - parseLsRemoteOutput: pure helper that interprets stdout from
-//     `--symref HEAD` or a specific ref query, plus stderr patterns
-//     for the documented failure modes.
-//
-// Secrets are NEVER passed via command-line arguments (visible in `ps`).
-// HTTPS PATs go through GIT_ASKPASS + GIT_USERNAME/GIT_TOKEN env. The
-// askpass script body is fully static; no shell interpolation of any
-// user-supplied input.
-//
-// v1 is HTTPS PAT only. SSH transport may be added later.
-
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +11,7 @@ export type LsRemoteCredential = { username: string; secret: string };
 
 export type LsRemoteRequest = {
   url: string;
-  /** Specific ref to query. Omit for `HEAD` (default branch discovery). */
+
   ref?: string;
   credential?: LsRemoteCredential | null;
   timeoutMs?: number;
@@ -80,8 +61,6 @@ esac
       env.GIT_TOKEN = req.credential.secret;
     }
 
-    // Always pass an explicit ref. Without one, `git ls-remote --symref <url>`
-    // dumps every ref and tag - unbounded stdout on large repos.
     const args = ["ls-remote", "--symref", req.url, req.ref ?? "HEAD"];
 
     return await new Promise<LsRemoteRunResult>((resolve) => {
@@ -128,9 +107,7 @@ esac
   } finally {
     try {
       rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort.
-    }
+    } catch {}
   }
 }
 
@@ -144,8 +121,7 @@ export function parseLsRemoteOutput(
 
   if (run.exitCode === 0) {
     const symrefMatch = run.stdout.match(/^ref: (refs\/heads\/\S+)\s+HEAD/m);
-    let default_branch: string | undefined;
-    if (symrefMatch) default_branch = symrefMatch[1].replace(/^refs\/heads\//, "");
+    const default_branch = symrefMatch?.[1]?.replace(/^refs\/heads\//, "");
 
     const headShaMatch = run.stdout.match(/^([0-9a-f]{40,64})\s+HEAD/m);
     const head_sha = headShaMatch?.[1];
