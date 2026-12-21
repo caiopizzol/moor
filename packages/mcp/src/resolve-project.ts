@@ -5,8 +5,10 @@ export function findProject(
   projects: ProjectRecord[],
   selector: string,
 ): ProjectRecord | undefined {
+  const selectorId = /^\d+$/.test(selector) ? Number(selector) : undefined;
   return (
-    projects.find((p) => p.name === selector) ?? projects.find((p) => String(p.id) === selector)
+    projects.find((p) => p.name === selector) ??
+    (Number.isSafeInteger(selectorId) ? projects.find((p) => p.id === selectorId) : undefined)
   );
 }
 

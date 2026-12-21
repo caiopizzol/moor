@@ -42,6 +42,22 @@ describe("resolveProjectFrom", () => {
     expect(project.branch).toBe("main");
   });
 
+  test("matches a zero-padded numeric selector to the project id", async () => {
+    const api = apiReturning(Response.json([projectRow(7, "api")]));
+
+    const project = await resolveProjectFrom(api, "007");
+
+    expect(project.id).toBe(7);
+  });
+
+  test("does not match an id selector beyond the safe integer range", async () => {
+    const api = apiReturning(Response.json([projectRow(9007199254740992, "huge")]));
+
+    await expect(resolveProjectFrom(api, "9007199254740993")).rejects.toThrow(
+      'Project "9007199254740993" not found',
+    );
+  });
+
   test("reports a missing project", async () => {
     const api = apiReturning(Response.json([projectRow(12, "api")]));
 
