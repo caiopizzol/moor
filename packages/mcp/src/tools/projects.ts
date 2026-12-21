@@ -487,7 +487,22 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
         "/api/deploy",
         wait === false ? { ...deployInput, wait: false } : deployInput,
       );
-      if (!response.ok) throw new Error(await readErrorMessage(response));
+      if (!response.ok) {
+        const structured = await readStructuredApiError(response);
+        if (structured) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `deploy failed: code=${structured.code} message=${structured.message}`,
+              },
+            ],
+            structuredContent: structured,
+            isError: true,
+          };
+        }
+        throw new Error(await readErrorMessage(response));
+      }
       let logs = "";
       let error: string | undefined;
       let structuredError: { code: string; message: string } | undefined;
@@ -556,4 +571,18 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       };
     },
   );
+}
+
+async function readStructuredApiError(
+  response: Response,
+): Promise<{ code: string; message: string; [key: string]: unknown } | null> {
+  const body = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body.code !== "string") return null;
+  const detail =
+    typeof body.message === "string"
+      ? body.message
+      : typeof body.error === "string"
+        ? body.error
+        : `HTTP ${response.status}`;
+  return { ...body, message: detail } as { code: string; message: string; [key: string]: unknown };
 }

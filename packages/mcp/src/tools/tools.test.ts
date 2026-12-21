@@ -347,15 +347,18 @@ describe("project tools", () => {
       ),
     );
 
-    await expect(
-      server.call("moor_deploy", {
-        name: "app",
-        github_url: "https://github.com/owner/app",
-        source_credential_id: 42,
-      }),
-    ).rejects.toThrow(
-      '[run] {"ok":false,"code":"credential_not_active","source_credential_id":42,"state":"failed"}',
-    );
+    const result = await server.call("moor_deploy", {
+      name: "app",
+      github_url: "https://github.com/owner/app",
+      source_credential_id: 42,
+    });
+    expect(isErrorResult(result)).toBe(true);
+    expect(toolText(result)).toContain("deploy failed: code=credential_not_active");
+    expect(structuredContent(result)).toMatchObject({
+      code: "credential_not_active",
+      source_credential_id: 42,
+      state: "failed",
+    });
     expect(api.calls).toHaveLength(1);
   });
 
@@ -1120,6 +1123,110 @@ describe("credential tools", () => {
       reason: "choose a credential",
       candidates: [1, 2],
     });
+  });
+
+  test("private source workflow checks, adds, rechecks, deploys, and polls", async () => {
+    const { api, server } = createHarness((mcp, client) => {
+      registerCredentialTools(mcp, client);
+      registerProjectTools(mcp, client);
+      registerRunTools(mcp, client);
+    });
+    let checkCount = 0;
+    api.on("POST", "/api/server/source-credentials/check", (body) => {
+      checkCount += 1;
+      if (checkCount === 1) {
+        return json(
+          { ok: false, code: "source_credential_required", hostname: "github.com" },
+          { status: 401 },
+        );
+      }
+      expect(body).toEqual({
+        github_url: "https://github.com/acme/private-app",
+        source_credential_id: 8,
+      });
+      return json({ ok: true, reachable: true, default_branch: "main" });
+    });
+    api.on("POST", "/api/server/source-credentials", () =>
+      json(
+        {
+          id: 8,
+          hostname: "github.com",
+          label: "work",
+          username: "x-access-token",
+          secret: { configured: true, kind: "github_fine_grained_pat" },
+          state: "active",
+          expires_at: null,
+          last_checked_at: null,
+          last_check_status: null,
+          created_at: "2026-12-21T18:00:00Z",
+          updated_at: "2026-12-21T18:00:00Z",
+        },
+        { status: 201 },
+      ),
+    );
+    api.on("POST", "/api/deploy", () =>
+      json(
+        {
+          action: "created",
+          project_id: 10,
+          project_name: "private-app",
+          env_keys: [],
+          run: true,
+          env_changes_pending_restart: false,
+          run_id: 42,
+          status: "running",
+        },
+        { status: 202 },
+      ),
+    );
+    api.on("GET", "/api/runs/42", () =>
+      json({
+        id: 42,
+        project_id: 10,
+        cron_id: null,
+        started_at: "2026-12-21T18:00:00Z",
+        finished_at: "2026-12-21T18:00:03Z",
+        exit_code: 0,
+        stdout: "private image built\n",
+        stderr: "",
+        duration_ms: 3000,
+      }),
+    );
+
+    const missing = await server.call("moor_source_credential_check", {
+      github_url: "https://github.com/acme/private-app",
+    });
+    expect(isErrorResult(missing)).toBe(true);
+    expect(structuredContent(missing)).toEqual({
+      ok: false,
+      code: "source_credential_required",
+      hostname: "github.com",
+    });
+
+    const added = await server.call("moor_source_credential_add", {
+      hostname: "github.com",
+      label: "work",
+      username: "x-access-token",
+      secret: "github_pat_test-only",
+    });
+    expect(toolText(added)).toContain("Added source credential");
+
+    const checked = await server.call("moor_source_credential_check", {
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: 8,
+    });
+    expect(structuredContent(checked)).toMatchObject({ ok: true, reachable: true });
+
+    const accepted = await server.call("moor_deploy", {
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: 8,
+      wait: false,
+    });
+    const inspected = await server.call("moor_run_get", { run_id: 42 });
+    expect(toolText(accepted)).toContain("Deployment accepted as run 42");
+    expect(toolText(inspected)).toContain("build_or_manual success");
+    expect(toolText(inspected)).toContain("private image built");
   });
 
   test("registry credential update validates that at least one field changes", async () => {

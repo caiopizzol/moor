@@ -88,7 +88,22 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
       // event:/data: lines, returning empty everything. Without this guard
       // the tool would silently report "Rebuild complete." on a failed build.
       // Mirrors the existing moor_deploy guard at the /run call site.
-      if (!res.ok) throw new Error(`[run] ${await readErrorMessage(res)}`);
+      if (!res.ok) {
+        const structured = await readStructuredApiError(res);
+        if (structured) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `rebuild failed: code=${structured.code} message=${structured.message}`,
+              },
+            ],
+            structuredContent: structured,
+            isError: true,
+          };
+        }
+        throw new Error(`[run] ${await readErrorMessage(res)}`);
+      }
       if (!wait) {
         const accepted = (await res.json()) as {
           run_id: number;
@@ -311,4 +326,18 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
       );
     },
   );
+}
+
+async function readStructuredApiError(
+  response: Response,
+): Promise<{ code: string; message: string; [key: string]: unknown } | null> {
+  const body = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body.code !== "string") return null;
+  const detail =
+    typeof body.message === "string"
+      ? body.message
+      : typeof body.error === "string"
+        ? body.error
+        : `HTTP ${response.status}`;
+  return { ...body, message: detail } as { code: string; message: string; [key: string]: unknown };
 }
