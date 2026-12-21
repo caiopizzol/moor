@@ -7,5 +7,6 @@ export function parseJsonRecord(text: string): Record<string, unknown> {
 }
 
 export function parseJsonUnknown(text: string): unknown {
-  return Bun.YAML.parse(text);
+  const value: unknown = JSON.parse(text);
+  return value;
 }

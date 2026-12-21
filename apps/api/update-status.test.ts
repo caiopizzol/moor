@@ -244,7 +244,7 @@ describe("#78 readPackageVersion", () => {
     const rootPath = join(import.meta.dir, "..", "..", "package.json");
     const apiPath = join(import.meta.dir, "package.json");
     const readVersion = (file: string): string => {
-      const value: unknown = Bun.YAML.parse(readFileSync(file, "utf-8"));
+      const value: unknown = JSON.parse(readFileSync(file, "utf-8"));
       if (
         typeof value !== "object" ||
         value === null ||

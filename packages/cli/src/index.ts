@@ -21,14 +21,13 @@ import { statsCommand } from "./commands/stats";
 import { statusCommand } from "./commands/status";
 import { stopCommand } from "./commands/stop";
 
-const packageValue: unknown = Bun.YAML.parse(
+const packageValue: unknown = JSON.parse(
   readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"),
 );
 if (!isRecord(packageValue) || typeof packageValue.version !== "string") {
   throw new Error("CLI package version is missing");
 }
-const packageInfo = packageValue;
-const VERSION = packageInfo.version;
+const VERSION = packageValue.version;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

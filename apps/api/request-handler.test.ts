@@ -266,7 +266,7 @@ describe("CLI password sessions", () => {
       );
       expect(loginResult.exitCode).toBe(0);
       const path = join(directory, "moor/config.json");
-      const parsed: unknown = Bun.YAML.parse(readFileSync(path, "utf8"));
+      const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
       if (
         typeof parsed !== "object" ||
         parsed === null ||
