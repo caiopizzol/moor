@@ -87,6 +87,41 @@ describe("project deploy command", () => {
     });
   });
 
+  test("--no-wait forwards the flag and prints the accepted run as JSONL", async () => {
+    configureClientEnv();
+    const capture = captureOutput();
+    const accepted = {
+      action: "created",
+      project_id: 7,
+      project_name: "app",
+      env_keys: [],
+      run: true,
+      env_changes_pending_restart: false,
+      run_id: 42,
+      status: "running",
+    };
+    Object.assign(globalThis, {
+      fetch: async (_input: unknown, init?: RequestInit) => {
+        expect(typeof init?.body === "string" && parseJsonUnknown(init.body)).toEqual({
+          name: "app",
+          docker_image: "alpine",
+          wait: false,
+        });
+        return Response.json(accepted, { status: 202 });
+      },
+    });
+    const code = await deployCommand(
+      ["app", "--docker-image", "alpine", "--no-wait", "--json"],
+      capture.output,
+    );
+    expect(code).toBe(0);
+    expect(capture.stdout.map(parseJsonUnknown)).toEqual([
+      { event: "deploy", data: accepted },
+      { event: "run", data: { run_id: 42, project_id: 7, status: "running" } },
+    ]);
+    expect(capture.stderr).toEqual([]);
+  });
+
   test("renders argument errors as JSON regardless of flag order", async () => {
     const capture = captureOutput();
 

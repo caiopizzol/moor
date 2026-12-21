@@ -437,17 +437,15 @@ export async function deployProject(
       }, 5000);
 
       const runLifecycle = async () => {
-        const drained = deps.requireNotDraining();
-        if (drained) {
-          send("error", await responseErrorMessage(drained));
+        if (run.abort.signal.aborted) {
+          send("error", "cancelled by user");
           return;
         }
+        const drained = deps.requireNotDraining();
+        if (drained) throw new Error(await responseErrorMessage(drained));
 
         const currentProject = refreshProjectLifecycleState(project, deps);
-        if (!currentProject) {
-          send("error", "Not found");
-          return;
-        }
+        if (!currentProject) throw new Error("Not found");
 
         deps.setProjectRecordedStatus(project.id, status, currentProject.container_id);
 
@@ -537,9 +535,15 @@ export async function deployProject(
       try {
         if (input.lifecycleLockHeld) await runLifecycle();
         else await withProjectLifecycleLocks(project, runLifecycle);
-        safeClose();
+      } catch (error) {
+        const message = redactCredentialsInText(
+          error instanceof Error ? error.message : "Deployment failed",
+        );
+        run.appendStderr(`${message}\n`);
+        run.finalize(1);
+        send("error", message);
       } finally {
-        if (keepalive !== null) clearInterval(keepalive);
+        safeClose();
         markComplete();
       }
     },
