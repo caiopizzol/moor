@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { api } from "./src/lib/api";
+import { ZodError } from "zod";
 
 const originalFetch = globalThis.fetch;
 
-async function expectRejected(promise: Promise<unknown>): Promise<void> {
+async function expectValidationError(promise: Promise<unknown>): Promise<void> {
   try {
     await promise;
-  } catch {
+  } catch (error) {
+    expect(error).toBeInstanceOf(ZodError);
     return;
   }
   throw new Error("Expected promise to reject");
@@ -42,7 +44,7 @@ test("rejects malformed typed API responses", async () => {
     fetch: async () => Response.json({ authenticated: "yes" }),
   });
 
-  await expectRejected(api.auth.status());
+  await expectValidationError(api.auth.status());
 });
 
 test("rejects malformed environment-variable responses before editor state can update", async () => {
@@ -50,5 +52,5 @@ test("rejects malformed environment-variable responses before editor state can u
     fetch: async () => Response.json([{ key: "TOKEN", value: 42 }]),
   });
 
-  await expectRejected(api.envs.list(7));
+  await expectValidationError(api.envs.list(7));
 });

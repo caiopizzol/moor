@@ -66,11 +66,7 @@ export const api = {
   auth: {
     status: async (): Promise<{ authenticated: boolean; needsSetup?: true }> => {
       try {
-        return (
-          (await request("/api/auth/status", parse(authStatusSchema))) ?? {
-            authenticated: false,
-          }
-        );
+        return await request("/api/auth/status", parse(authStatusSchema));
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("503:")) {
           return { authenticated: false, needsSetup: true };
