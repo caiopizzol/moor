@@ -3,10 +3,10 @@ import { describe, expect, test } from "bun:test";
 import type { Project } from "../../../contract/src/index";
 import { registerCleanupTools } from "./cleanup";
 import type { SseReadResult, ToolContext } from "./context";
-import { registerCredentialTools } from "./credentials";
-import { registerEnvTools } from "./env";
-import { registerExecTools } from "./exec";
-import { registerProjectTools } from "./projects";
+import { registerRegistryAndDnsTools, registerSourceCredentialTools } from "./credentials";
+import { registerEnvTools, registerStorageTools } from "./env";
+import { registerAsyncExecTools, registerExecTools } from "./exec";
+import { registerProjectAdminTools, registerProjectTools } from "./projects";
 import { registerRunTools } from "./runs";
 import { registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
@@ -414,7 +414,7 @@ describe("project tools", () => {
   });
 
   test("project create validates names before making API calls", async () => {
-    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
+    const { api, server } = createHarness(registerProjectAdminTools);
 
     await Promise.resolve(
       expect(
@@ -425,7 +425,7 @@ describe("project tools", () => {
   });
 
   test("project create requires exactly one source", async () => {
-    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
+    const { api, server } = createHarness(registerProjectAdminTools);
 
     await Promise.resolve(
       expect(server.call("moor_project_create", { name: "app" })).rejects.toThrow(
@@ -436,7 +436,7 @@ describe("project tools", () => {
   });
 
   test("project create shapes volume input into separate API calls", async () => {
-    const { api, server } = createHarness((server, client) => registerProjectTools(server, client));
+    const { api, server } = createHarness(registerProjectAdminTools);
     api.on("POST", "/api/projects", () => json({ id: 10, name: "app" }, { status: 201 }));
     api.on("POST", "/api/projects/10/volumes", () =>
       json({ id: 2, name: "data", target: "/data", docker_name: "moor-app-data" }, { status: 201 }),
@@ -979,7 +979,7 @@ describe("exec tools", () => {
   });
 
   test("moor_exec_stop reports non-OK responses through the API error message", async () => {
-    const { api, server } = createHarness(registerExecTools);
+    const { api, server } = createHarness(registerAsyncExecTools);
     api.on("POST", "/api/exec/3/stop", () => errorJson("Unauthorized", 401));
 
     await Promise.resolve(
@@ -990,7 +990,7 @@ describe("exec tools", () => {
   });
 
   test("moor_exec_stop renders the stop result carried by a 409 body", async () => {
-    const { api, server } = createHarness(registerExecTools);
+    const { api, server } = createHarness(registerAsyncExecTools);
     api.on("POST", "/api/exec/3/stop", () =>
       json(
         {
@@ -1246,7 +1246,7 @@ describe("env, cron, volume, and file tools", () => {
   });
 
   test("file set requires exactly one content source via API error text", async () => {
-    const { api, server } = createHarness(registerEnvTools);
+    const { api, server } = createHarness(registerStorageTools);
     api.on("POST", "/api/projects/7/files", () =>
       errorJson("provide exactly one of content or env_ref", 400),
     );
@@ -1264,7 +1264,7 @@ describe("env, cron, volume, and file tools", () => {
   });
 
   test("file set forwards the octal mode", async () => {
-    const { api, server } = createHarness(registerEnvTools);
+    const { api, server } = createHarness(registerStorageTools);
     api.on("POST", "/api/projects/7/files", () =>
       json(
         { id: 1, path: "/etc/key.pem", mode: "0600", source: "inline", env_ref: null },
@@ -1358,7 +1358,7 @@ describe("server tools", () => {
 
 describe("credential tools", () => {
   test("source credential check requires github_url", async () => {
-    const { server } = createHarness(registerCredentialTools);
+    const { server } = createHarness(registerSourceCredentialTools);
 
     await Promise.resolve(
       expect(server.call("moor_source_credential_check", {})).rejects.toThrow("expected string"),
@@ -1366,7 +1366,7 @@ describe("credential tools", () => {
   });
 
   test("source credential check returns structured API failures as tool errors", async () => {
-    const { api, server } = createHarness(registerCredentialTools);
+    const { api, server } = createHarness(registerSourceCredentialTools);
     api.on("POST", "/api/server/source-credentials/check", () =>
       json(
         {
@@ -1395,7 +1395,7 @@ describe("credential tools", () => {
 
   test("private source workflow checks, adds, rechecks, deploys, and polls", async () => {
     const { api, server } = createHarness((mcp, client) => {
-      registerCredentialTools(mcp, client);
+      registerSourceCredentialTools(mcp, client);
       registerProjectTools(mcp, client);
       registerRunTools(mcp, client);
     });
@@ -1498,7 +1498,7 @@ describe("credential tools", () => {
   });
 
   test("registry credential update validates that at least one field changes", async () => {
-    const { api, server } = createHarness(registerCredentialTools);
+    const { api, server } = createHarness(registerRegistryAndDnsTools);
 
     await Promise.resolve(
       expect(server.call("moor_registry_credential_update", { id: 1 })).rejects.toThrow(

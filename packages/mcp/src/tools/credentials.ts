@@ -44,7 +44,11 @@ const SourceCredentialSchema: z.ZodType<SourceCredential> = z.object({
 });
 
 const SourceCredentialListSchema = z.object({ rows: z.array(SourceCredentialSchema) });
-export function registerCredentialTools(this: void, server: ToolServer, client: ToolContext): void {
+export function registerRegistryAndDnsTools(
+  this: void,
+  server: ToolServer,
+  client: ToolContext,
+): void {
   const { apiResponse, readErrorMessage } = client;
 
   server.registerTool(
@@ -250,6 +254,14 @@ export function registerCredentialTools(this: void, server: ToolServer, client: 
       };
     },
   );
+}
+
+export function registerSourceCredentialTools(
+  this: void,
+  server: ToolServer,
+  client: ToolContext,
+): void {
+  const { apiResponse, readErrorMessage } = client;
 
   function renderSourceCredentialLine(c: SourceCredential): string {
     const checked = c.last_check_status ? ` last_check=${c.last_check_status}` : "";

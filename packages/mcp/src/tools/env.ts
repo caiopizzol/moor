@@ -306,6 +306,10 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
       };
     },
   );
+}
+
+export function registerStorageTools(this: void, server: ToolServer, client: ToolContext): void {
+  const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
     "moor_volume_list",

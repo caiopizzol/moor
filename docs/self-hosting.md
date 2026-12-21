@@ -1,10 +1,8 @@
 # Self-hosting moor
 
-Operating moor on your own server: first-boot password, admin access, API key lifecycle, project port model, and the Docker-socket trust boundary.
+Start with the [installation guide](../README.md). The admin UI covers projects, builds, logs, the terminal, env vars, cron, ports, and domains. For other operations, use the CLI, HTTP API, or MCP.
 
-The [root README](../README.md) covers the basic install. This doc covers everything else.
-
-Some of what follows is not in the web UI. The admin UI covers projects, builds, logs, the terminal, env vars, cron, ports, and domains. Project volumes, file injection, command/entrypoint overrides, registry and source credentials, drain mode, self-update, DB backups, and image cleanup are API and MCP only. Use `curl` with `MOOR_API_KEY` or the matching MCP tool for those.
+The default `core` MCP profile includes `moor_deploy` and Git credentials. For separate project, volume, and file management tools, registry credentials, DNS checks, statistics, history, and host maintenance, set [`MOOR_MCP_PROFILE=full`](../packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client.
 
 ## First boot
 
@@ -232,15 +230,15 @@ The build path is strict about explicit intent: a project row with `source_crede
 2. moor_deploy({ name: "api", github_url: "...", source_credential_id: 1, ... })
 ```
 
-`auto_selected_credential_id` only appears in the `_check` response. The build path does not auto-select. An agent that calls `moor_deploy` without `_check` first will get an anonymous clone, which works for public repos and fails with an auth error for private ones.
+`auto_selected_credential_id` only appears in the check response. Pass that ID explicitly to `moor_deploy` to use it. A project with no pinned credential clones anonymously.
 
-To attach a credential to an existing project without redeploying, `moor_project_update` accepts `source_credential_id` (pass `null` to detach). The change takes effect on the next build.
+To attach a credential to an existing project without rebuilding, call `moor_deploy({ name: "api", update_existing: true, run: false, source_credential_id: 1 })`. Pass `null` as the credential ID to detach it. The change takes effect on the next build.
 
 ### First deploy: env vars and DNS
 
 A private-repo project typically needs env vars before its container will boot. `moor_deploy` exposes an `env` map; pre-populate it on the first call so the container starts cleanly. Adding them after a failed boot works too via `moor_env_set` followed by `moor_restart`.
 
-Deploy without `domain` on the first run unless DNS already points at the moor host. The container will run on its internal port and you can attach a domain in a follow-up `moor_project_update` once the A/AAAA record propagates. Setting `domain` before DNS resolves leaves Caddy unable to issue a certificate.
+Deploy without `domain` on the first run unless DNS already points at the moor host. Once the A/AAAA record propagates, call `moor_deploy({ name: "api", update_existing: true, run: false, domain: "api.example.com", domain_port: 3000 })` with your domain and the container's listening port. Setting `domain` before DNS resolves leaves Caddy unable to issue a certificate.
 
 ### Post-deploy confirmation
 
@@ -375,7 +373,7 @@ curl -fsS -X PUT http://127.0.0.1:3000/api/projects/1 \
 
 A project read returns `command` and `entrypoint` as arrays (or `null` when unset).
 
-MCP equivalents: `command` and `entrypoint` are fields on `moor_project_create`, `moor_project_update`, and `moor_deploy`.
+Both MCP profiles accept `command` and `entrypoint` on `moor_deploy`. The `full` profile also accepts them on `moor_project_create` and `moor_project_update`.
 
 ## Scheduled dangling-image cleanup
 

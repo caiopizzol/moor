@@ -382,7 +382,7 @@ moor mcp config --client codex
 
 Output is JSON for `claude` / `claude-code` and TOML for `codex`. Prints to stdout - redirect or paste into `~/.claude.json` or `~/.codex/config.toml`. Optional flags: `--url <url>` (default `http://127.0.0.1:8080`), `--api-key <key>` (else read from `MOOR_API_KEY` env, then cwd `.env`, then a placeholder).
 
-See [`@moor-sh/mcp`](https://www.npmjs.com/package/@moor-sh/mcp) for the MCP server itself.
+The snippet uses the default `core` profile. To enable all tools, add `MOOR_MCP_PROFILE=full` to the MCP server environment and restart the client. See the [profile settings](https://github.com/caiopizzol/moor/blob/main/packages/mcp/README.md#tool-profiles) for both formats.
 
 ## Links
 

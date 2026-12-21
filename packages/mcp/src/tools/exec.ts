@@ -48,7 +48,7 @@ export function registerExecTools(this: void, server: ToolServer, client: ToolCo
     {
       title: "Execute Command",
       description:
-        "Run a shell command inside a project's running container. Bounded by a per-call timeout (default 10 min, max 1 h). For jobs that may exceed an hour, use moor_exec_async.",
+        "Run a shell command inside a project's running container. Bounded by a per-call timeout (default 10 min, max 1 h). For jobs that may exceed an hour, use moor_exec_async in the full profile.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         command: z.string().describe("Shell command to execute"),
@@ -92,6 +92,10 @@ export function registerExecTools(this: void, server: ToolServer, client: ToolCo
       return { content: [{ type: "text", text }] };
     },
   );
+}
+
+export function registerAsyncExecTools(this: void, server: ToolServer, client: ToolContext): void {
+  const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
     "moor_exec_async",

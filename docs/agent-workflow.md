@@ -98,6 +98,6 @@ Use the [CLI reference](../packages/cli/README.md) and command help when the tas
 - **Observability:** `stats` reports host usage and `history` reports stored project samples and events.
 - **Host maintenance:** `server drain`, `server backup`, `server cleanup`, and `server update` have distinct effects. Read their help and obtain authorization for the intended mutation. Cleanup requires a reviewed plan; backups are server-local SQLite snapshots, not volume or offsite backups. Update acceptance returns an `audit_id` to inspect with `server update audit` after reconnecting.
 
-The CLI deliberately does not mirror every MCP tool. If the installed help lacks a required operation, report that gap rather than inventing a command. Further additions should follow demonstrated workflow gaps.
+The default MCP profile covers application work. For registry management, backups, cleanup, and other advanced tools, set [`MOOR_MCP_PROFILE=full`](../packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client. Check authorization before changing the host.
 
-The [MCP reference](../packages/mcp/README.md) groups the core workflow and advanced administration separately. For local smoke checks, build `fixtures/agent-smoke`, run it with a disposable `SMOKE_SECRET`, inspect heartbeat logs, and schedule `test -n "$SMOKE_SECRET"` to verify secret access without logging the value.
+For local smoke checks, build `fixtures/agent-smoke`, run it with a disposable `SMOKE_SECRET`, inspect heartbeat logs, and schedule `test -n "$SMOKE_SECRET"` to verify secret access without logging the value.

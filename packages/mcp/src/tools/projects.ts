@@ -24,7 +24,7 @@ const CreatedProjectSchema = z.looseObject({ id: z.number() });
 
 const DeleteProjectSchema = z.object({ volumes_purged: z.number().optional() });
 export function registerProjectTools(this: void, server: ToolServer, client: ToolContext): void {
-  const { apiResponse, resolveProject, readErrorMessage, readSSE } = client;
+  const { apiResponse, resolveProject } = client;
 
   server.registerTool(
     "moor_status",
@@ -66,6 +66,16 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
       return { content: [{ type: "text", text: JSON.stringify(p, null, 2) }] };
     },
   );
+
+  registerDeployTools(server, client);
+}
+
+export function registerProjectAdminTools(
+  this: void,
+  server: ToolServer,
+  client: ToolContext,
+): void {
+  const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
     "moor_project_create",
@@ -344,6 +354,10 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
       };
     },
   );
+}
+
+function registerDeployTools(this: void, server: ToolServer, client: ToolContext): void {
+  const { apiResponse, readErrorMessage, readSSE } = client;
 
   server.registerTool(
     "moor_deploy_preflight",
@@ -466,7 +480,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
           )
           .optional()
           .describe(
-            "Named Docker volumes to attach. Each entry becomes a per-project volume (stored as moor-<project>-<name>) and mounts at the given target on container recreate. On update_existing, additions only — no removals. Data survives container/project rebuilds unless explicitly purged via moor_project_delete with confirm_name (purge_volumes is a separate flag).",
+            "Named Docker volumes to attach. Each entry becomes a per-project volume (stored as moor-<project>-<name>) and mounts at the given target on container recreate. On update_existing, additions only — no removals. Data survives container/project rebuilds unless explicitly purged via moor_project_delete in the full profile with confirm_name (purge_volumes is a separate flag).",
           ),
         env: z
           .record(z.string(), z.string())
@@ -524,7 +538,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
           )
           .optional()
           .describe(
-            "Declarative files to inject into the container before it starts, written on every recreate (additions/updates only — moor_deploy never removes files; use moor_file_remove). Each file's path identifies it; re-deploying the same path updates its content. Honors the octal mode in the tar header (e.g. 0600 for a key).",
+            "Declarative files to inject into the container before it starts, written on every recreate (additions/updates only — moor_deploy never removes files; use moor_file_remove in the full profile). Each file's path identifies it; re-deploying the same path updates its content. Honors the octal mode in the tar header (e.g. 0600 for a key).",
           ),
         run: z
           .boolean()
