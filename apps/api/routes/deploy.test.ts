@@ -193,6 +193,35 @@ describe("POST /api/deploy", () => {
     }
   });
 
+  test("rejects blank or colliding env keys before creating a project", async () => {
+    const cases = [
+      { env: { "  ": "x" }, error: "env keys must be non-empty" },
+      { env: { A: "1", " A ": "2" }, error: 'env must not contain duplicate key "A"' },
+    ];
+
+    for (const { env, error } of cases) {
+      const response = await call({ name: "app", docker_image: "nginx:alpine", env, run: false });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error });
+      expect(db.query("SELECT id FROM projects").get()).toBeNull();
+    }
+  });
+
+  test("stores and reports trimmed deploy env keys", async () => {
+    const response = await call({
+      name: "app",
+      docker_image: "nginx:alpine",
+      env: { " PADDED ": "v" },
+      run: false,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await responseText(response)).toContain('"env_keys":["PADDED"]');
+    expect(db.query("SELECT key, value FROM env_vars").all()).toEqual([
+      { key: "PADDED", value: "v" },
+    ]);
+  });
+
   test("requires update_existing before changing an existing project", async () => {
     db.query(
       "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",

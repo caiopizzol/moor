@@ -177,10 +177,13 @@ export async function handleDeploy(
       }
     }
 
-    const envEntries = Object.entries(input.env ?? {});
+    const envEntries = Object.entries(input.env ?? {}).map(([key, value]): [string, string] => [
+      key.trim(),
+      value,
+    ]);
     if (envEntries.length > 0) {
       const merged = new Map(listProjectEnvs(projectId).map(({ key, value }) => [key, value]));
-      for (const [key, value] of envEntries) merged.set(key.trim(), value);
+      for (const [key, value] of envEntries) merged.set(key, value);
       replaceProjectEnvs(
         projectId,
         Array.from(merged, ([key, value]) => ({ key, value })),
@@ -282,8 +285,13 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
   }
   if (input.env !== undefined) {
     if (!isObject(input.env)) return "env must be an object of string values";
-    if (Object.values(input.env).some((value) => typeof value !== "string")) {
-      return "env must be an object of string values";
+    const seen = new Set<string>();
+    for (const [key, value] of Object.entries(input.env)) {
+      if (typeof value !== "string") return "env must be an object of string values";
+      const trimmed = key.trim();
+      if (trimmed === "") return "env keys must be non-empty";
+      if (seen.has(trimmed)) return `env must not contain duplicate key "${trimmed}"`;
+      seen.add(trimmed);
     }
   }
   if (input.volumes !== undefined && !Array.isArray(input.volumes)) {
