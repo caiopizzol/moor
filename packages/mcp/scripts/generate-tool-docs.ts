@@ -62,17 +62,16 @@ function renderMarkdown(): string {
     { title: "Advanced administration (full only)", groups: advanced },
   ]) {
     lines.push(`### ${category.title}`, "");
+    lines.push("| Group | Tool | Title | Description |");
+    lines.push("| --- | --- | --- | --- |");
     for (const { name, tools } of category.groups) {
-      lines.push(`#### ${name}`, "");
-      lines.push("| Tool | Title | Description |");
-      lines.push("| --- | --- | --- |");
       for (const t of tools) {
         const desc = t.description.replace(/\|/g, "\\|");
         const title = t.title.replace(/\|/g, "\\|");
-        lines.push(`| \`${t.name}\` | ${title} | ${desc} |`);
+        lines.push(`| ${name} | \`${t.name}\` | ${title} | ${desc} |`);
       }
-      lines.push("");
     }
+    lines.push("");
   }
   return lines.join("\n").trimEnd();
 }

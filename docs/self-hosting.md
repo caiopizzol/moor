@@ -1,16 +1,8 @@
 # Self-hosting moor
 
-Operating moor on your own server: first-boot password, admin access, API key lifecycle, project port model, and the Docker-socket trust boundary.
+Start with the [installation guide](../README.md). The admin UI covers projects, builds, logs, the terminal, env vars, cron, ports, and domains. For other operations, use the CLI, HTTP API, or MCP.
 
-The [root README](../README.md) covers the basic install. This doc covers everything else.
-
-Some of what follows is not in the web UI. The admin UI covers projects, builds, logs, the terminal, env vars, cron, ports, and domains. Project volumes, file injection, command/entrypoint overrides, registry and source credentials, drain mode, self-update, DB backups, and image cleanup are API and MCP only. Use `curl` with `MOOR_API_KEY` or the matching MCP tool for those.
-
-The default `core` MCP profile includes `moor_deploy` and Git source credentials.
-For separate project, volume, and file management tools, registry credentials,
-DNS checks, statistics, history, and host maintenance, set
-[`MOOR_MCP_PROFILE=full`](../packages/mcp/README.md#tool-profiles) in the MCP
-server environment and restart the client.
+The default `core` MCP profile includes `moor_deploy` and Git credentials. For separate project, volume, and file management tools, registry credentials, DNS checks, statistics, history, and host maintenance, set [`MOOR_MCP_PROFILE=full`](../packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client.
 
 ## First boot
 
@@ -238,7 +230,7 @@ The build path is strict about explicit intent: a project row with `source_crede
 2. moor_deploy({ name: "api", github_url: "...", source_credential_id: 1, ... })
 ```
 
-`auto_selected_credential_id` only appears in the `_check` response. The build path does not auto-select. An agent that calls `moor_deploy` without `_check` first will get an anonymous clone, which works for public repos and fails with an auth error for private ones.
+`auto_selected_credential_id` only appears in the check response. Pass that ID explicitly to `moor_deploy` to use it. A project with no pinned credential clones anonymously.
 
 To attach a credential to an existing project without rebuilding, call `moor_deploy({ name: "api", update_existing: true, run: false, source_credential_id: 1 })`. Pass `null` as the credential ID to detach it. The change takes effect on the next build.
 
