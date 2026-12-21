@@ -1,9 +1,27 @@
 #!/bin/sh
 list=markdown-limits.txt
-[ -f "$list" ] || { echo "$list is missing. List each Markdown file as '<line limit> <path>'." >&2; exit 1; }
+missing="$list is missing. List each Markdown file as '<line limit> <path>'."
 
 staged=
 [ "$1" = "--staged" ] && staged=1
+
+if [ -n "$staged" ]; then
+  limits=$(mktemp) || exit 2
+  trap 'rm -f "$limits"' EXIT
+  git cat-file -e ":$list" 2>/dev/null || { echo "$missing" >&2; exit 1; }
+  git show ":$list" > "$limits" || { echo "check-markdown: git show failed." >&2; exit 2; }
+else
+  limits=$list
+  [ -f "$list" ] || { echo "$missing" >&2; exit 1; }
+fi
+
+exists() {
+  if [ -n "$staged" ]; then
+    git cat-file -e ":$1" 2>/dev/null
+  else
+    [ -f "$1" ]
+  fi
+}
 
 if [ -n "$staged" ]; then
   files=$(git -c core.quotePath=false ls-files --cached -- '*.md' '*.mdx')
@@ -25,9 +43,9 @@ fi
 problems() {
   printf '%s\n' "$files" | while IFS= read -r file; do
     [ -n "$file" ] || continue
-    [ -f "$file" ] || continue
+    exists "$file" || continue
     printf '%s\n' "$generated" | grep -Fxq -- "$file" && continue
-    limit=$(awk -v f="$file" '{ entry = $0; sub(/^[ \t]*[^ \t]+[ \t]+/, "", entry); sub(/[ \t]+$/, "", entry); if (entry == f) print $1 }' "$list")
+    limit=$(awk -v f="$file" '{ entry = $0; sub(/^[ \t]*[^ \t]+[ \t]+/, "", entry); sub(/[ \t]+$/, "", entry); if (entry == f) print $1 }' "$limits")
     if [ -n "$staged" ]; then
       lines=$(git show ":$file" | awk 'END { print NR }')
     else
@@ -44,9 +62,9 @@ problems() {
   while read -r limit file; do
     case $limit in
       '' | *[!0-9]*) echo "$list: '$limit $file' must start with a line count." ;;
-      *) [ -f "$file" ] || echo "$file is in $list but doesn't exist. Remove it from the list." ;;
+      *) exists "$file" || echo "$file is in $list but doesn't exist. Remove it from the list." ;;
     esac
-  done < "$list"
+  done < "$limits"
 }
 
 found=$(problems)
