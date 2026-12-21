@@ -281,59 +281,41 @@ describe("project tools", () => {
     ]);
   });
 
-  test("moor_deploy_preflight returns a structured private-source remediation", async () => {
+  test("preflight forwards the requested domain and save-only setting and renders local blockers", async () => {
     const { api, server } = createHarness(registerProjectTools);
+    const input = {
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      domain: "app.test",
+      source_credential_id: 42,
+      run: false,
+    };
     api.on("POST", "/api/deploy/preflight", (body) => {
-      expect(body).toEqual({
-        name: "private-app",
-        github_url: "https://github.com/acme/private-app",
-        update_existing: false,
-      });
+      expect(body).toEqual({ ...input, update_existing: false });
       return json({
         ready: false,
         action: "create",
-        project_name: "private-app",
+        project_name: input.name,
         project_id: null,
-        checks: [
-          { name: "request", ok: true },
-          { name: "project", ok: true, action: "create" },
-          { name: "source", ok: false, code: "source_credential_required" },
-        ],
-        next_action:
-          "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
+        checks: [{ name: "source", ok: false, code: "credential_not_found" }],
         blockers: [
           {
-            code: "source_credential_required",
-            message:
-              "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
-            hostname: "github.com",
+            code: "credential_not_found",
+            message: "Source credential 42 was not found.",
+            source_credential_id: 42,
           },
         ],
+        next_action: "Source credential 42 was not found.",
       });
     });
-
-    const result = await server.call("moor_deploy_preflight", {
-      name: "private-app",
-      github_url: "https://github.com/acme/private-app",
-    });
-
+    const result = await server.call("moor_deploy_preflight", input);
     expect(isErrorResult(result)).toBe(true);
     expect(structuredContent(result)).toMatchObject({
       ready: false,
-      blockers: [{ code: "source_credential_required", hostname: "github.com" }],
+      blockers: [{ code: "credential_not_found", source_credential_id: 42 }],
     });
-    expect(toolText(result)).toContain("Add a source credential for github.com");
-    expect(api.calls).toEqual([
-      {
-        method: "POST",
-        path: "/api/deploy/preflight",
-        body: {
-          name: "private-app",
-          github_url: "https://github.com/acme/private-app",
-          update_existing: false,
-        },
-      },
-    ]);
+    expect(toolText(result)).toContain("Source credential 42 was not found.");
+    expect(api.calls).toHaveLength(1);
   });
 
   test("moor_deploy_preflight blocks an existing project unless update is explicit", async () => {
@@ -803,6 +785,16 @@ describe("run and log tools", () => {
         "[run] drain mode active",
       ),
     );
+  });
+
+  test("a completed rebuild reports its run id without replaying the start status", async () => {
+    const { api, server, setSse } = createHarness(registerRunTools);
+    api.on("POST", "/api/projects/7/run", () => new Response("event: run\n"));
+    setSse({ logs: "Built", run: { run_id: 42, project_id: 7, status: "running" } });
+    const result = await server.call("moor_rebuild", { project: "app" });
+    expect(toolText(result)).toContain("run_id=42");
+    expect(toolText(result)).not.toContain("running");
+    expect(structuredContent(result)).toEqual({ run_id: 42 });
   });
 
   test("moor_rebuild parses the API's non-blocking 202 response", async () => {

@@ -39,8 +39,9 @@ export async function readSSE(
           const parsed = DeploySummarySchema.safeParse(data);
           if (parsed.success) deploy = parsed.data;
         } else if (currentEvent === "run") {
-          run = RunStartedSchema.parse(data);
-          if (options.stopAfterRun) {
+          const parsed = RunStartedSchema.safeParse(data);
+          if (parsed.success) run = parsed.data;
+          if (parsed.success && options.stopAfterRun) {
             await reader.cancel("run id received");
             return { logs, error, structuredError, deploy, run };
           }

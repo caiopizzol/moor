@@ -155,15 +155,12 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
         };
       }
       if (error) throw new Error(error);
-      const text = [
-        run ? `run_id=${run.run_id} status=${run.status}` : undefined,
-        logs || "Rebuild complete.",
-      ]
+      const text = [run ? `run_id=${run.run_id}` : undefined, logs || "Rebuild complete."]
         .filter((line): line is string => line !== undefined)
         .join("\n");
       return {
         content: [{ type: "text", text }],
-        ...(run ? { structuredContent: run } : {}),
+        ...(run ? { structuredContent: { run_id: run.run_id } } : {}),
       };
     },
   );
