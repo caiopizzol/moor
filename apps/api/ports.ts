@@ -14,6 +14,27 @@ export type PortMapping = {
 const RESERVED_HOST_PORTS = new Set<number>([3000]);
 
 /**
+ * Check the same loopback address Docker uses for project bindings. The
+ * database prevents Moor from assigning a port twice, while this probe also
+ * catches ports held by unrelated local processes or tunnels.
+ */
+function isHostPortAvailable(port: number): boolean {
+  let listener: { stop(closeActiveConnections?: boolean): void } | null = null;
+  try {
+    listener = Bun.listen({
+      hostname: "127.0.0.1",
+      port,
+      socket: { data() {} },
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    listener?.stop(true);
+  }
+}
+
+/**
  * Find an available host port starting from containerPort.
  * Checks port_mappings AND moor's own reserved bindings.
  */
@@ -24,7 +45,7 @@ export function findAvailableHostPort(containerPort: number): number {
       const existing = db
         .query("SELECT id FROM port_mappings WHERE host_port = ? AND protocol = 'tcp'")
         .get(port);
-      if (!existing) return port;
+      if (!existing && isHostPortAvailable(port)) return port;
     }
     port++;
   }

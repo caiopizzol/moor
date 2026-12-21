@@ -15,20 +15,34 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
     "moor_env_list",
     {
       title: "List Environment Variables",
-      description: "List all environment variables set for a project.",
+      description:
+        "List environment variable names for a project without exposing values by default. Pass include_values=true only when the values are needed for an authorized diagnostic.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
+        include_values: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Include raw values in the response. Defaults to false."),
       }),
     },
-    async ({ project }) => {
+    async ({ project, include_values }) => {
       const p = await resolveProject(project);
       const res = await apiResponse.get(`/api/projects/${p.id}/envs`);
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
       const vars = (await res.json()) as { key: string; value: string }[];
       if (vars.length === 0)
-        return { content: [{ type: "text", text: "No environment variables set." }] };
-      const text = vars.map((v) => `${v.key}=${v.value}`).join("\n");
-      return { content: [{ type: "text", text }] };
+        return {
+          content: [{ type: "text", text: "No environment variables set." }],
+          structuredContent: { project: p.name, rows: [] },
+        };
+      const rows = include_values
+        ? vars
+        : vars.map((v) => ({ key: v.key, configured: true as const }));
+      const text = include_values
+        ? vars.map((v) => `${v.key}=${v.value}`).join("\n")
+        : vars.map((v) => `${v.key}=(configured)`).join("\n");
+      return { content: [{ type: "text", text }], structuredContent: { project: p.name, rows } };
     },
   );
 
@@ -37,7 +51,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
     {
       title: "Set Environment Variables",
       description:
-        "Set environment variables for a project. Merges with existing vars. Automatically restarts the container if running.",
+        "Set environment variables for a project. Merges with existing vars. Automatically restarts the container if running. Returns updated_keys and restarted in structuredContent.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         vars: z
@@ -52,7 +66,36 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const result = (await setRes.json()) as MergeEnvVarsResponse;
       const text = `Set ${result.updated_keys.join(", ")} on ${p.name}.${result.restarted ? " Container restarted." : ""}`;
 
-      return { content: [{ type: "text", text }] };
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: {
+          project: p.name,
+          updated_keys: result.updated_keys,
+          restarted: result.restarted,
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "moor_cron_list",
+    {
+      title: "List Cron Jobs",
+      description:
+        "List the cron jobs configured for a project, including schedule, command, enabled state, and timeout.",
+      inputSchema: z.object({
+        project: z.string().describe("Project name or ID"),
+      }),
+    },
+    async ({ project }) => {
+      const p = await resolveProject(project);
+      const res = await apiResponse.get(`/api/projects/${p.id}/crons`);
+      if (!res.ok) throw new Error(`Failed to list crons: ${await readErrorMessage(res)}`);
+      const crons = (await res.json()) as unknown[];
+      return {
+        content: [{ type: "text", text: JSON.stringify(crons, null, 2) }],
+        structuredContent: { project: p.name, crons },
+      };
     },
   );
 
@@ -61,7 +104,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
     {
       title: "Create Cron",
       description:
-        "Creates a cron schedule on a project. Schedule is a 5-field crontab string with numeric values only (no jan/sun/etc.). Day-of-week uses 0=Sunday through 6=Saturday; 7 is not accepted. timeout_ms defaults to 10 minutes and supports up to 7 days.",
+        "Creates a cron schedule on a project. Schedule is a 5-field crontab string with numeric values only (no jan/sun/etc.). Day-of-week uses 0=Sunday through 6=Saturday; 7 is not accepted. timeout_ms defaults to 10 minutes and supports up to 7 days. Returns the created cron in structuredContent.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         name: z.string().min(1).describe("Human-readable name for the cron"),
@@ -88,7 +131,10 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       });
       if (!res.ok) throw new Error(`Failed to create cron: ${await readErrorMessage(res)}`);
       const cron = await res.json();
-      return { content: [{ type: "text", text: JSON.stringify(cron, null, 2) }] };
+      return {
+        content: [{ type: "text", text: JSON.stringify(cron, null, 2) }],
+        structuredContent: cron as Record<string, unknown>,
+      };
     },
   );
 
@@ -124,7 +170,10 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       const res = await apiResponse.put(`/api/crons/${cron_id}`, body);
       if (!res.ok) throw new Error(`Failed to update cron: ${await readErrorMessage(res)}`);
       const cron = await res.json();
-      return { content: [{ type: "text", text: JSON.stringify(cron, null, 2) }] };
+      return {
+        content: [{ type: "text", text: JSON.stringify(cron, null, 2) }],
+        structuredContent: cron as Record<string, unknown>,
+      };
     },
   );
 
@@ -142,7 +191,10 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       if (!res.ok) throw new Error(`Failed to delete cron: ${await readErrorMessage(res)}`);
       // API returns 204 whether or not the row existed; phrase the response so it
       // doesn't claim a row was removed when it might already have been gone.
-      return { content: [{ type: "text", text: `Deletion requested for cron ${cron_id}.` }] };
+      return {
+        content: [{ type: "text", text: `Deletion requested for cron ${cron_id}.` }],
+        structuredContent: { cron_id, deletion_requested: true },
+      };
     },
   );
 
@@ -151,7 +203,7 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
     {
       title: "Run Cron Now",
       description:
-        "Triggers a cron to run immediately. Requires the project's container to be running.",
+        "Triggers a cron to run immediately. Requires the project's container to be running. Returns triggered=true in structuredContent.",
       inputSchema: z.object({
         cron_id: z.number().int().positive().describe("Cron ID"),
       }),
@@ -169,7 +221,10 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
         }
         throw new Error(message);
       }
-      return { content: [{ type: "text", text: `Triggered cron ${cron_id}.` }] };
+      return {
+        content: [{ type: "text", text: `Triggered cron ${cron_id}.` }],
+        structuredContent: { cron_id, triggered: true },
+      };
     },
   );
 
@@ -204,7 +259,15 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
 
       if (restarted) text += " Container restarted.";
 
-      return { content: [{ type: "text", text }] };
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: {
+          project: p.name,
+          deleted_keys: toDelete,
+          missing_keys: missing,
+          restarted,
+        },
+      };
     },
   );
 

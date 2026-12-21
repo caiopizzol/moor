@@ -5,6 +5,13 @@ import { errorResponse } from "../http";
 
 const PAGE_SIZE = 20;
 
+type RunStatus = "running" | "success" | "failed";
+
+function deriveRunStatus(row: { finished_at: string | null; exit_code: number | null }): RunStatus {
+  if (!row.finished_at) return "running";
+  return row.exit_code === 0 ? "success" : "failed";
+}
+
 export async function handleRuns(
   req: Request,
   url: URL,
@@ -53,11 +60,15 @@ export async function handleRuns(
       )
       .all(projectId, PAGE_SIZE, offset);
 
+    const runs = (rows as Array<{ finished_at: string | null; exit_code: number | null }>).map(
+      (row) => ({ ...row, status: deriveRunStatus(row) }),
+    );
+
     const { total } = db
       .query("SELECT COUNT(*) as total FROM runs WHERE project_id = ?")
       .get(projectId) as { total: number };
 
-    return Response.json({ runs: rows, total });
+    return Response.json({ runs, total });
   }
 
   // /api/projects/:id/build-output
@@ -91,7 +102,10 @@ export async function handleRuns(
       .get(id);
 
     if (!row) return errorResponse("Not found", 404);
-    return Response.json(row);
+    return Response.json({
+      ...(row as Record<string, unknown>),
+      status: deriveRunStatus(row as { finished_at: string | null; exit_code: number | null }),
+    });
   }
 
   // /api/runs/:id/stop — generalized to cover cron runs (existing) and

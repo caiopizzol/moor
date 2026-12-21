@@ -1,4 +1,4 @@
-import type { DeploySummary, Project } from "../../../contract/src/index";
+import type { DeploySummary, Project, RunStartedEvent } from "../../../contract/src/index";
 
 export type ApiResponseClient = {
   get(path: string): Promise<Response>;
@@ -12,11 +12,12 @@ export type SseReadResult = {
   error?: string;
   structuredError?: { code: string; message: string };
   deploy?: DeploySummary;
+  run?: RunStartedEvent;
 };
 
 export type ToolContext = {
   apiResponse: ApiResponseClient;
   resolveProject(name: string): Promise<Project>;
   readErrorMessage(res: Response): Promise<string>;
-  readSSE(res: Response): Promise<SseReadResult>;
+  readSSE(res: Response, options?: { stopAfterRun?: boolean }): Promise<SseReadResult>;
 };

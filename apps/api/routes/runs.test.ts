@@ -96,6 +96,7 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     expect(row.stderr).toBeUndefined();
     expect(row.stdout_bytes).toBe(50_000);
     expect(row.stderr_bytes).toBe(1_000);
+    expect(row.status).toBe("success");
     // Other useful fields still present
     expect(row.id).toBeDefined();
     expect(row.exit_code).toBe(0);
@@ -123,10 +124,11 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     ).run(pid);
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
     const body = (await res.json()) as {
-      runs: Array<{ stdout_bytes: number; stderr_bytes: number }>;
+      runs: Array<{ stdout_bytes: number; stderr_bytes: number; status: string }>;
     };
     expect(body.runs[0].stdout_bytes).toBe(0);
     expect(body.runs[0].stderr_bytes).toBe(0);
+    expect(body.runs[0].status).toBe("running");
   });
 
   test("list joins cron name/command for cron runs", async () => {
@@ -158,8 +160,9 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     const pid = makeProject("a");
     const rid = makeRun(pid, { stdout: "full output here" });
     const res = await call("GET", `/api/runs/${rid}`);
-    const body = (await res.json()) as { stdout: string };
+    const body = (await res.json()) as { stdout: string; status: string };
     expect(body.stdout).toBe("full output here");
+    expect(body.status).toBe("success");
   });
 });
 

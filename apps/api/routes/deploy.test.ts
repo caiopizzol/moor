@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { Project, ProjectActionResult } from "../deploy";
 
 const { default: db } = await import("../db");
+const { activeBuildRuns } = await import("../build-runs");
 const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
 const { handleDeploy } = await import("./deploy");
 
@@ -43,6 +44,7 @@ describe("POST /api/deploy", () => {
   beforeEach(() => {
     db.query("DELETE FROM projects").run();
     db.query("DELETE FROM drain_state").run();
+    activeBuildRuns.clear();
   });
 
   test("creates project configuration and runs it through one request", async () => {
@@ -67,7 +69,7 @@ describe("POST /api/deploy", () => {
         return {
           kind: "stream",
           stream: sseStream(
-            'event: log\ndata: "pull complete\\n"\n\nevent: done\ndata: "Container started"\n\n',
+            `event: run\ndata: {"run_id":101,"project_id":${project.id},"status":"running"}\n\nevent: log\ndata: "pull complete\\n"\n\nevent: done\ndata: "Container started"\n\n`,
           ),
         } satisfies ProjectActionResult;
       },
@@ -78,6 +80,9 @@ describe("POST /api/deploy", () => {
     const body = await responseText(response as Response);
     expect(body).toContain(
       `event: deploy\ndata: {"action":"created","project_id":${runCalls[0].project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
+    );
+    expect(body).toContain(
+      `event: run\ndata: {"run_id":101,"project_id":${runCalls[0].project.id},"status":"running"}`,
     );
     expect(body).toContain('event: log\ndata: "pull complete\\n"');
     expect(runCalls).toHaveLength(1);
@@ -97,6 +102,64 @@ describe("POST /api/deploy", () => {
       path: "/etc/app.conf",
       content: "enabled=true",
       mode: "0600",
+    });
+  });
+
+  test("returns 202 with a run id while draining the deployment in the background", async () => {
+    let releaseRun: () => void = () => {};
+    const runGate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    let runStarted = false;
+    const response = await call(
+      { name: "app", docker_image: "nginx:alpine", wait: false },
+      {
+        requireNotDraining: () => null,
+        runProject: async () => ({
+          kind: "stream",
+          runId: 42,
+          stream: new ReadableStream<Uint8Array>({
+            async start(controller) {
+              runStarted = true;
+              controller.enqueue(new TextEncoder().encode('event: run\ndata: {"run_id":42}\n\n'));
+              await runGate;
+              controller.close();
+            },
+          }),
+        }),
+      },
+    );
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      project_name: "app",
+      run_id: 42,
+      status: "running",
+    });
+    expect(runStarted).toBe(true);
+    releaseRun();
+  });
+
+  test("rejects a second deployment while a build run is active", async () => {
+    const project = db
+      .query("INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id")
+      .get() as { id: number };
+    activeBuildRuns.set(999, { projectId: project.id } as never);
+
+    const response = await call({
+      name: "app",
+      docker_image: "nginx:new",
+      update_existing: true,
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      ok: false,
+      code: "deployment_in_progress",
+      project_id: project.id,
+      project_name: "app",
+      status: "building",
+      message: "A deployment is already running for this project. Inspect its latest run before retrying.",
     });
   });
 

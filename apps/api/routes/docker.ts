@@ -78,9 +78,33 @@ function projectActionResultToResponse(result: ProjectActionResult): Response {
 async function handleRun(req: Request, project: Project): Promise<Response> {
   const url = new URL(req.url);
   const noCache = url.searchParams.get("nocache") === "true";
+  const wait = url.searchParams.get("wait") !== "false";
   const validationResponse = validateProjectGithubUrl(project);
   if (validationResponse) return validationResponse;
-  return projectActionResultToResponse(await deployProject(project, { noCache }));
+  const result = await deployProject(project, { noCache });
+  if (!wait && result.kind === "stream" && result.runId !== undefined) {
+    drainProjectAction(result);
+    return Response.json({ run_id: result.runId, project_id: project.id, status: "running" }, { status: 202 });
+  }
+  return projectActionResultToResponse(result);
+}
+
+function drainProjectAction(result: Extract<ProjectActionResult, { kind: "stream" }>): void {
+  void (async () => {
+    try {
+      const reader = result.stream.getReader();
+      try {
+        while (!(await reader.read()).done) {
+          // Keep the daemon-side deployment running after the accepted response.
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      await result.completion;
+    } catch (error) {
+      console.error("[docker] background run stream failed", error);
+    }
+  })();
 }
 
 function validateProjectGithubUrl(project: Project): Response | null {

@@ -1,7 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { isJsonObject, type Project, validateGithubUrl } from "../../../contract/src/index";
-import type { ToolContext } from "./context";
+import {
+  isJsonObject,
+  type DeploySummary,
+  type Project,
+  validateGithubUrl,
+} from "../../../contract/src/index";
+import type { SseReadResult, ToolContext } from "./context";
 export function registerProjectTools(server: McpServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage, readSSE } = client;
 
@@ -332,7 +337,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
     {
       title: "Deploy Project",
       description:
-        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
+        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Returns deploy metadata, stable run_id, and output in structuredContent. Use moor_run_get(run_id) to poll or inspect the deployment. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
       inputSchema: z.object({
         name: z
           .string()
@@ -462,6 +467,13 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
           .describe(
             "Build/pull and start after create/update. Default true. Setting false leaves the container untouched; if envs changed while the container is running, the change will not apply until the next run/restart.",
           ),
+        wait: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe(
+            "Wait for the deployment to finish. Default true. Set false to return as soon as run_id is available, then poll with moor_run_get.",
+          ),
         update_existing: z
           .boolean()
           .optional()
@@ -470,9 +482,35 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       }),
     },
     async (input) => {
-      const response = await apiResponse.post("/api/deploy", input);
+      const { wait, ...deployInput } = input;
+      const response = await apiResponse.post(
+        "/api/deploy",
+        wait === false ? { ...deployInput, wait: false } : deployInput,
+      );
       if (!response.ok) throw new Error(await readErrorMessage(response));
-      const { logs, error, structuredError, deploy } = await readSSE(response);
+      let logs = "";
+      let error: string | undefined;
+      let structuredError: { code: string; message: string } | undefined;
+      let deploy: DeploySummary | undefined;
+      let run: SseReadResult["run"];
+      if (response.status === 202) {
+        const accepted = (await response.json()) as DeploySummary & {
+          run_id?: number;
+          status?: "running";
+        };
+        deploy = accepted;
+        if (accepted.run_id !== undefined) {
+          run = {
+            run_id: accepted.run_id,
+            project_id: accepted.project_id,
+            status: accepted.status ?? "running",
+          };
+        }
+      } else {
+        ({ logs, error, structuredError, deploy, run } = await readSSE(response, {
+          stopAfterRun: wait === false,
+        }));
+      }
       if (!deploy) throw new Error("Deploy response did not include project metadata");
       if (error && !structuredError) throw new Error(`[run] ${error}`);
 
@@ -489,8 +527,12 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
             "Note: project is running; env changes will not take effect until the next run or restart.",
           );
         }
+      } else if (wait === false && run) {
+        lines.push("");
+        lines.push(`Deployment accepted as run ${run.run_id}. Poll it with moor_run_get.`);
       } else {
         lines.push("");
+        if (run) lines.push(`Deployment run id: ${run.run_id}. Use moor_run_get to poll it.`);
         lines.push("Build/run output:");
         lines.push(logs || "(no output)");
       }
@@ -503,7 +545,15 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
           isError: true,
         };
       }
-      return { content: [{ type: "text", text: lines.join("\n") }] };
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        structuredContent: {
+          success: true,
+          ...deploy,
+          ...(run ? { run_id: run.run_id } : {}),
+          ...(wait === false && run ? { waited: false } : {}),
+        },
+      };
     },
   );
 }

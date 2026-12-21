@@ -64,15 +64,23 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
     {
       title: "Rebuild Project",
       description:
-        "Rebuild a project from source (git pull + docker build) and restart the container. Returns the build output when it finishes. While a build is in flight, the most recent moor_runs entry has finished_at=null — call moor_run_get on its id to tail the live output. Use moor_rebuild for code, Dockerfile, or base-image changes. For env vars / resource limits / port / volume / restart-policy changes, or to recover a crashed container from the existing image, use moor_restart — it skips the build and is much faster.",
+        "Rebuild a project from source (git pull + docker build) and restart the container. Returns the build output and stable run_id. Use moor_run_get(run_id) to poll status or inspect output while it runs. Use moor_rebuild for code, Dockerfile, or base-image changes. For env vars / resource limits / port / volume / restart-policy changes, or to recover a crashed container from the existing image, use moor_restart — it skips the build and is much faster.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         no_cache: z.boolean().optional().default(false).describe("Build without Docker cache"),
+        wait: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe("Wait for the build and container start. Set false to return a run_id immediately."),
       }),
     },
-    async ({ project, no_cache }) => {
+    async ({ project, no_cache, wait }) => {
       const p = await resolveProject(project);
-      const query = no_cache ? "?nocache=true" : "";
+      const params = new URLSearchParams();
+      if (no_cache) params.set("nocache", "true");
+      if (!wait) params.set("wait", "false");
+      const query = params.toString() ? `?${params.toString()}` : "";
       const res = await apiResponse.post(`/api/projects/${p.id}/run${query}`);
       // /run can fail BEFORE opening the SSE stream — resolver validation,
       // drain mode, invalid URL, credential_not_active. Those land as a
@@ -81,7 +89,16 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
       // the tool would silently report "Rebuild complete." on a failed build.
       // Mirrors the existing moor_deploy guard at the /run call site.
       if (!res.ok) throw new Error(`[run] ${await readErrorMessage(res)}`);
-      const { logs, error, structuredError } = await readSSE(res);
+      if (!wait) {
+        const accepted = (await res.json()) as {
+          run_id: number;
+          project_id: number;
+          status: "running";
+        };
+        const text = `Deployment accepted as run ${accepted.run_id}. Poll it with moor_run_get.`;
+        return { content: [{ type: "text", text }], structuredContent: accepted };
+      }
+      const { logs, error, structuredError, run } = await readSSE(res);
       // #119: a classified failure (today: source_credential_required) gets
       // returned as isError with a structured payload the agent can branch
       // on. Unclassified errors keep throwing so the existing UX is preserved.
@@ -98,7 +115,16 @@ export function registerRunTools(server: McpServer, client: ToolContext): void {
         };
       }
       if (error) throw new Error(error);
-      return { content: [{ type: "text", text: logs || "Rebuild complete." }] };
+      const text = [
+        run ? `run_id=${run.run_id} status=${run.status}` : undefined,
+        logs || "Rebuild complete.",
+      ]
+        .filter((line): line is string => line !== undefined)
+        .join("\n");
+      return {
+        content: [{ type: "text", text }],
+        ...(run ? { structuredContent: run } : {}),
+      };
     },
   );
 

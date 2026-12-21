@@ -363,6 +363,7 @@ describe("project tools", () => {
     const { api, server, setSse } = createHarness(registerProjectTools);
     setSse({
       logs: "pull complete\nstarted\n",
+      run: { run_id: 42, project_id: 10, status: "running" },
       deploy: {
         action: "created",
         project_id: 10,
@@ -380,8 +381,18 @@ describe("project tools", () => {
     });
 
     expect(toolText(result)).toBe(
-      "Created project app (id=10).\n\nBuild/run output:\npull complete\nstarted\n",
+      "Created project app (id=10).\n\nDeployment run id: 42. Use moor_run_get to poll it.\nBuild/run output:\npull complete\nstarted\n",
     );
+    expect(structuredContent(result)).toEqual({
+      success: true,
+      action: "created",
+      project_id: 10,
+      project_name: "app",
+      env_keys: [],
+      run: true,
+      env_changes_pending_restart: false,
+      run_id: 42,
+    });
     expect(api.calls).toEqual([
       {
         method: "POST",
@@ -432,6 +443,70 @@ describe("project tools", () => {
     });
     expect(api.calls).toHaveLength(1);
   });
+
+  test("moor_deploy can return as soon as the run id is available", async () => {
+    const { api, server, setSse } = createHarness(registerProjectTools);
+    setSse({
+      logs: "",
+      deploy: {
+        action: "created",
+        project_id: 10,
+        project_name: "app",
+        env_keys: [],
+        run: true,
+        env_changes_pending_restart: false,
+      },
+      run: { run_id: 42, project_id: 10, status: "running" },
+    });
+    api.on("POST", "/api/deploy", () => new Response("event: deploy\n"));
+
+    const result = await server.call("moor_deploy", {
+      name: "app",
+      docker_image: "nginx:alpine",
+      wait: false,
+    });
+
+    expect(toolText(result)).toContain("Deployment accepted as run 42");
+    expect(structuredContent(result)).toEqual({
+      success: true,
+      action: "created",
+      project_id: 10,
+      project_name: "app",
+      env_keys: [],
+      run: true,
+      env_changes_pending_restart: false,
+      run_id: 42,
+      waited: false,
+    });
+  });
+
+  test("moor_deploy parses the API's non-blocking 202 response", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy", () =>
+      json(
+        {
+          action: "created",
+          project_id: 10,
+          project_name: "app",
+          env_keys: [],
+          run: true,
+          env_changes_pending_restart: false,
+          run_id: 42,
+          status: "running",
+        },
+        { status: 202 },
+      ),
+    );
+
+    const result = await server.call("moor_deploy", {
+      name: "app",
+      docker_image: "nginx:alpine",
+      wait: false,
+    });
+
+    expect(toolText(result)).toContain("Deployment accepted as run 42");
+    expect(structuredContent(result)).toMatchObject({ run_id: 42, waited: false });
+  });
 });
 
 describe("run and log tools", () => {
@@ -464,6 +539,17 @@ describe("run and log tools", () => {
     await expect(server.call("moor_rebuild", { project: "app", no_cache: true })).rejects.toThrow(
       "[run] drain mode active",
     );
+  });
+
+  test("moor_rebuild parses the API's non-blocking 202 response", async () => {
+    const { api, server } = createHarness(registerRunTools);
+    api.on("POST", "/api/projects/7/run?wait=false", () =>
+      json({ run_id: 42, project_id: 7, status: "running" }, { status: 202 }),
+    );
+
+    const result = await server.call("moor_rebuild", { project: "app", wait: false });
+    expect(toolText(result)).toContain("Deployment accepted as run 42");
+    expect(structuredContent(result)).toEqual({ run_id: 42, project_id: 7, status: "running" });
   });
 
   test("moor_rebuild returns structured build failures as tool errors", async () => {
@@ -642,6 +728,30 @@ describe("exec tools", () => {
 });
 
 describe("env, cron, volume, and file tools", () => {
+  test("moor_env_list hides secret values unless explicitly requested", async () => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("GET", "/api/projects/7/envs", () =>
+      json([
+        { key: "DATABASE_URL", value: "postgres://secret" },
+        { key: "PUBLIC_MODE", value: "safe" },
+      ]),
+    );
+
+    const result = await server.call("moor_env_list", { project: "app" });
+
+    expect(toolText(result)).toBe("DATABASE_URL=(configured)\nPUBLIC_MODE=(configured)");
+    expect(structuredContent(result)).toEqual({
+      project: "app",
+      rows: [
+        { key: "DATABASE_URL", configured: true },
+        { key: "PUBLIC_MODE", configured: true },
+      ],
+    });
+    expect(toolText(await server.call("moor_env_list", { project: "app", include_values: true }))).toBe(
+      "DATABASE_URL=postgres://secret\nPUBLIC_MODE=safe",
+    );
+  });
+
   test("moor_env_set requires vars", async () => {
     const { server } = createHarness(registerEnvTools);
 
@@ -667,6 +777,11 @@ describe("env, cron, volume, and file tools", () => {
       },
     ]);
     expect(toolText(result)).toBe("Set B on app. Container restarted.");
+    expect(structuredContent(result)).toEqual({
+      project: "app",
+      updated_keys: ["B"],
+      restarted: true,
+    });
   });
 
   test("moor_env_delete delegates a running-project restart to the API", async () => {
@@ -726,6 +841,21 @@ describe("env, cron, volume, and file tools", () => {
     expect(api.calls).toHaveLength(0);
   });
 
+  test("cron list returns schedules for a project", async () => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("GET", "/api/projects/7/crons", () =>
+      json([{ id: 4, name: "nightly", schedule: "0 3 * * *", enabled: 1 }]),
+    );
+
+    const result = await server.call("moor_cron_list", { project: "app" });
+
+    expect(api.calls).toEqual([{ method: "GET", path: "/api/projects/7/crons" }]);
+    expect(structuredContent(result)).toEqual({
+      project: "app",
+      crons: [{ id: 4, name: "nightly", schedule: "0 3 * * *", enabled: 1 }],
+    });
+  });
+
   test("cron create forwards a multi-hour timeout", async () => {
     const { api, server } = createHarness(registerEnvTools);
     api.on("POST", "/api/projects/7/crons", () =>
@@ -739,7 +869,7 @@ describe("env, cron, volume, and file tools", () => {
       }),
     );
 
-    await server.call("moor_cron_create", {
+    const result = await server.call("moor_cron_create", {
       project: "app",
       name: "pipeline",
       schedule: "30 7 * * *",
@@ -756,6 +886,11 @@ describe("env, cron, volume, and file tools", () => {
         command: "run-pipeline",
         timeout_ms: 21_600_000,
       },
+    });
+    expect(structuredContent(result)).toMatchObject({
+      id: 4,
+      name: "pipeline",
+      schedule: "30 7 * * *",
     });
   });
 

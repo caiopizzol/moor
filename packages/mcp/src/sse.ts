@@ -1,6 +1,10 @@
 import type { SseReadResult } from "./tools/context";
+import type { RunStartedEvent } from "../../contract/src/index";
 
-export async function readSSE(res: Response): Promise<SseReadResult> {
+export async function readSSE(
+  res: Response,
+  options: { stopAfterRun?: boolean } = {},
+): Promise<SseReadResult> {
   const reader = res.body?.getReader();
   if (!reader) return { logs: "" };
 
@@ -11,6 +15,7 @@ export async function readSSE(res: Response): Promise<SseReadResult> {
   let error: string | undefined;
   let structuredError: SseReadResult["structuredError"];
   let deploy: SseReadResult["deploy"];
+  let run: SseReadResult["run"];
 
   while (true) {
     const { done, value } = await reader.read();
@@ -29,9 +34,22 @@ export async function readSSE(res: Response): Promise<SseReadResult> {
         else if (currentEvent === "error") error = data;
         else if (currentEvent === "structured-error") structuredError = data;
         else if (currentEvent === "deploy") deploy = data;
+        else if (currentEvent === "run") {
+          run = data as RunStartedEvent;
+          if (options.stopAfterRun) {
+            await reader.cancel("run id received");
+            return { logs, error, structuredError, deploy, run };
+          }
+        }
         currentEvent = "";
       }
     }
   }
-  return { logs, error, structuredError, deploy };
+  return {
+    logs,
+    error,
+    structuredError,
+    deploy,
+    ...(run ? { run } : {}),
+  };
 }

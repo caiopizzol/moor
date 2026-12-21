@@ -1,5 +1,5 @@
 import { classifyBuildError } from "./build-error-classifier";
-import { BuildRun } from "./build-runs";
+import { activeBuildRuns, BuildRun } from "./build-runs";
 import { syncCaddyRoutes } from "./caddy";
 import { parseStringArray, type ResolvedFile } from "./container-config";
 import db from "./db";
@@ -69,6 +69,7 @@ export type ProjectActionResult =
       kind: "stream";
       stream: ReadableStream<Uint8Array>;
       completion?: Promise<void>;
+      runId?: number;
     };
 
 export type DeployProjectInput = {
@@ -81,6 +82,7 @@ export type RestartProjectInput = {
 };
 
 export type BuildRunLike = {
+  readonly id: number;
   readonly abort: AbortController;
   appendStdout(text: string): void;
   appendStderr(text: string): void;
@@ -339,6 +341,27 @@ export async function deployProject(
     if (urlError) return errorResult(urlError, 400);
   }
 
+  // The recorded project status is updated inside the stream, after the run
+  // is allocated. Check the live registry before credential resolution so a
+  // retry always gets the same in-progress response while work is active.
+  for (const active of activeBuildRuns.values()) {
+    if (active.projectId === project.id) {
+      return {
+        kind: "json",
+        body: {
+          ok: false,
+          code: "deployment_in_progress",
+          project_id: project.id,
+          project_name: project.name,
+          status: "building",
+          message:
+            "A deployment is already running for this project. Inspect its latest run before retrying.",
+        },
+        status: 409,
+      };
+    }
+  }
+
   // Resolve source credential BEFORE any side effects (status flip,
   // BuildRun row, SSE stream open). A resolver failure should look like
   // a validation error to the caller, not a half-built build run.
@@ -367,6 +390,11 @@ export async function deployProject(
           ? " anonymous-clone"
           : ""),
   );
+
+  // Allocate the persistent run before returning the stream so callers can
+  // inspect or cancel a deployment immediately. Validation and credential
+  // resolution above remain side-effect free.
+  const run = deps.createBuildRun(project.id);
 
   // Stream build/pull output via SSE
   let streamClosed = false;
@@ -426,10 +454,7 @@ export async function deployProject(
 
         deps.setProjectRecordedStatus(project.id, status, currentProject.container_id);
 
-        // #65: one deploy run row covers build/pull + port detection + container
-        // start. INSERT before the build starts so moor_run_get can tail mid-build;
-        // BuildRun periodically flushes the rolling tail into runs.stdout.
-        const run = deps.createBuildRun(project.id);
+        send("run", { run_id: run.id, project_id: project.id, status: "running" });
 
         // Mirror every log line into both the SSE stream (for the UI/CLI) and
         // the persistent BuildRun (for moor_run_get). Single source of text.
@@ -546,7 +571,7 @@ export async function deployProject(
     },
   });
 
-  return { kind: "stream", stream, completion };
+  return { kind: "stream", stream, completion, runId: run.id };
 }
 
 export async function buildProject(

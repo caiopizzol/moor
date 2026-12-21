@@ -5,6 +5,7 @@ import type {
   UpdateProjectRequest,
 } from "../../../packages/contract/src/index";
 import { validateGithubRepoUrl } from "../../../packages/contract/src/index";
+import { activeBuildRuns } from "../build-runs";
 import {
   validateFileContent,
   validateFileMode,
@@ -68,6 +69,7 @@ export async function handleDeploy(
   if (validationError) return errorResponse(validationError, 400);
   const input = parsed.value as DeployRequest;
   const shouldRun = input.run !== false;
+  const shouldWait = input.wait !== false;
 
   if (shouldRun) {
     const drained = deps.requireNotDraining();
@@ -90,6 +92,23 @@ export async function handleDeploy(
       return errorResponse(
         `Project "${input.name}" already exists. Pass update_existing: true to update it.`,
         409,
+      );
+    }
+    if (
+      existing &&
+      shouldRun &&
+      Array.from(activeBuildRuns.values()).some((run) => run.projectId === existing.id)
+    ) {
+      return Response.json(
+        {
+          ok: false,
+          code: "deployment_in_progress",
+          project_id: existing.id,
+          project_name: existing.name,
+          status: "building",
+          message: "A deployment is already running for this project. Inspect its latest run before retrying.",
+        },
+        { status: 409 },
       );
     }
     if (!existing) {
@@ -221,6 +240,18 @@ export async function handleDeploy(
     if (result.kind === "json") {
       return deployStreamResponse(summary, eventStream("done", result.body));
     }
+    if (!shouldWait && result.runId !== undefined) {
+      streamOwnsLocks = true;
+      drainStreamInBackground(result.stream, result.completion, releaseLocks);
+      return Response.json(
+        {
+          ...summary,
+          run_id: result.runId,
+          status: "running",
+        },
+        { status: 202 },
+      );
+    }
     const response = deployStreamResponse(summary, result.stream, result.completion, releaseLocks);
     streamOwnsLocks = true;
     return response;
@@ -282,6 +313,7 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
   const entrypointError = validateStringArray(input.entrypoint, "entrypoint");
   if (entrypointError) return entrypointError;
   if (input.run !== undefined && typeof input.run !== "boolean") return "run must be a boolean";
+  if (input.wait !== undefined && typeof input.wait !== "boolean") return "wait must be a boolean";
   if (input.update_existing !== undefined && typeof input.update_existing !== "boolean") {
     return "update_existing must be a boolean";
   }
@@ -412,4 +444,29 @@ function eventStream(event: string, data: unknown): ReadableStream<Uint8Array> {
       controller.close();
     },
   });
+}
+
+function drainStreamInBackground(
+  stream: ReadableStream<Uint8Array>,
+  completion: Promise<void> | undefined,
+  finalize: () => void,
+): void {
+  void (async () => {
+    try {
+      const reader = stream.getReader();
+      try {
+        while (!(await reader.read()).done) {
+          // The background consumer exists to keep the deployment lifecycle
+          // running after the caller receives the accepted response.
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      await completion;
+    } catch (error) {
+      console.error("[deploy] background stream failed", error);
+    } finally {
+      finalize();
+    }
+  })();
 }

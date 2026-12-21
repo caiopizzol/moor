@@ -38,6 +38,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
 
 function makeRun(ops: string[]): BuildRunLike {
   return {
+    id: 101,
     abort: new AbortController(),
     appendStdout: (text) => ops.push(`stdout:${text}`),
     appendStderr: (text) => ops.push(`stderr:${text}`),
@@ -236,9 +237,9 @@ describe("deployProject orchestration", () => {
     expect(ops).toEqual([
       "drain",
       "resolve:https://github.com/owner/repo:none",
+      "run:create:1",
       "drain",
       "status:building:null",
-      "run:create:1",
       "build:https://github.com/owner/repo.git:main:Dockerfile:moor/app:latest:nocache=true:aborted=false",
       "stdout:build line\n",
       "run:streamingDone",
@@ -281,9 +282,9 @@ describe("deployProject orchestration", () => {
     expect(ops).toEqual([
       "drain",
       "resolve:https://github.com/owner/repo:none",
+      "run:create:1",
       "drain",
       "status:building:null",
-      "run:create:1",
       "build:throw",
       "stderr:Docker build failed\n",
       "run:finalize:1",
@@ -527,7 +528,12 @@ describe("project lifecycle serialization", () => {
     await activeLifecycle;
     const sse = await readStream(deployed.stream);
 
-    expect(ops).toEqual(["drain", "resolve:https://github.com/owner/repo:none", "drain"]);
+    expect(ops).toEqual([
+      "drain",
+      "resolve:https://github.com/owner/repo:none",
+      "run:create:1",
+      "drain",
+    ]);
     expect(sse).toContain('event: error\ndata: "moor is draining"');
   });
 
