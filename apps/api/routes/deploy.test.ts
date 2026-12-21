@@ -43,6 +43,17 @@ async function call(
   return response;
 }
 
+async function preflightCall(body: Record<string, unknown>): Promise<Response> {
+  const req = new Request("http://localhost/api/deploy/preflight", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const response = await handleDeploy(req, new URL(req.url));
+  if (!response) throw new Error("handleDeploy returned null");
+  return response;
+}
+
 async function getRun(runId: number): Promise<Record<string, unknown>> {
   const req = new Request(`http://localhost/api/runs/${runId}`, { method: "GET" });
   const response = await handleRuns(req, new URL(req.url));
@@ -78,8 +89,80 @@ function realDeployDeps(options: {
 describe("POST /api/deploy", () => {
   beforeEach(() => {
     db.query("DELETE FROM projects").run();
+    db.query("DELETE FROM source_credentials").run();
     db.query("DELETE FROM drain_state").run();
     activeBuildRuns.clear();
+  });
+
+  test("POST /api/deploy/preflight returns a ready create plan without side effects", async () => {
+    const response = await preflightCall({ name: "app", docker_image: "nginx:alpine" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ready: true,
+      action: "create",
+      project_name: "app",
+      project_id: null,
+      blockers: [],
+    });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("POST /api/deploy/preflight reports project conflicts and invalid requests", async () => {
+    db.query("INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')").run();
+
+    const conflict = await preflightCall({ name: "app", docker_image: "nginx:new" });
+    expect(await conflict.json()).toMatchObject({
+      ready: false,
+      action: "update",
+      blockers: [{ code: "project_exists" }],
+    });
+
+    const invalid = await preflightCall({ name: "bad", github_url: "https://github.com/owner/repo/tree/main" });
+    const invalidBody = (await invalid.json()) as { ready: boolean; blockers: Array<{ code: string }> };
+    expect(invalidBody.ready).toBe(false);
+    expect(invalidBody.blockers[0]?.code).toBe("invalid_request");
+    expect(db.query("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
+  });
+
+  test("POST /api/deploy/preflight catches an inactive pinned source credential", async () => {
+    const credential = db
+      .query(
+        "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
+      )
+      .get() as { id: number };
+
+    const response = await preflightCall({
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: credential.id,
+    });
+    expect(await response.json()).toMatchObject({
+      ready: false,
+      blockers: [{ code: "credential_not_active", source_credential_id: credential.id }],
+    });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("POST /api/deploy rejects an inactive pinned source before mutating the project", async () => {
+    const credential = db
+      .query(
+        "INSERT INTO source_credentials (hostname, label, username, secret, state) VALUES ('github.com', 'work', 'x-access-token', 'ghp_test', 'failed') RETURNING id",
+      )
+      .get() as { id: number };
+
+    const response = await call({
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: credential.id,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      code: "credential_not_active",
+      source_credential_id: credential.id,
+    });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
   });
 
   test("creates project configuration and runs it through one request", async () => {

@@ -232,6 +232,189 @@ describe("project tools", () => {
     ]);
   });
 
+  test("moor_deploy_preflight approves a new Docker image without side effects", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({ name: "new-app", docker_image: "nginx:alpine", update_existing: false });
+      return json({
+        ready: true,
+        action: "create",
+        project_name: "new-app",
+        project_id: null,
+        checks: [
+          { name: "request", ok: true },
+          { name: "project", ok: true, action: "create" },
+          { name: "source", ok: true, kind: "docker_image", image: "nginx:alpine" },
+        ],
+        blockers: [],
+        next_action: "Call moor_deploy with update_existing=false.",
+      });
+    });
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "new-app",
+      docker_image: "nginx:alpine",
+    });
+
+    expect(isErrorResult(result)).toBe(false);
+    expect(structuredContent(result)).toMatchObject({
+      ready: true,
+      action: "create",
+      project_name: "new-app",
+      blockers: [],
+    });
+    expect(toolText(result)).toContain("Deployment ready: new-app (create)");
+    expect(api.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/deploy/preflight",
+        body: { name: "new-app", docker_image: "nginx:alpine", update_existing: false },
+      },
+    ]);
+  });
+
+  test("moor_deploy_preflight returns a structured private-source remediation", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({
+        name: "private-app",
+        github_url: "https://github.com/acme/private-app",
+        update_existing: false,
+      });
+      return json({
+        ready: false,
+        action: "create",
+        project_name: "private-app",
+        project_id: null,
+        checks: [
+          { name: "request", ok: true },
+          { name: "project", ok: true, action: "create" },
+          { name: "source", ok: false, code: "source_credential_required" },
+        ],
+        next_action: "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
+        blockers: [
+          {
+            code: "source_credential_required",
+            message: "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
+            hostname: "github.com",
+          },
+        ],
+      });
+    });
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+    });
+
+    expect(isErrorResult(result)).toBe(true);
+    expect(structuredContent(result)).toMatchObject({
+      ready: false,
+      blockers: [{ code: "source_credential_required", hostname: "github.com" }],
+    });
+    expect(toolText(result)).toContain("Add a source credential for github.com");
+    expect(api.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/deploy/preflight",
+        body: {
+          name: "private-app",
+          github_url: "https://github.com/acme/private-app",
+          update_existing: false,
+        },
+      },
+    ]);
+  });
+
+  test("moor_deploy_preflight blocks an existing project unless update is explicit", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({ name: "app", docker_image: "nginx:alpine", update_existing: false });
+      return json({
+        ready: false,
+        action: "update",
+        project_name: "app",
+        project_id: 7,
+        checks: [
+          { name: "request", ok: true },
+          { name: "project", ok: false, code: "project_exists", project_id: 7 },
+          { name: "source", ok: true, kind: "docker_image", image: "nginx:alpine" },
+        ],
+        next_action: 'Project "app" already exists. Pass update_existing: true to update it.',
+        blockers: [
+          {
+            code: "project_exists",
+            message: 'Project "app" already exists. Pass update_existing: true to update it.',
+            project_id: 7,
+          },
+        ],
+      });
+    });
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "app",
+      docker_image: "nginx:alpine",
+    });
+
+    expect(isErrorResult(result)).toBe(true);
+    expect(structuredContent(result)).toMatchObject({
+      ready: false,
+      action: "update",
+      project_id: 7,
+      blockers: [{ code: "project_exists", project_id: 7 }],
+    });
+    expect(api.calls).toEqual([
+      {
+        method: "POST",
+        path: "/api/deploy/preflight",
+        body: { name: "app", docker_image: "nginx:alpine", update_existing: false },
+      },
+    ]);
+  });
+
+  test("moor_deploy_preflight approves a checked private source and explicit update", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", (body) => {
+      expect(body).toEqual({
+        name: "private-app",
+        github_url: "https://github.com/acme/private-app",
+        branch: "main",
+        source_credential_id: 8,
+        update_existing: true,
+      });
+      return json({
+        ready: true,
+        action: "update",
+        project_name: "private-app",
+        project_id: 12,
+        checks: [
+          { name: "request", ok: true },
+          { name: "project", ok: true, action: "update", project_id: 12 },
+          { name: "source", ok: true, kind: "github", hostname: "github.com", source_credential_id: 8 },
+        ],
+        blockers: [],
+        next_action: "Call moor_deploy with update_existing=true.",
+      });
+    });
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      branch: "main",
+      source_credential_id: 8,
+      update_existing: true,
+    });
+
+    expect(isErrorResult(result)).toBe(false);
+    expect(structuredContent(result)).toMatchObject({
+      ready: true,
+      action: "update",
+      project_id: 12,
+      blockers: [],
+    });
+    expect(toolText(result)).toContain("Call moor_deploy with update_existing=true");
+  });
+
   test("project create validates names before making API calls", async () => {
     const { api, server } = createHarness(registerProjectTools);
 

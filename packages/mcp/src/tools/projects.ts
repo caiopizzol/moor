@@ -7,6 +7,17 @@ import {
   validateGithubUrl,
 } from "../../../contract/src/index";
 import type { SseReadResult, ToolContext } from "./context";
+
+type DeployPreflightPlan = {
+  ready: boolean;
+  action: "create" | "update";
+  project_name: string;
+  project_id: number | null;
+  checks: Array<{ name: string; ok: boolean; code?: string; [key: string]: unknown }>;
+  blockers: Array<{ code: string; message: string; [key: string]: unknown }>;
+  next_action: string;
+};
+
 export function registerProjectTools(server: McpServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage, readSSE } = client;
 
@@ -333,6 +344,48 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
   );
 
   server.registerTool(
+    "moor_deploy_preflight",
+    {
+      title: "Preflight Deployment",
+      description:
+        "Check a deployment plan before creating or updating anything. Returns a structured plan with request validity, project conflicts, source credential readiness, blockers, and the next action. It does not pull or build the source. Use moor_source_credential_check when repository reachability needs verification.",
+      inputSchema: z.object({
+        name: z
+          .string()
+          .regex(
+            /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/,
+            "name must start with an alphanumeric character; allowed chars: a-z, A-Z, 0-9, _, -",
+          )
+          .describe("Project name"),
+        github_url: z.string().optional().describe("GitHub repository URL"),
+        docker_image: z.string().optional().describe("Docker image reference"),
+        branch: z.string().optional().describe("Git branch to verify"),
+        source_credential_id: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Credential ID to verify for a private repository"),
+        update_existing: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Allow deployment to update an existing project"),
+      }),
+    },
+    async (input) => {
+      const response = await apiResponse.post("/api/deploy/preflight", input);
+      if (!response.ok) throw new Error(`Failed: ${response.status} ${await readErrorMessage(response)}`);
+      const plan = (await response.json()) as DeployPreflightPlan;
+      return {
+        content: [{ type: "text", text: renderDeployPreflight(plan) }],
+        structuredContent: plan,
+        ...(plan.ready ? {} : { isError: true }),
+      };
+    },
+  );
+
+  server.registerTool(
     "moor_deploy",
     {
       title: "Deploy Project",
@@ -571,6 +624,30 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       };
     },
   );
+}
+
+function renderDeployPreflight(plan: {
+  ready: boolean;
+  action: string;
+  project_name: string;
+  project_id: number | null;
+  checks: DeployPreflightPlan["checks"];
+  blockers: DeployPreflightPlan["blockers"];
+  next_action: string;
+}): string {
+  const lines = [
+    `Deployment ${plan.ready ? "ready" : "blocked"}: ${plan.project_name} (${plan.action})`,
+    `Project id: ${plan.project_id ?? "new"}`,
+    ...plan.checks.map((check) =>
+      check.ok ? `${check.name}: ok` : `${check.name}: failed (${check.code ?? "unknown"})`,
+    ),
+  ];
+  if (plan.blockers.length > 0) {
+    lines.push("Blockers:");
+    for (const blocker of plan.blockers) lines.push(`- ${blocker.message}`);
+  }
+  if (plan.next_action) lines.push(`Next: ${plan.next_action}`);
+  return lines.join("\n");
 }
 
 async function readStructuredApiError(

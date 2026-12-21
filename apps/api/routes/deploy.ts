@@ -6,6 +6,7 @@ import type {
 } from "../../../packages/contract/src/index";
 import { validateGithubRepoUrl } from "../../../packages/contract/src/index";
 import { activeBuildRuns } from "../build-runs";
+import { createDeployPreflightPlan } from "../deploy-preflight";
 import {
   validateFileContent,
   validateFileMode,
@@ -60,6 +61,12 @@ export async function handleDeploy(
   url: URL,
   deps: DeployRouteDeps = defaultDeps,
 ): Promise<Response | null> {
+  if (url.pathname === "/api/deploy/preflight") {
+    if (req.method !== "POST") return null;
+    const parsed = await readJsonObject(req);
+    if (!parsed.ok) return parsed.response;
+    return Response.json(createDeployPreflightPlan(parsed.value, validateDeployInput));
+  }
   if (url.pathname !== "/api/deploy") return null;
   if (req.method !== "POST") return null;
 
@@ -74,6 +81,40 @@ export async function handleDeploy(
   if (shouldRun) {
     const drained = deps.requireNotDraining();
     if (drained) return drained;
+  }
+
+  const preflight = createDeployPreflightPlan(parsed.value, validateDeployInput, {
+    checkDrain: false,
+  });
+  if (!preflight.ready) {
+    const blocker = preflight.blockers[0];
+    if (!blocker) return errorResponse("Deployment preflight failed", 400);
+    if (blocker.code === "project_exists") return errorResponse(blocker.message, 409);
+    if (blocker.code === "deployment_in_progress") {
+      return Response.json(
+        {
+          ok: false,
+          ...blocker,
+          project_name: preflight.project_name,
+          status: "building",
+        },
+        { status: 409 },
+      );
+    }
+    if (blocker.code === "domain_in_use") {
+      return errorResponse(`${blocker.message} Refusing before Caddy reload.`, 409);
+    }
+    if (blocker.code === "source_required" || blocker.code === "invalid_request") {
+      return errorResponse(blocker.message, 400);
+    }
+    return Response.json(
+      {
+        ok: false,
+        ...blocker,
+        error: `[run] ${JSON.stringify(blocker)}`,
+      },
+      { status: 400 },
+    );
   }
 
   const releaseNameLock = await acquireProjectNameLifecycleLock(input.name);

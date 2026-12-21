@@ -29,6 +29,13 @@ The MCP equivalent is `moor_deploy({ ..., wait: false })`, followed by
 accepted. Check the run's `status` and `exit_code` before treating it as a
 successful deployment.
 
+Before an MCP deployment, use `moor_deploy_preflight` with the project name and
+source. It reports whether the local deployment plan is ready, whether the
+project will be created or updated, and a structured blocker when a private
+source needs a credential or an existing project needs explicit update consent.
+It does not pull or build the source. Use `moor_source_credential_check` when
+repository reachability needs verification.
+
 Rebuild when source or the Dockerfile changed. Restart when the current image is still appropriate, such as after configuration changes or to recover a stopped container. Read the mutation's response before adding a restart: environment updates can already restart the container.
 
 Project selectors accept names or numeric IDs; an exact name wins when both match. Inspect the selected project before changing it. Only mutate workloads the user's request authorizes.
@@ -42,6 +49,12 @@ First inspect existing projects. Creating a project with a colliding name should
 ```sh
 moor project list --json
 moor project deploy --help
+```
+
+For MCP, preflight the same intent before calling `moor_deploy`:
+
+```text
+moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO" })
 ```
 
 Deploy with environment values supplied through stdin. This example contains only a non-secret setting; use the same input channel for secrets, keeping them out of arguments and shared logs:
