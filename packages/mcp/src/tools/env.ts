@@ -329,11 +329,12 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
           ),
       }),
     },
-    async ({ project, path, content, env_ref }) => {
+    async ({ project, path, content, env_ref, mode }) => {
       const p = await resolveProject(project);
       const body: Record<string, unknown> = { path };
       if (content !== undefined) body.content = content;
       if (env_ref !== undefined) body.env_ref = env_ref;
+      if (mode !== undefined) body.mode = mode;
       const res = await apiResponse.post(`/api/projects/${p.id}/files`, body);
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
       const saved = await res.json<{

@@ -824,6 +824,29 @@ describe("env, cron, volume, and file tools", () => {
       }),
     ).rejects.toThrow("Failed: provide exactly one of content or env_ref");
   });
+
+  test("file set forwards the octal mode", async () => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("POST", "/api/projects/7/files", () =>
+      json(
+        { id: 1, path: "/etc/key.pem", mode: "0600", source: "inline", env_ref: null },
+        { status: 201 },
+      ),
+    );
+
+    await server.call("moor_file_set", {
+      project: "app",
+      path: "/etc/key.pem",
+      content: "secret",
+      mode: "0600",
+    });
+
+    expect(api.calls[0]).toEqual({
+      method: "POST",
+      path: "/api/projects/7/files",
+      body: { path: "/etc/key.pem", content: "secret", mode: "0600" },
+    });
+  });
 });
 
 describe("server tools", () => {
@@ -1041,6 +1064,19 @@ describe("update tools", () => {
 
     expect(server.call("moor_update_apply", { bypass: ["unknown_digest"] })).rejects.toThrow(
       "moor_update_apply refused [unsafe]: active work is running\nunsafe_reasons:\n  - 1 build in flight\n  - 1 exec in flight",
+    );
+  });
+
+  test("moor_update_apply reports the HTTP status when the refusal body is not JSON", async () => {
+    const { api, server } = createHarness(registerUpdateTools);
+    api.on(
+      "POST",
+      "/api/server/update/apply",
+      () => new Response("<html>Bad Gateway</html>", { status: 502 }),
+    );
+
+    expect(server.call("moor_update_apply", {})).rejects.toThrow(
+      "moor_update_apply refused [HTTP 502]: no detail",
     );
   });
 

@@ -122,9 +122,11 @@ export function registerUpdateTools(this: void, server: ToolServer, client: Tool
         };
       }
 
-      const body = await res.json<{
-        error?: { code: string; reason?: string; unsafe_reasons?: string[] };
-      }>();
+      const body = await res
+        .json<{
+          error?: { code: string; reason?: string; unsafe_reasons?: string[] };
+        }>()
+        .catch(() => ({ error: undefined }));
       const code = body.error?.code ?? `HTTP ${res.status}`;
       const reason = body.error?.reason ?? "no detail";
       const extra = body.error?.unsafe_reasons
