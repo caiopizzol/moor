@@ -128,6 +128,30 @@ describe("POST /api/deploy", () => {
     expect(db.query("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
   });
 
+  test("preflight allows an explicit source switch on an existing project", async () => {
+    db.query(
+      "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
+    ).run();
+    const toGithub = await preflightCall({
+      name: "app",
+      github_url: "https://github.com/acme/app",
+      update_existing: true,
+      run: false,
+    });
+    expect(await toGithub.json()).toMatchObject({ ready: true, action: "update" });
+
+    db.query("UPDATE projects SET github_url = ?, docker_image = NULL WHERE name = 'app'").run(
+      "https://github.com/acme/app",
+    );
+    const toDocker = await preflightCall({
+      name: "app",
+      docker_image: "nginx:new",
+      update_existing: true,
+      run: false,
+    });
+    expect(await toDocker.json()).toMatchObject({ ready: true, action: "update" });
+  });
+
   test("POST /api/deploy/preflight catches an inactive pinned source credential", async () => {
     const credential = requireRow(
       db
