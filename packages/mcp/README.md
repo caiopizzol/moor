@@ -45,6 +45,18 @@ MOOR_API_KEY = "your-api-key"
 
 For a moor on the same machine as the client, change `MOOR_URL` to `http://localhost:3000`.
 
+### Tool profiles
+
+The default `core` profile covers deployment, runs, logs, container commands,
+environment variables, cron, and Git credentials. If you used the full tool set
+before upgrading, add the profile alongside `MOOR_API_KEY` and restart your MCP client.
+
+- In Claude Code, add `"MOOR_MCP_PROFILE": "full"` to the server's `env` object.
+- In Codex, add `MOOR_MCP_PROFILE = "full"` under `[mcp_servers.moor.env]`.
+
+Only `core` and `full` are valid. Other values stop startup with an error on stderr.
+Profiles control which tools the server registers. The API key keeps its admin privileges.
+
 ## SSH tunnel for remote moor
 
 By default moor's admin is bound to `127.0.0.1:3000` on the server. The MCP client connects to whatever `MOOR_URL` resolves to on the client machine, so for a remote moor, open a tunnel from your laptop:
@@ -75,17 +87,12 @@ Exit 0 with no output means the MCP connected, authenticated, and shut down clea
 
 ## Tools
 
-The reference is split into two groups. Start with **Core agent loop** for
-deploying and operating applications. **Advanced administration** covers host
-maintenance and recovery actions that should be selected deliberately. Every
-tool remains available through MCP. The [recommended agent workflow](https://github.com/caiopizzol/moor/blob/main/docs/agent-workflow.md)
-shows the core sequence.
-
-The table below is generated from the tool registrations. Do not edit it by hand; run `bun run docs` in this package to regenerate.
+See the [recommended agent workflow](https://github.com/caiopizzol/moor/blob/main/docs/agent-workflow.md)
+for a deployment example. Run `bun run docs` in this package to regenerate the tables from the tool registrations.
 
 <!-- BEGIN generated-tools (bun run docs) -->
 
-The server registers 55 tools. Regenerate this section with `bun run docs` after changing any tool.
+The default `core` profile exposes 25 tools. The `full` profile includes all 55 tools.
 
 ### Core agent loop
 
@@ -109,13 +116,13 @@ The server registers 55 tools. Regenerate this section with `bun run docs` after
 | `moor_run_get`  | Get Run Detail           | Fetch one cron or build run with its stdout and stderr. Output is tail-truncated (default 8 KiB per stream; max 65536) to keep responses under typical agent token limits. Use tail_bytes=0 for metadata-only.                                                                                                                                                                                                                                                                                                                                          |
 | `moor_run_stop` | Stop or Cancel a Run     | Stops an active cron run or cancels an active build/pull run (from moor_rebuild / moor_deploy). Closing the connection to the Docker build/pull endpoint aborts the daemon-side job. Cancellation is only valid during the build/pull streaming phase — once the build finishes and container start has begun, the call returns not_cancellable. Returns one of: cancelled, cancelled_cron, not_cancellable, already_finished, not_active, not_found. These are all expected outcomes, not errors — the tool throws only on unexpected server failures. |
 
-#### Exec & terminal
+#### Container commands
 
-| Tool        | Title           | Description                                                                                                                                                               |
-| ----------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `moor_exec` | Execute Command | Run a shell command inside a project's running container. Bounded by a per-call timeout (default 10 min, max 1 h). For jobs that may exceed an hour, use moor_exec_async. |
+| Tool        | Title           | Description                                                                                                                                                                                   |
+| ----------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `moor_exec` | Execute Command | Run a shell command inside a project's running container. Bounded by a per-call timeout (default 10 min, max 1 h). For jobs that may exceed an hour, use moor_exec_async in the full profile. |
 
-#### Environment, cron, volumes & files
+#### Environment & cron
 
 | Tool               | Title                        | Description                                                                                                                                                                                                                                                                                         |
 | ------------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -128,7 +135,7 @@ The server registers 55 tools. Regenerate this section with `bun run docs` after
 | `moor_cron_run`    | Run Cron Now                 | Triggers a cron to run immediately. Requires the project's container to be running. Returns triggered=true in structuredContent.                                                                                                                                                                    |
 | `moor_env_delete`  | Delete Environment Variables | Removes one or more environment variables from a project. Restarts the container only if at least one key was actually deleted AND the project was running.                                                                                                                                         |
 
-#### Credentials & DNS
+#### Source credentials
 
 | Tool                            | Title                          | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -139,9 +146,9 @@ The server registers 55 tools. Regenerate this section with `bun run docs` after
 | `moor_source_credential_delete` | Delete Source Credential       | Delete a stored source credential. Requires confirm_label to match the resolved row's label exactly - protects against deleting the wrong credential on a host that has several (e.g. two github.com rows). Refused with credential_in_use if any project still references this credential. Irreversible.                                                                                                                                                                                                                                                                                             |
 | `moor_source_credential_check`  | Check Source Credential Access | Run a real `git ls-remote` against the repo URL to verify access. Without source_credential_id, probes anonymously first; if private and exactly one credential matches the host, auto-selects it. With source_credential_id, tests that exact credential. With branch, tests the specific branch (branch_not_found is distinct from auth failure). Discovers default_branch via HEAD symref when no branch is provided. Side effect: updates last_checked_at and last_check_status on the credential row; flips state to failed on a credentialed rejection.                                         |
 
-### Advanced administration
+### Advanced administration (full only)
 
-#### Projects
+#### Project administration
 
 | Tool                  | Title          | Description                                                                                                                                                                                                                                                                                                                                                          |
 | --------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -149,7 +156,7 @@ The server registers 55 tools. Regenerate this section with `bun run docs` after
 | `moor_project_update` | Update Project | Updates project metadata. Does NOT rebuild or restart the container. Domain or domain_port changes apply to Caddy immediately. Resource-limit changes (memory_limit_mb, cpus) take effect on the next container recreate (moor_rebuild / moor_restart / moor_deploy / moor_project run) — an already-running container keeps its existing limits.                    |
 | `moor_project_delete` | Delete Project | Stops and removes the container, then deletes the project record. Requires confirm_name to match the resolved project name exactly. Irreversible. Named Docker volumes are preserved by default (data survives so a recreated project can remount them); pass purge_volumes: true to also delete the underlying Docker volumes — that deletion is also irreversible. |
 
-#### Exec & terminal
+#### Long-running commands
 
 | Tool               | Title                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------ | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -157,7 +164,7 @@ The server registers 55 tools. Regenerate this section with `bun run docs` after
 | `moor_exec_status` | Get Async Exec Status | Return the current state of an async exec run: state, exit code (when finished), running tail of stdout/stderr (default 8 KiB each inline; the API stores up to 64 KiB), total bytes seen, duration, and any error message. State is one of: running, exited, stopped, timed_out, error. Pass tail_bytes to control how many bytes of each stream are returned inline (0 to 65536; default 8192). The API's 64 KiB-per-stream storage cap is unchanged — tail_bytes only controls what the MCP tool returns to keep responses under typical agent token limits. |
 | `moor_exec_stop`   | Stop Async Exec       | Terminate a running async exec by run_id. Walks the descendant process tree inside the container and sends SIGTERM then SIGKILL. Always transitions the run to a terminal state: state=stopped on clean termination (all descendants gone), state=error if any descendant survived OR if the kill handle was lost (moor restart, missing pidfile). Stop is NOT retry-safe — the kill script removes the pidfile after every attempt, and reparented survivors are unreachable from the original PID.                                                            |
 
-#### Environment, cron, volumes & files
+#### Volumes & files
 
 | Tool                 | Title                       | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -168,7 +175,7 @@ The server registers 55 tools. Regenerate this section with `bun run docs` after
 | `moor_file_list`     | List Project Files          | List the declarative files configured for a project. Each entry shows the in-container path, octal mode, and how content is sourced (inline or env). Raw inline content is never returned (it may be large, and env-sourced content lives in the env store).                                                                                                                                                                                                                                                                                                                                          |
 | `moor_file_remove`   | Remove Project File         | Remove a declared file from a project's injection set. The file stops being written on future container recreates; a copy already present in a running container is not deleted until the next recreate. Takes effect on next container recreate.                                                                                                                                                                                                                                                                                                                                                     |
 
-#### Credentials & DNS
+#### Registry credentials & DNS
 
 | Tool                              | Title                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

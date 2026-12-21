@@ -3,10 +3,10 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { Project } from "../../../contract/src/index";
 import { registerCleanupTools } from "./cleanup";
 import type { SseReadResult, ToolContext } from "./context";
-import { registerCredentialTools } from "./credentials";
-import { registerEnvTools } from "./env";
+import { registerRegistryAndDnsTools, registerSourceCredentialTools } from "./credentials";
+import { registerEnvTools, registerStorageTools } from "./env";
 import { registerExecTools } from "./exec";
-import { registerProjectTools } from "./projects";
+import { registerProjectAdminTools, registerProjectTools } from "./projects";
 import { registerRunTools } from "./runs";
 import { registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
@@ -235,7 +235,11 @@ describe("project tools", () => {
   test("moor_deploy_preflight approves a new Docker image without side effects", async () => {
     const { api, server } = createHarness(registerProjectTools);
     api.on("POST", "/api/deploy/preflight", (body) => {
-      expect(body).toEqual({ name: "new-app", docker_image: "nginx:alpine", update_existing: false });
+      expect(body).toEqual({
+        name: "new-app",
+        docker_image: "nginx:alpine",
+        update_existing: false,
+      });
       return json({
         ready: true,
         action: "create",
@@ -291,11 +295,13 @@ describe("project tools", () => {
           { name: "project", ok: true, action: "create" },
           { name: "source", ok: false, code: "source_credential_required" },
         ],
-        next_action: "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
+        next_action:
+          "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
         blockers: [
           {
             code: "source_credential_required",
-            message: "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
+            message:
+              "The repository is private or inaccessible anonymously. Add a source credential for github.com.",
             hostname: "github.com",
           },
         ],
@@ -390,7 +396,13 @@ describe("project tools", () => {
         checks: [
           { name: "request", ok: true },
           { name: "project", ok: true, action: "update", project_id: 12 },
-          { name: "source", ok: true, kind: "github", hostname: "github.com", source_credential_id: 8 },
+          {
+            name: "source",
+            ok: true,
+            kind: "github",
+            hostname: "github.com",
+            source_credential_id: 8,
+          },
         ],
         blockers: [],
         next_action: "Call moor_deploy with update_existing=true.",
@@ -416,7 +428,7 @@ describe("project tools", () => {
   });
 
   test("project create validates names before making API calls", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness(registerProjectAdminTools);
 
     await expect(
       server.call("moor_project_create", { name: "-bad", docker_image: "nginx:alpine" }),
@@ -425,7 +437,7 @@ describe("project tools", () => {
   });
 
   test("project create requires exactly one source", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness(registerProjectAdminTools);
 
     await expect(server.call("moor_project_create", { name: "app" })).rejects.toThrow(
       "Provide exactly one of github_url or docker_image",
@@ -434,7 +446,7 @@ describe("project tools", () => {
   });
 
   test("project create shapes volume input into separate API calls", async () => {
-    const { api, server } = createHarness(registerProjectTools);
+    const { api, server } = createHarness(registerProjectAdminTools);
     api.on("POST", "/api/projects", () => json({ id: 10, name: "app" }, { status: 201 }));
     api.on("POST", "/api/projects/10/volumes", () =>
       json({ id: 2, name: "data", target: "/data", docker_name: "moor-app-data" }, { status: 201 }),
@@ -983,9 +995,9 @@ describe("env, cron, volume, and file tools", () => {
         { key: "PUBLIC_MODE", configured: true },
       ],
     });
-    expect(toolText(await server.call("moor_env_list", { project: "app", include_values: true }))).toBe(
-      "DATABASE_URL=postgres://secret\nPUBLIC_MODE=safe",
-    );
+    expect(
+      toolText(await server.call("moor_env_list", { project: "app", include_values: true })),
+    ).toBe("DATABASE_URL=postgres://secret\nPUBLIC_MODE=safe");
   });
 
   test("moor_env_set requires vars", async () => {
@@ -1181,7 +1193,7 @@ describe("env, cron, volume, and file tools", () => {
   });
 
   test("file set requires exactly one content source via API error text", async () => {
-    const { api, server } = createHarness(registerEnvTools);
+    const { api, server } = createHarness(registerStorageTools);
     api.on("POST", "/api/projects/7/files", () =>
       errorJson("provide exactly one of content or env_ref", 400),
     );
@@ -1273,7 +1285,7 @@ describe("server tools", () => {
 
 describe("credential tools", () => {
   test("source credential check requires github_url", async () => {
-    const { server } = createHarness(registerCredentialTools);
+    const { server } = createHarness(registerSourceCredentialTools);
 
     await expect(server.call("moor_source_credential_check", {})).rejects.toThrow(
       "expected string",
@@ -1281,7 +1293,7 @@ describe("credential tools", () => {
   });
 
   test("source credential check returns structured API failures as tool errors", async () => {
-    const { api, server } = createHarness(registerCredentialTools);
+    const { api, server } = createHarness(registerSourceCredentialTools);
     api.on("POST", "/api/server/source-credentials/check", () =>
       json(
         {
@@ -1310,7 +1322,7 @@ describe("credential tools", () => {
 
   test("private source workflow checks, adds, rechecks, deploys, and polls", async () => {
     const { api, server } = createHarness((mcp, client) => {
-      registerCredentialTools(mcp, client);
+      registerSourceCredentialTools(mcp, client);
       registerProjectTools(mcp, client);
       registerRunTools(mcp, client);
     });
@@ -1413,7 +1425,7 @@ describe("credential tools", () => {
   });
 
   test("registry credential update validates that at least one field changes", async () => {
-    const { api, server } = createHarness(registerCredentialTools);
+    const { api, server } = createHarness(registerRegistryAndDnsTools);
 
     await expect(server.call("moor_registry_credential_update", { id: 1 })).rejects.toThrow(
       "must provide at least one of username or secret to update",

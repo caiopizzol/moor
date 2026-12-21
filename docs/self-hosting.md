@@ -6,6 +6,11 @@ The [root README](../README.md) covers the basic install. This doc covers everyt
 
 Some of what follows is not in the web UI. The admin UI covers projects, builds, logs, the terminal, env vars, cron, ports, and domains. Project volumes, file injection, command/entrypoint overrides, registry and source credentials, drain mode, self-update, DB backups, and image cleanup are API and MCP only. Use `curl` with `MOOR_API_KEY` or the matching MCP tool for those.
 
+The MCP server defaults to its core agent profile. Registry, DNS, volume, file,
+drain, backup, cleanup, update, and other host-administration tools require
+`MOOR_MCP_PROFILE=full` in the MCP server environment. Restart the MCP client
+after changing it.
+
 ## First boot
 
 The installer generates a random `MOOR_INITIAL_PASSWORD` into `.env` and prints it once. Moor uses that value on first start to create the admin user.

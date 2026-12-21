@@ -125,7 +125,6 @@ Use the [CLI reference](../packages/cli/README.md) and command help when the tas
 
 The CLI deliberately does not mirror every MCP tool. If the installed help lacks a required operation, report that gap rather than inventing a command. Further additions should follow demonstrated workflow gaps.
 
-The MCP reference separates the core agent loop from advanced administration.
-Use the core group for application work. Treat cleanup, drain, backup, update,
-registry, DNS, server statistics, and project-history tools as deliberate host
-operations rather than default deployment steps.
+The default MCP profile covers application work. If a task needs advanced tools
+such as registry management, backups, or cleanup, set [`MOOR_MCP_PROFILE=full`](../packages/mcp/README.md#tool-profiles)
+in the MCP server environment and restart the client. Check authorization before changing the host.

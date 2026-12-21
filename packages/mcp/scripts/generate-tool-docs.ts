@@ -16,28 +16,20 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format } from "vite-plus/fmt";
 
-import { registerCleanupTools } from "../src/tools/cleanup";
+import { advancedTools, coreTools } from "../src/tools/catalog";
 import type { ToolContext } from "../src/tools/context";
-import { registerCredentialTools } from "../src/tools/credentials";
-import { registerEnvTools } from "../src/tools/env";
-import { registerExecTools } from "../src/tools/exec";
-import { registerProjectTools } from "../src/tools/projects";
-import { registerRunTools } from "../src/tools/runs";
-import { registerServerTools } from "../src/tools/server";
-import { registerUpdateTools } from "../src/tools/update";
 
-type CapturedTool = { name: string; title: string; description: string; domain: string };
+type CapturedTool = { name: string; title: string; description: string };
 
 // Minimal stand-in for McpServer: records each registration. The register
 // functions type their first arg as McpServer, so we cast at the call site.
-function makeCaptureServer(sink: CapturedTool[], domain: string) {
+function makeCaptureServer(sink: CapturedTool[]) {
   return {
     registerTool(name: string, config: { title?: string; description?: string }): void {
       sink.push({
         name,
         title: config.title ?? "",
         description: (config.description ?? "").replace(/\s+/g, " ").trim(),
-        domain,
       });
     },
   };
@@ -47,82 +39,34 @@ function makeCaptureServer(sink: CapturedTool[], domain: string) {
 // empty stub is enough to collect metadata.
 const stubClient = {} as ToolContext;
 
-// Ordered so the table reads deploy-first, matching the recommended workflow.
-const domains: { name: string; register: typeof registerProjectTools }[] = [
-  { name: "Projects", register: registerProjectTools },
-  { name: "Deployments & runs", register: registerRunTools },
-  { name: "Exec & terminal", register: registerExecTools },
-  { name: "Environment, cron, volumes & files", register: registerEnvTools },
-  { name: "Credentials & DNS", register: registerCredentialTools },
-  { name: "Server & observability", register: registerServerTools },
-  { name: "Self-update", register: registerUpdateTools },
-  { name: "Cleanup", register: registerCleanupTools },
-];
-
-// Keep the default agent surface small and outcome-oriented. Every tool remains
-// registered. Tools outside this set are grouped under advanced administration
-// so an agent can discover them when the task actually needs host maintenance.
-const CORE_TOOL_NAMES = new Set([
-  "moor_status",
-  "moor_project_get",
-  "moor_deploy_preflight",
-  "moor_deploy",
-  "moor_logs",
-  "moor_rebuild",
-  "moor_restart",
-  "moor_runs",
-  "moor_run_get",
-  "moor_run_stop",
-  "moor_exec",
-  "moor_env_list",
-  "moor_env_set",
-  "moor_env_delete",
-  "moor_cron_list",
-  "moor_cron_create",
-  "moor_cron_update",
-  "moor_cron_delete",
-  "moor_cron_run",
-  "moor_source_credentials_list",
-  "moor_source_credential_get",
-  "moor_source_credential_add",
-  "moor_source_credential_update",
-  "moor_source_credential_delete",
-  "moor_source_credential_check",
-]);
-
-const sections: { domain: string; tools: CapturedTool[] }[] = [];
-let total = 0;
-for (const { name, register } of domains) {
-  const tools: CapturedTool[] = [];
-  register(makeCaptureServer(tools, name) as never, stubClient);
-  sections.push({ domain: name, tools });
-  total += tools.length;
+function capture(groups: typeof coreTools) {
+  return groups.map(({ name, register }) => {
+    const tools: CapturedTool[] = [];
+    register(makeCaptureServer(tools) as never, stubClient);
+    return { name, tools };
+  });
 }
 
+const core = capture(coreTools);
+const advanced = capture(advancedTools);
+const coreCount = core.reduce((count, group) => count + group.tools.length, 0);
+const total = advanced.reduce((count, group) => count + group.tools.length, coreCount);
+
 function renderMarkdown(): string {
-  const lines: string[] = [];
-  lines.push(
-    `The server registers ${total} tools. Regenerate this section with \`bun run docs\` after changing any tool.`,
-  );
-  lines.push("");
-  const allTools = sections.flatMap(({ tools }) => tools);
+  const lines = [
+    `The default \`core\` profile exposes ${coreCount} tools. The \`full\` profile includes all ${total} tools.`,
+    "",
+  ];
   for (const category of [
-    { title: "Core agent loop", tools: allTools.filter((tool) => CORE_TOOL_NAMES.has(tool.name)) },
-    {
-      title: "Advanced administration",
-      tools: allTools.filter((tool) => !CORE_TOOL_NAMES.has(tool.name)),
-    },
+    { title: "Core agent loop", groups: core },
+    { title: "Advanced administration (full only)", groups: advanced },
   ]) {
-    lines.push(`### ${category.title}`);
-    lines.push("");
-    for (const { domain } of sections) {
-      const domainTools = category.tools.filter((tool) => tool.domain === domain);
-      if (domainTools.length === 0) continue;
-      lines.push(`#### ${domain}`);
-      lines.push("");
+    lines.push(`### ${category.title}`, "");
+    for (const { name, tools } of category.groups) {
+      lines.push(`#### ${name}`, "");
       lines.push("| Tool | Title | Description |");
       lines.push("| --- | --- | --- |");
-      for (const t of domainTools) {
+      for (const t of tools) {
         const desc = t.description.replace(/\|/g, "\\|");
         const title = t.title.replace(/\|/g, "\\|");
         lines.push(`| \`${t.name}\` | ${title} | ${desc} |`);
@@ -164,5 +108,5 @@ if (process.argv.includes("--check")) {
   console.log(`README tool table is up to date (${total} tools).`);
 } else {
   writeFileSync(readmePath, next);
-  console.log(`Wrote ${total} tools across ${sections.length} domains to README.md.`);
+  console.log(`Wrote ${total} tools to README.md.`);
 }

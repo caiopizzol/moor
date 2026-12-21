@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ToolContext } from "./context";
-export function registerCredentialTools(server: McpServer, client: ToolContext): void {
+export function registerRegistryAndDnsTools(server: McpServer, client: ToolContext): void {
   const { apiResponse, readErrorMessage } = client;
 
   server.registerTool(
@@ -219,6 +219,10 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       };
     },
   );
+}
+
+export function registerSourceCredentialTools(server: McpServer, client: ToolContext): void {
+  const { apiResponse } = client;
 
   type SourceCredentialMetadata = {
     id: number;
@@ -251,7 +255,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
     },
     async () => {
       const res = await apiResponse.get("/api/server/source-credentials");
-      if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${res.status} ${await client.readErrorMessage(res)}`);
       const data = (await res.json()) as { rows: SourceCredentialMetadata[] };
       const text =
         data.rows.length === 0
@@ -281,7 +285,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
     async ({ id }) => {
       const res = await apiResponse.get(`/api/server/source-credentials/${id}`);
       if (res.status === 404) throw new Error(`source credential id=${id} not found`);
-      if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${res.status} ${await client.readErrorMessage(res)}`);
       const row = (await res.json()) as SourceCredentialMetadata;
       return {
         content: [{ type: "text", text: renderSourceCredentialLine(row) }],
@@ -328,7 +332,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       const body: Record<string, unknown> = { hostname, label, username, secret };
       if (expires_at !== undefined) body.expires_at = expires_at;
       const res = await apiResponse.post("/api/server/source-credentials", body);
-      if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${res.status} ${await client.readErrorMessage(res)}`);
       const row = (await res.json()) as SourceCredentialMetadata;
       return {
         content: [
@@ -375,7 +379,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       if (expires_at !== undefined) patch.expires_at = expires_at;
       const res = await apiResponse.put(`/api/server/source-credentials/${id}`, patch);
       if (res.status === 404) throw new Error(`source credential id=${id} not found`);
-      if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${res.status} ${await client.readErrorMessage(res)}`);
       const row = (await res.json()) as SourceCredentialMetadata;
       const fields: string[] = [];
       if (username !== undefined) fields.push("username");
@@ -414,7 +418,7 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
       if (getRes.status === 404) throw new Error(`source credential id=${id} not found`);
       if (!getRes.ok)
         throw new Error(
-          `Failed to fetch credential: ${getRes.status} ${await readErrorMessage(getRes)}`,
+          `Failed to fetch credential: ${getRes.status} ${await client.readErrorMessage(getRes)}`,
         );
       const row = (await getRes.json()) as SourceCredentialMetadata;
       if (confirm_label !== row.label) {
@@ -432,7 +436,9 @@ export function registerCredentialTools(server: McpServer, client: ToolContext):
         );
       }
       if (!delRes.ok)
-        throw new Error(`Failed to delete: ${delRes.status} ${await readErrorMessage(delRes)}`);
+        throw new Error(
+          `Failed to delete: ${delRes.status} ${await client.readErrorMessage(delRes)}`,
+        );
       return {
         content: [
           {

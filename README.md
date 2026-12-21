@@ -69,6 +69,8 @@ bunx @moor-sh/cli mcp config --client claude-code   # or --client codex
 
 The generator reads `MOOR_API_KEY` from your environment or `.env` and defaults to the SSH tunnel at `http://127.0.0.1:8080`. Pass `--url` for another server address. Paste the output into your client's config file; see the package guides above for details.
 
+The default MCP profile covers app deployment and daily operations. For host administration, set [`MOOR_MCP_PROFILE=full`](packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client.
+
 ## Development
 
 ```bash

@@ -8,16 +8,15 @@ import {
   parseErrorMessage,
 } from "../../contract/src/index";
 import { readSSE } from "./sse";
-import { registerCleanupTools } from "./tools/cleanup";
-import { registerCredentialTools } from "./tools/credentials";
-import { registerEnvTools } from "./tools/env";
-import { registerExecTools } from "./tools/exec";
-import { registerProjectTools } from "./tools/projects";
-import { registerRunTools } from "./tools/runs";
-import { registerServerTools } from "./tools/server";
-import { registerUpdateTools } from "./tools/update";
+import { advancedTools, coreTools } from "./tools/catalog";
 
 // --- Config ---
+
+const profile = process.env.MOOR_MCP_PROFILE ?? "core";
+if (profile !== "core" && profile !== "full") {
+  console.error('Invalid MOOR_MCP_PROFILE. Expected "core" (default) or "full".');
+  process.exit(1);
+}
 
 const config = {
   baseUrl: (process.env.MOOR_URL || "").replace(/\/$/, ""),
@@ -113,14 +112,8 @@ const server = new McpServer({
 
 const client = { apiResponse, resolveProject, readErrorMessage, readSSE };
 
-registerProjectTools(server, client);
-registerRunTools(server, client);
-registerExecTools(server, client);
-registerEnvTools(server, client);
-registerCredentialTools(server, client);
-registerServerTools(server, client);
-registerUpdateTools(server, client);
-registerCleanupTools(server, client);
+const groups = profile === "full" ? [...coreTools, ...advancedTools] : coreTools;
+for (const { register } of groups) register(server, client);
 
 // --- Start ---
 

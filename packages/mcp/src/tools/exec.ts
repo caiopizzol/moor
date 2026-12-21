@@ -10,7 +10,7 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
     {
       title: "Execute Command",
       description:
-        "Run a shell command inside a project's running container. Bounded by a per-call timeout (default 10 min, max 1 h). For jobs that may exceed an hour, use moor_exec_async.",
+        "Run a shell command inside a project's running container. Bounded by a per-call timeout (default 10 min, max 1 h). For jobs that may exceed an hour, use moor_exec_async in the full profile.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         command: z.string().describe("Shell command to execute"),
@@ -65,6 +65,10 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
       return { content: [{ type: "text", text }] };
     },
   );
+}
+
+export function registerAsyncExecTools(server: McpServer, client: ToolContext): void {
+  const { apiResponse } = client;
 
   server.registerTool(
     "moor_exec_async",
@@ -87,11 +91,11 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
       }),
     },
     async ({ project, command, timeout_ms }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const body: Record<string, unknown> = { command };
       if (timeout_ms !== undefined) body.timeout_ms = timeout_ms;
       const res = await apiResponse.post(`/api/projects/${p.id}/exec/async`, body);
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       const data = (await res.json()) as { run_id: number };
       return {
         content: [
@@ -127,7 +131,7 @@ export function registerExecTools(server: McpServer, client: ToolContext): void 
       const cap = tail_bytes ?? 8192;
       const res = await apiResponse.get(`/api/exec/${run_id}`);
       if (res.status === 404) throw new Error(`run_id ${run_id} not found`);
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       const data = (await res.json()) as {
         id: number;
         state: string;

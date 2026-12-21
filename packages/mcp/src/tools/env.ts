@@ -270,6 +270,10 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       };
     },
   );
+}
+
+export function registerStorageTools(server: McpServer, client: ToolContext): void {
+  const { apiResponse } = client;
 
   server.registerTool(
     "moor_volume_list",
@@ -282,9 +286,9 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }),
     },
     async ({ project }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const res = await apiResponse.get(`/api/projects/${p.id}/volumes`);
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       const rows = (await res.json()) as Array<{
         id: number;
         name: string;
@@ -320,9 +324,9 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }),
     },
     async ({ project, name, target }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const res = await apiResponse.post(`/api/projects/${p.id}/volumes`, { name, target });
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       const created = (await res.json()) as {
         id: number;
         name: string;
@@ -352,10 +356,10 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }),
     },
     async ({ project, volume_id }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const res = await apiResponse.delete(`/api/projects/${p.id}/volumes/${volume_id}`);
       if (res.status === 404) throw new Error(`Volume ${volume_id} not found on project ${p.name}`);
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       const body = (await res.json()) as { docker_name: string; message: string };
       return { content: [{ type: "text", text: body.message }] };
     },
@@ -392,13 +396,13 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }),
     },
     async ({ project, path, content, env_ref, mode }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const body: Record<string, unknown> = { path };
       if (content !== undefined) body.content = content;
       if (env_ref !== undefined) body.env_ref = env_ref;
       if (mode !== undefined) body.mode = mode;
       const res = await apiResponse.post(`/api/projects/${p.id}/files`, body);
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       const saved = (await res.json()) as {
         id: number;
         path: string;
@@ -429,9 +433,9 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }),
     },
     async ({ project }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const res = await apiResponse.get(`/api/projects/${p.id}/files`);
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       const rows = (await res.json()) as Array<{
         id: number;
         path: string;
@@ -462,10 +466,10 @@ export function registerEnvTools(server: McpServer, client: ToolContext): void {
       }),
     },
     async ({ project, file_id }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const res = await apiResponse.delete(`/api/projects/${p.id}/files/${file_id}`);
       if (res.status === 404) throw new Error(`File ${file_id} not found on project ${p.name}`);
-      if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
+      if (!res.ok) throw new Error(`Failed: ${await client.readErrorMessage(res)}`);
       return {
         content: [
           {

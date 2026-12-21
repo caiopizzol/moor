@@ -19,7 +19,7 @@ type DeployPreflightPlan = {
 };
 
 export function registerProjectTools(server: McpServer, client: ToolContext): void {
-  const { apiResponse, resolveProject, readErrorMessage, readSSE } = client;
+  const { apiResponse, resolveProject } = client;
 
   server.registerTool(
     "moor_status",
@@ -61,6 +61,12 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       return { content: [{ type: "text", text: JSON.stringify(p, null, 2) }] };
     },
   );
+
+  registerDeployTools(server, client);
+}
+
+export function registerProjectAdminTools(server: McpServer, client: ToolContext): void {
+  const { apiResponse } = client;
 
   server.registerTool(
     "moor_project_create",
@@ -171,7 +177,8 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
 
       const { volumes, ...createBody } = input;
       const res = await apiResponse.post("/api/projects", createBody);
-      if (!res.ok) throw new Error(`Failed to create project: ${await readErrorMessage(res)}`);
+      if (!res.ok)
+        throw new Error(`Failed to create project: ${await client.readErrorMessage(res)}`);
       const project = (await res.json()) as { id: number };
 
       // Volumes are a separate endpoint so the API stays single-concern. Loop
@@ -182,7 +189,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
         for (const v of volumes) {
           const vRes = await apiResponse.post(`/api/projects/${project.id}/volumes`, v);
           if (vRes.ok) volumeCreated.push(v.name);
-          else volumeFailures.push({ name: v.name, error: await readErrorMessage(vRes) });
+          else volumeFailures.push({ name: v.name, error: await client.readErrorMessage(vRes) });
         }
       }
 
@@ -275,9 +282,10 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       }
       if (updates.github_url) validateGithubUrl(updates.github_url);
 
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       const res = await apiResponse.put(`/api/projects/${p.id}`, updates);
-      if (!res.ok) throw new Error(`Failed to update project: ${await readErrorMessage(res)}`);
+      if (!res.ok)
+        throw new Error(`Failed to update project: ${await client.readErrorMessage(res)}`);
       const updated = await res.json();
       return { content: [{ type: "text", text: JSON.stringify(updated, null, 2) }] };
     },
@@ -306,7 +314,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       }),
     },
     async ({ project, confirm_name, purge_volumes }) => {
-      const p = await resolveProject(project);
+      const p = await client.resolveProject(project);
       if (confirm_name !== p.name) {
         throw new Error(
           `confirm_name "${confirm_name}" does not match resolved project name "${p.name}". Refusing to delete.`,
@@ -315,7 +323,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       const qs = purge_volumes ? "?purge_volumes=true" : "";
       const res = await apiResponse.delete(`/api/projects/${p.id}${qs}`);
       if (!res.ok) {
-        const text = await readErrorMessage(res);
+        const text = await client.readErrorMessage(res);
         let message = text;
         try {
           const parsed = JSON.parse(text) as unknown;
@@ -342,6 +350,10 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
       };
     },
   );
+}
+
+function registerDeployTools(server: McpServer, client: ToolContext): void {
+  const { apiResponse } = client;
 
   server.registerTool(
     "moor_deploy_preflight",
@@ -375,7 +387,8 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
     },
     async (input) => {
       const response = await apiResponse.post("/api/deploy/preflight", input);
-      if (!response.ok) throw new Error(`Failed: ${response.status} ${await readErrorMessage(response)}`);
+      if (!response.ok)
+        throw new Error(`Failed: ${response.status} ${await client.readErrorMessage(response)}`);
       const plan = (await response.json()) as DeployPreflightPlan;
       return {
         content: [{ type: "text", text: renderDeployPreflight(plan) }],
@@ -453,7 +466,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
           )
           .optional()
           .describe(
-            "Named Docker volumes to attach. Each entry becomes a per-project volume (stored as moor-<project>-<name>) and mounts at the given target on container recreate. On update_existing, additions only — no removals. Data survives container/project rebuilds unless explicitly purged via moor_project_delete with confirm_name (purge_volumes is a separate flag).",
+            "Named Docker volumes to attach. Each entry becomes a per-project volume (stored as moor-<project>-<name>) and mounts at the given target on container recreate. On update_existing, additions only — no removals. Data survives container/project rebuilds unless explicitly purged via moor_project_delete in the full profile with confirm_name (purge_volumes is a separate flag).",
           ),
         env: z
           .record(z.string(), z.string())
@@ -511,7 +524,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
           )
           .optional()
           .describe(
-            "Declarative files to inject into the container before it starts, written on every recreate (additions/updates only — moor_deploy never removes files; use moor_file_remove). Each file's path identifies it; re-deploying the same path updates its content. Honors the octal mode in the tar header (e.g. 0600 for a key).",
+            "Declarative files to inject into the container before it starts, written on every recreate (additions/updates only — moor_deploy never removes files; use moor_file_remove in the full profile). Each file's path identifies it; re-deploying the same path updates its content. Honors the octal mode in the tar header (e.g. 0600 for a key).",
           ),
         run: z
           .boolean()
@@ -554,7 +567,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
             isError: true,
           };
         }
-        throw new Error(await readErrorMessage(response));
+        throw new Error(await client.readErrorMessage(response));
       }
       let logs = "";
       let error: string | undefined;
@@ -575,7 +588,7 @@ export function registerProjectTools(server: McpServer, client: ToolContext): vo
           };
         }
       } else {
-        ({ logs, error, structuredError, deploy, run } = await readSSE(response, {
+        ({ logs, error, structuredError, deploy, run } = await client.readSSE(response, {
           stopAfterRun: wait === false,
         }));
       }
@@ -653,7 +666,10 @@ function renderDeployPreflight(plan: {
 async function readStructuredApiError(
   response: Response,
 ): Promise<{ code: string; message: string; [key: string]: unknown } | null> {
-  const body = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as Record<string, unknown> | null;
   if (!body || typeof body.code !== "string") return null;
   const detail =
     typeof body.message === "string"
