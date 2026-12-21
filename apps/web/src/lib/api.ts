@@ -45,7 +45,7 @@ async function request(path: string, opts?: RequestInit): Promise<unknown> {
     throw new Error(`${res.status}: ${await readErrorMessage(res)}`);
   }
   if (res.status === 204) return undefined;
-  return await res.json<unknown>();
+  return await res.json();
 }
 
 export const api = {
@@ -125,6 +125,7 @@ export const api = {
           const eventMatch = part.match(/^event: (\w+)\ndata: (.+)$/s);
           if (!eventMatch) continue;
           const [, event, raw] = eventMatch;
+          if (raw === undefined) continue;
           const data: unknown = JSON.parse(raw);
           if (typeof data !== "string") continue;
           if (event === "log") onLog(data);

@@ -60,8 +60,13 @@ export function App() {
   }, []);
 
   const load = useCallback(async () => {
-    const data = await api.projects.list();
-    setProjects(data);
+    try {
+      setProjects(await api.projects.list());
+    } catch (err) {
+      setActionError(
+        `Failed to load projects: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }, []);
 
   useEffect(() => {

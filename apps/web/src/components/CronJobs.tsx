@@ -5,9 +5,16 @@ import { api, type Cron, type Run } from "../lib/api";
 type Props = { projectId: number };
 
 function describeCron(schedule: string): string | null {
-  const parts = schedule.trim().split(/\s+/);
-  if (parts.length !== 5) return null;
-  const [min, hour, dom, mon, dow] = parts;
+  const [min, hour, dom, mon, dow, ...rest] = schedule.trim().split(/\s+/);
+  if (
+    min === undefined ||
+    hour === undefined ||
+    dom === undefined ||
+    mon === undefined ||
+    dow === undefined ||
+    rest.length > 0
+  )
+    return null;
 
   if (min === "*" && hour === "*" && dom === "*" && mon === "*" && dow === "*")
     return "Every minute";
@@ -302,6 +309,15 @@ export function CronJobs({ projectId }: Props) {
     }
   };
 
+  const handleStopRun = async (runId: number) => {
+    try {
+      await api.runs.stop(runId);
+      await load();
+    } catch (e) {
+      alert(`Failed to stop: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   const handleRunNow = async (cron: Cron) => {
     try {
       await api.crons.run(cron.id);
@@ -536,7 +552,7 @@ export function CronJobs({ projectId }: Props) {
                         className="cron-run-stop"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void api.runs.stop(run.id).then(load);
+                          void handleStopRun(run.id);
                         }}
                       >
                         Stop

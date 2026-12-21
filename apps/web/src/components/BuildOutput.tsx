@@ -41,8 +41,8 @@ export function BuildOutput({ projectId, streamingLines, isImageProject }: Props
       xtermRef.current.clear();
       return;
     }
-    for (let i = writtenRef.current; i < streamingLines.length; i++) {
-      xtermRef.current.write(streamingLines[i]);
+    for (const line of streamingLines.slice(writtenRef.current)) {
+      xtermRef.current.write(line);
     }
     writtenRef.current = streamingLines.length;
   }, [streamingLines]);

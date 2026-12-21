@@ -13,13 +13,20 @@ export function EnvVars({ projectId }: Props) {
   const [dirty, setDirty] = useState(false);
   const [rawMode, setRawMode] = useState(false);
   const [rawText, setRawText] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
+    setLoaded(false);
     try {
       const data = await api.envs.list(projectId);
       setRows(data.map((e) => ({ id: makeId(), key: e.key, value: e.value })));
       setDirty(false);
-    } catch {}
+      setLoadError(null);
+      setLoaded(true);
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
+    }
   }, [projectId]);
 
   useEffect(() => {
@@ -98,6 +105,21 @@ export function EnvVars({ projectId }: Props) {
   };
 
   const isDirty = rawMode ? rawText !== rowsToRawText(rows) : dirty;
+
+  if (loadError !== null) {
+    return (
+      <div>
+        <div className="auth-error">Failed to load environment variables: {loadError}</div>
+        <button type="button" className="btn btn-sm" style={{ marginTop: 8 }} onClick={load}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!loaded) {
+    return <div style={{ color: "var(--text-muted)", fontSize: "0.8em" }}>Loading...</div>;
+  }
 
   return (
     <div>
