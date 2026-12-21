@@ -2,17 +2,13 @@ export function errorResponse(message: string, status: number): Response {
   return Response.json({ error: message }, { status });
 }
 
-function toUnknown(value: unknown): unknown {
-  return value;
-}
-
 export type JsonObjectResult =
   | { ok: true; value: Record<string, unknown> }
   | { ok: false; response: Response };
 
 export async function readJsonBody(req: Request): Promise<unknown> {
   try {
-    return toUnknown(await req.json());
+    return await req.json();
   } catch {
     return undefined;
   }
@@ -63,7 +59,7 @@ function parseErrorMessage(body: string, status: number): string {
   if (!body) return `HTTP ${status}`;
 
   try {
-    const parsed = toUnknown(JSON.parse(body));
+    const parsed: unknown = JSON.parse(body);
     if (isJsonObject(parsed) && "error" in parsed) {
       const error = parsed.error;
       return typeof error === "string" ? error : JSON.stringify(error);

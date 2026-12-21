@@ -1,10 +1,3 @@
-declare global {
-  interface Body {
-    json(): Promise<ReturnType<typeof JSON.parse>>;
-    json<T>(): Promise<T>;
-  }
-}
-
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export type MoorApiClientOptions = {

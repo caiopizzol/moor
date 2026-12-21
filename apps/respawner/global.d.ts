@@ -1,8 +1,11 @@
-type JsonDefault = ReturnType<typeof JSON.parse>;
+type JsonDefault = unknown;
 declare global {
   interface Body {
     json(): Promise<JsonDefault>;
-    json<T>(): Promise<T>;
+    json<T = unknown>(): Promise<T>;
+  }
+  interface Request {
+    json<T = unknown>(): Promise<T>;
   }
 }
 export {};
