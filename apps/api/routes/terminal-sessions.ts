@@ -11,6 +11,7 @@ export async function handleTerminalSessions(req: Request, url: URL): Promise<Re
   const killMatch = url.pathname.match(/^\/api\/terminal-sessions\/([a-f0-9]+)\/kill$/);
   if (killMatch && req.method === "POST") {
     const execId = killMatch[1];
+    if (execId === undefined) return null;
     const killed = await killSession(execId);
     if (!killed) {
       return Response.json({ error: "Session not found" }, { status: 404 });

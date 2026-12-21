@@ -18,7 +18,7 @@ import {
 } from "../docker";
 import { requireNotDraining } from "../drain";
 import { validateGithubUrl } from "../github-url";
-import { errorResponse } from "../http";
+import { errorResponse, readJsonObject } from "../http";
 import {
   liveRequireErrorResponse,
   requireLiveContainer,
@@ -152,14 +152,21 @@ async function handleExec(req: Request, project: Project): Promise<Response> {
     `[exec] project=${project.name} container=${project.container_id} status=${project.status}`,
   );
 
-  const body = await req.json<{ command?: string; timeout_ms?: number }>();
-  if (!body.command) {
+  const parsed = await readJsonObject(req);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.value;
+  const command = body.command;
+  if (command !== undefined && command !== null && typeof command !== "string") {
+    return errorResponse("command must be a string", 400);
+  }
+  if (!command?.trim()) {
     return errorResponse("Missing command", 400);
   }
 
   let timeout_ms: number | undefined;
   if (body.timeout_ms !== undefined) {
     if (
+      typeof body.timeout_ms !== "number" ||
       !Number.isInteger(body.timeout_ms) ||
       body.timeout_ms < EXEC_TIMEOUT_MIN_MS ||
       body.timeout_ms > EXEC_TIMEOUT_MAX_MS
@@ -179,10 +186,10 @@ async function handleExec(req: Request, project: Project): Promise<Response> {
     return errorRes;
   }
 
-  writeLog(`[exec] command: ${body.command}${timeout_ms ? ` timeout_ms=${timeout_ms}` : ""}`);
+  writeLog(`[exec] command: ${command}${timeout_ms ? ` timeout_ms=${timeout_ms}` : ""}`);
   try {
     if (!project.container_id) return errorResponse("Container is not available", 409);
-    const result = await execInContainer(project.container_id, body.command, {
+    const result = await execInContainer(project.container_id, command, {
       timeout_ms,
     });
     writeLog(

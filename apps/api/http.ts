@@ -6,11 +6,13 @@ export type JsonObjectResult =
   | { ok: true; value: Record<string, unknown> }
   | { ok: false; response: Response };
 
-export async function readJsonBody(req: Request): Promise<unknown> {
+export type JsonBodyResult = { ok: true; value: unknown } | { ok: false; response: Response };
+
+export async function readJsonBody(req: Request): Promise<JsonBodyResult> {
   try {
-    return await req.json();
+    return { ok: true, value: await req.json() };
   } catch {
-    return undefined;
+    return { ok: false, response: errorResponse("invalid JSON body", 400) };
   }
 }
 

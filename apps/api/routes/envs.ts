@@ -29,7 +29,9 @@ export async function handleEnvs(
   const keyMatch = url.pathname.match(/^\/api\/projects\/(\d+)\/envs\/(.+)$/);
   if (keyMatch && req.method === "DELETE") {
     const projectId = Number(keyMatch[1]);
-    const key = decodeURIComponent(keyMatch[2]);
+    const encodedKey = keyMatch[2];
+    if (encodedKey === undefined) return null;
+    const key = decodeURIComponent(encodedKey);
     return await withProjectLifecycleLock(projectId, () => {
       db.query("DELETE FROM env_vars WHERE project_id = ? AND key = ?").run(projectId, key);
       return new Response(null, { status: 204 });
@@ -108,7 +110,9 @@ export async function handleEnvs(
   }
 
   if (req.method === "PUT") {
-    const vars = parseReplaceRequest(await readJsonBody(req));
+    const body = await readJsonBody(req);
+    if (!body.ok) return body.response;
+    const vars = parseReplaceRequest(body.value);
     if (typeof vars === "string") return errorResponse(vars, 400);
     return await withProjectLifecycleLock(projectId, () =>
       Response.json(replaceProjectEnvs(projectId, vars)),
@@ -171,18 +175,19 @@ function parseMergeRequest(value: unknown): MergeEnvVarsRequest | string {
   if (entries.some(([key, entry]) => key.trim() === "" || typeof entry !== "string")) {
     return "vars must contain non-empty keys and string values";
   }
-  const typedVars: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(vars)) {
+  const typedEntries: Array<[string, string]> = [];
+  for (const [key, entry] of entries) {
     if (typeof entry !== "string") return "vars must contain non-empty keys and string values";
-    typedVars[key] = entry;
+    typedEntries.push([key, entry]);
   }
-  return { vars: typedVars };
+  return { vars: Object.fromEntries(typedEntries) };
 }
 
 function parseReplaceRequest(value: unknown): Array<{ key: string; value: string }> | string {
   const vars = Array.isArray(value) ? value : isJsonObject(value) ? value.vars : undefined;
   if (!Array.isArray(vars)) return "body must contain a vars array";
   const parsed: Array<{ key: string; value: string }> = [];
+  const seen = new Set<string>();
   for (const item of vars) {
     if (!isJsonObject(item)) {
       return "vars must contain key/value objects";
@@ -192,6 +197,9 @@ function parseReplaceRequest(value: unknown): Array<{ key: string; value: string
     if (typeof key !== "string" || typeof entry !== "string" || !key.trim()) {
       return "vars must contain non-empty string keys and values";
     }
+    const trimmed = key.trim();
+    if (seen.has(trimmed)) return `vars must not contain duplicate key "${trimmed}"`;
+    seen.add(trimmed);
     parsed.push({ key, value: entry });
   }
   return parsed;

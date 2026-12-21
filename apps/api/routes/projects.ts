@@ -8,7 +8,7 @@ import { parseStringArray, serializeStringArray, validateStringArray } from "../
 import db from "../db";
 import { withProjectLifecycleLock, withProjectLifecycleLocks } from "../deploy";
 import { removeContainer, removeVolume, stopContainer } from "../docker";
-import { errorResponse, responseErrorMessage } from "../http";
+import { errorResponse, readJsonObject, responseErrorMessage } from "../http";
 import { reconcileGithubUrl, redactCredentials, serializeProject } from "../redact";
 import { validateCpus, validateMemoryLimitMb } from "../resource-limits";
 import { collectProjectVolumeDockerNames } from "./volumes";
@@ -86,11 +86,15 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
   }
 
   if (req.method === "POST" && !id) {
-    return await createProject(await req.json<Partial<CreateProjectRequest>>());
+    const body = await readProjectRequest(req);
+    if (body instanceof Response) return body;
+    return await createProject(body);
   }
 
   if (req.method === "PUT" && id) {
-    return await updateProject(id, await req.json<UpdateProjectRequest>());
+    const body = await readProjectRequest(req);
+    if (body instanceof Response) return body;
+    return await updateProject(id, body);
   }
 
   if (req.method === "DELETE" && id) {
@@ -181,6 +185,61 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
   }
 
   return null;
+}
+
+async function readProjectRequest(req: Request): Promise<UpdateProjectRequest | Response> {
+  const parsed = await readJsonObject(req);
+  if (!parsed.ok) return parsed.response;
+  const body = parseProjectRequest(parsed.value);
+  return typeof body === "string" ? errorResponse(body, 400) : body;
+}
+
+function parseProjectRequest(input: Record<string, unknown>): UpdateProjectRequest | string {
+  const output: UpdateProjectRequest = {};
+  if (input.name !== undefined) {
+    if (typeof input.name !== "string") return "name must be a string";
+    output.name = input.name;
+  }
+  for (const key of ["github_url", "docker_image", "domain"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value !== null && typeof value !== "string") return `${key} must be a string or null`;
+    output[key] = value;
+  }
+  for (const key of ["branch", "dockerfile", "restart_policy"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string") return `${key} must be a string`;
+    output[key] = value;
+  }
+  const numberMessages = {
+    domain_port: "domain_port must be a number or null",
+    memory_limit_mb: "memory_limit_mb must be an integer or null",
+    cpus: "cpus must be a number or null",
+    source_credential_id: "source_credential_id must be a positive integer or null",
+  } as const;
+  for (const key of ["domain_port", "memory_limit_mb", "cpus", "source_credential_id"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value !== null && typeof value !== "number") return numberMessages[key];
+    output[key] = value;
+  }
+  for (const key of ["command", "entrypoint"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value === null) {
+      output[key] = null;
+      continue;
+    }
+    if (!Array.isArray(value)) return `${key} must be an array of strings`;
+    const items: string[] = [];
+    for (const item of value) {
+      if (typeof item !== "string") return `${key} entries must all be strings`;
+      items.push(item);
+    }
+    output[key] = items;
+  }
+  return output;
 }
 
 export async function createProject(body: Partial<CreateProjectRequest>): Promise<Response> {

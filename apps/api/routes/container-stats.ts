@@ -1,8 +1,8 @@
 import {
   buildStatsResponse,
-  type DockerStatsPayload,
   isStoppedPayload,
   NOT_RUNNING,
+  parseDockerStatsPayload,
 } from "../container-stats";
 import db from "../db";
 import { SOCKET as SOCKET_PATH } from "../docker";
@@ -42,7 +42,13 @@ export async function handleContainerStats(req: Request, url: URL): Promise<Resp
         { status: 502 },
       );
     }
-    const payload = await res.json<DockerStatsPayload>();
+    const payload = parseDockerStatsPayload(await res.json());
+    if (!payload) {
+      return Response.json(
+        { error: "docker GET /containers/.../stats returned a non-object body" },
+        { status: 502 },
+      );
+    }
 
     if (isStoppedPayload(payload)) {
       return Response.json(NOT_RUNNING);

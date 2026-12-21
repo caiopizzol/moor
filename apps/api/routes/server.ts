@@ -10,7 +10,7 @@ import {
   parseProcMeminfo,
   parseProcUptime,
   parseSystemDf,
-  type SystemDfResponse,
+  parseSystemDfResponse,
 } from "../server-stats";
 import type { ApplyInput, ApplyResult } from "../update-apply";
 
@@ -206,7 +206,8 @@ async function getDockerDiskInfo(): Promise<DockerDisk | null> {
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return null;
-    return parseSystemDf(await res.json<SystemDfResponse>());
+    const payload = parseSystemDfResponse(await res.json());
+    return payload ? parseSystemDf(payload) : null;
   } catch {
     return null;
   }
@@ -235,7 +236,8 @@ function getUptime(): string {
   }
   const raw = tryExec("uptime -p 2>/dev/null || uptime");
   const match = raw.match(/up\s+(.+)/);
-  return match ? match[1].replace(/,\s*$/, "").trim() : raw;
+  const since = match?.[1];
+  return since === undefined ? raw : since.replace(/,\s*$/, "").trim();
 }
 
 function getCpuUsage(): { percent: number; cores: number } {
@@ -243,14 +245,15 @@ function getCpuUsage(): { percent: number; cores: number } {
 
   const loadAvg = tryExec("cat /proc/loadavg 2>/dev/null");
   if (loadAvg) {
-    const load1m = Number.parseFloat(loadAvg.split(" ")[0]);
+    const load1m = Number.parseFloat(loadAvg.split(" ")[0] ?? "");
     const percent = Math.min(100, Math.round((load1m / cores) * 100));
     return { percent, cores };
   }
 
   const topOut = tryExec("top -l 1 -n 0 2>/dev/null | grep 'CPU usage'");
   const cpuMatch = topOut.match(/([\d.]+)%\s*user/);
-  const percent = cpuMatch ? Math.round(Number.parseFloat(cpuMatch[1])) : 0;
+  const userPercent = cpuMatch?.[1];
+  const percent = userPercent === undefined ? 0 : Math.round(Number.parseFloat(userPercent));
   return { percent, cores };
 }
 
@@ -383,7 +386,7 @@ export function parseDiskList(raw: string): DiskFs[] {
     const p = line.trim().split(/\s+/);
     if (p.length < 5) continue;
     const source = p[0];
-    if (!source.startsWith("/dev/")) continue;
+    if (!source?.startsWith("/dev/")) continue;
     const total = Number(p[1]);
     const used = Number(p[2]);
     const pct = Number((p[3] ?? "").replace("%", ""));
@@ -425,9 +428,12 @@ async function getContainerInfo(): Promise<{ running: number; total: number }> {
         signal: AbortSignal.timeout(5000),
       }),
     ]);
-    const all = allRes.ok ? await allRes.json<unknown[]>() : [];
-    const running = runningRes.ok ? await runningRes.json<unknown[]>() : [];
-    return { running: running.length, total: all.length };
+    const all: unknown = allRes.ok ? await allRes.json() : [];
+    const running: unknown = runningRes.ok ? await runningRes.json() : [];
+    return {
+      running: Array.isArray(running) ? running.length : 0,
+      total: Array.isArray(all) ? all.length : 0,
+    };
   } catch {
     return { running: 0, total: 0 };
   }

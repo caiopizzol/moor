@@ -49,9 +49,9 @@ export async function handleDeploy(
 
   const parsed = await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
-  const validationError = validateDeployInput(parsed.value);
-  if (validationError) return errorResponse(validationError, 400);
-  if (!isDeployRequest(parsed.value)) return errorResponse("Invalid deploy request", 400);
+  if (!isDeployRequest(parsed.value)) {
+    return errorResponse(validateDeployInput(parsed.value) ?? "Invalid deploy request", 400);
+  }
   const input = parsed.value;
   const shouldRun = input.run !== false;
 
@@ -127,7 +127,14 @@ export async function handleDeploy(
       if (normalizedDomain !== undefined) createBody.domain = normalizedDomain;
       const response = await createProject(createBody);
       if (!response.ok) return await stepError("create", response);
-      const created = await response.json<{ id: number; name: string }>();
+      const created = await response.json();
+      if (
+        !isObject(created) ||
+        typeof created.id !== "number" ||
+        typeof created.name !== "string"
+      ) {
+        return errorResponse("[create] project response is missing id or name", 500);
+      }
       projectId = created.id;
       projectName = created.name;
       action = "created";
@@ -173,7 +180,7 @@ export async function handleDeploy(
     const envEntries = Object.entries(input.env ?? {});
     if (envEntries.length > 0) {
       const merged = new Map(listProjectEnvs(projectId).map(({ key, value }) => [key, value]));
-      for (const [key, value] of envEntries) merged.set(key, value);
+      for (const [key, value] of envEntries) merged.set(key.trim(), value);
       replaceProjectEnvs(
         projectId,
         Array.from(merged, ([key, value]) => ({ key, value })),
