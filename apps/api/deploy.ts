@@ -321,6 +321,28 @@ async function createStartAndRecord(
   return containerId;
 }
 
+function activeBuildConflict(project: Project): ProjectActionResult | null {
+  for (const active of activeBuildRuns.values()) {
+    if (active.projectId === project.id) {
+      return {
+        kind: "json",
+        body: {
+          ok: false,
+          code: "deployment_in_progress",
+          project_id: project.id,
+          project_name: project.name,
+          status: "building",
+          message:
+            "A deployment is already running for this project. Inspect its latest run before retrying.",
+        },
+        status: 409,
+      };
+    }
+  }
+
+  return null;
+}
+
 export async function deployProject(
   project: Project,
   input: DeployProjectInput,
@@ -330,6 +352,8 @@ export async function deployProject(
 
   const drained = deps.requireNotDraining();
   if (drained) return { kind: "response", response: drained };
+  const conflict = activeBuildConflict(project);
+  if (conflict) return conflict;
 
   const noCache = input.noCache;
   const dockerImage = project.docker_image;
@@ -352,24 +376,6 @@ export async function deployProject(
   if (project.github_url) {
     const urlError = validateGithubUrl(project.github_url);
     if (urlError) return errorResult(urlError, 400);
-  }
-
-  for (const active of activeBuildRuns.values()) {
-    if (active.projectId === project.id) {
-      return {
-        kind: "json",
-        body: {
-          ok: false,
-          code: "deployment_in_progress",
-          project_id: project.id,
-          project_name: project.name,
-          status: "building",
-          message:
-            "A deployment is already running for this project. Inspect its latest run before retrying.",
-        },
-        status: 409,
-      };
-    }
   }
 
   let resolvedCloneUrl: string | null = null;
@@ -564,6 +570,8 @@ export async function buildProject(
 
   const drained = deps.requireNotDraining();
   if (drained) return { kind: "response", response: drained };
+  const conflict = activeBuildConflict(project);
+  if (conflict) return conflict;
 
   writeLog(
     `[build] project=${project.name} github_url=${redactCredentials(project.github_url) ?? ""}`,

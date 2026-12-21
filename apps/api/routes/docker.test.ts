@@ -36,6 +36,10 @@ test("a queued nonblocking rebuild can be cancelled before it starts Docker", as
   const { activeBuildRuns } = await import("../build-runs");
   const { handleRuns } = await import("./runs");
   const project = insertProject("queued-rebuild");
+  db.query("UPDATE projects SET docker_image = NULL, github_url = ? WHERE id = ?").run(
+    "https://github.com/acme/demo",
+    project.id,
+  );
   const release = await acquireProjectLifecycleLock(project.id);
   try {
     const response = await call("POST", `/api/projects/${project.id}/run?wait=false`);
@@ -48,6 +52,15 @@ test("a queued nonblocking rebuild can be cancelled before it starts Docker", as
       })
       .parse(await response.json());
     expect(activeBuildRuns.has(run_id)).toBe(true);
+    const build = await call("POST", `/api/projects/${project.id}/build`);
+    expect(build.status).toBe(409);
+    expect(await build.json()).toMatchObject({
+      code: "deployment_in_progress",
+      project_id: project.id,
+    });
+    expect(db.query("SELECT id FROM runs WHERE project_id = ?").all(project.id)).toEqual([
+      { id: run_id },
+    ]);
     const stop = new Request(`http://localhost/api/runs/${run_id}/stop`, { method: "POST" });
     const stopped = await handleRuns(stop, new URL(stop.url));
     expect(await stopped?.json()).toMatchObject({ ok: true, result: "cancelled" });
