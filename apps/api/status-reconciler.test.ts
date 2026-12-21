@@ -1,6 +1,6 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 const { default: db, requireRow } = await import("./db");
 const {
@@ -9,6 +9,7 @@ const {
   requireLiveContainer,
   liveRequireErrorResponse,
   reconcileProjectStatusAfterInterrupt,
+  realInspect,
 } = await import("./status-reconciler");
 
 import type { Inspector } from "./status-reconciler";
@@ -488,5 +489,44 @@ describe("#77 reconcileProjectStatusAfterInterrupt (extracted helper)", () => {
     );
     expect(result).toBe("stopped");
     expect(result).not.toBe("error");
+  });
+});
+
+describe("realInspect response validation", () => {
+  let restoreFetch: () => void = () => {};
+  afterEach(() => restoreFetch());
+
+  function inspectReturns(response: () => Response): void {
+    const handler = async (): Promise<Response> => response();
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(handler, { preconnect: () => {} }),
+    );
+    restoreFetch = () => fetchSpy.mockRestore();
+  }
+
+  test("a 200 response without a valid State object is an error, not a state", async () => {
+    for (const body of [{}, { State: null }, { State: { Running: "yes" } }]) {
+      inspectReturns(() => Response.json(body));
+      expect(await realInspect("C")).toEqual({
+        ok: false,
+        kind: "error",
+        message: "inspect returned no valid State object",
+      });
+      restoreFetch();
+    }
+  });
+
+  test("a 200 non-JSON response is an error", async () => {
+    inspectReturns(() => new Response("not json"));
+    expect(await realInspect("C")).toEqual({
+      ok: false,
+      kind: "error",
+      message: "inspect returned no valid State object",
+    });
+  });
+
+  test("a 200 response with a valid State object is returned", async () => {
+    inspectReturns(() => Response.json({ State: { Running: false, ExitCode: 2 } }));
+    expect(await realInspect("C")).toEqual({ ok: true, state: { Running: false, ExitCode: 2 } });
   });
 });

@@ -1,6 +1,6 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
@@ -98,6 +98,54 @@ describe("#34 POST /exec timeout_ms validation", () => {
     const res = await call("POST", `/api/projects/${p.id}/exec`, { timeout_ms: 30_000 });
     expect(res.status).toBe(400);
     expect(await errorMessage(res)).toBe("Missing command");
+  });
+
+  test("rejects a body that is not a JSON object before any Docker call", async () => {
+    const p = insertProject("h");
+    const fetchSpy = spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error("unexpected Docker call"),
+    );
+    try {
+      const res = await call("POST", `/api/projects/${p.id}/exec`, null);
+      expect(res.status).toBe(400);
+      expect(await errorMessage(res)).toBe("request body must be a JSON object");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("rejects a non-string command before any Docker call", async () => {
+    const p = insertProject("i");
+    const fetchSpy = spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error("unexpected Docker call"),
+    );
+    try {
+      const res = await call("POST", `/api/projects/${p.id}/exec`, { command: ["ls"] });
+      expect(res.status).toBe(400);
+      expect(await errorMessage(res)).toBe("command must be a string");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("rejects a string timeout_ms before any Docker call", async () => {
+    const p = insertProject("j");
+    const fetchSpy = spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error("unexpected Docker call"),
+    );
+    try {
+      const res = await call("POST", `/api/projects/${p.id}/exec`, {
+        command: "ls",
+        timeout_ms: "5",
+      });
+      expect(res.status).toBe(400);
+      expect(await errorMessage(res)).toContain("timeout_ms must be an integer between");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   test("returns 400 when the project's container is not running, regardless of timeout_ms", async () => {

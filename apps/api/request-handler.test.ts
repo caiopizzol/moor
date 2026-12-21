@@ -129,6 +129,50 @@ describe("HTTP authentication boundary", () => {
     expect(projectTerminal?.status).toBe(401);
     expect(upgradeCalls).toBe(0);
   });
+
+  test("terminal upgrades reject a lookalike Origin host", async () => {
+    completeSetup();
+    process.env.MOOR_API_KEY = "test-api-key";
+    const res = await request("/api/terminal", {
+      headers: {
+        Authorization: "Bearer test-api-key",
+        Host: "example.com",
+        Origin: "https://example.com.evil.test",
+      },
+    });
+    expect(res?.status).toBe(403);
+    expect(await res?.json()).toEqual({ error: "Origin mismatch" });
+    expect(upgradeCalls).toBe(0);
+  });
+
+  test("terminal upgrades reject an opaque null Origin", async () => {
+    completeSetup();
+    process.env.MOOR_API_KEY = "test-api-key";
+    const res = await request("/api/projects/1/terminal", {
+      headers: {
+        Authorization: "Bearer test-api-key",
+        Host: "example.com",
+        Origin: "null",
+      },
+    });
+    expect(res?.status).toBe(403);
+    expect(await res?.json()).toEqual({ error: "Origin mismatch" });
+    expect(upgradeCalls).toBe(0);
+  });
+
+  test("terminal upgrades with a matching Origin reach the upgrade hook", async () => {
+    completeSetup();
+    process.env.MOOR_API_KEY = "test-api-key";
+    const res = await request("/api/terminal", {
+      headers: {
+        Authorization: "Bearer test-api-key",
+        Host: "Example.com:8443",
+        Origin: "https://example.com:8443",
+      },
+    });
+    expect(res).toBeUndefined();
+    expect(upgradeCalls).toBe(1);
+  });
 });
 
 describe("CLI password sessions", () => {

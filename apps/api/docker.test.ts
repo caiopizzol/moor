@@ -1,7 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 process.env.HOSTNAME = "";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ResolvedFile } from "./container-config";
 import type { DockerFetch } from "./docker";
 
@@ -9,6 +9,8 @@ const {
   buildContainerCreateBody,
   buildImageStreaming,
   createAndStartContainer,
+  execInContainer,
+  execInContainerStreaming,
   pullImageStreaming,
 } = await import("./docker");
 const { classifyBuildError } = await import("./build-error-classifier");
@@ -504,5 +506,95 @@ describe("start cleanup and status handling", () => {
     );
     expect(startIdx).toBeGreaterThanOrEqual(0);
     expect(cleanupIdx).toBeGreaterThan(startIdx);
+  });
+});
+
+describe("exec exit-code inspection", () => {
+  let restoreFetch: () => void = () => {};
+  afterEach(() => restoreFetch());
+
+  function fakeExecDaemon(inspect: () => Response): { inspectCalls: () => number } {
+    let inspectCount = 0;
+    const handler = async (input: string | URL | Request): Promise<Response> => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input);
+      if (pathname === "/v1.44/containers/container-1/exec") {
+        return Response.json({ Id: "exec-1" }, { status: 201 });
+      }
+      if (pathname === "/v1.44/exec/exec-1/start") return new Response(new Uint8Array(0));
+      if (pathname === "/v1.44/exec/exec-1/json") {
+        inspectCount++;
+        return inspect();
+      }
+      return new Response("unexpected path", { status: 404 });
+    };
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(handler, { preconnect: () => {} }),
+    );
+    restoreFetch = () => fetchSpy.mockRestore();
+    return { inspectCalls: () => inspectCount };
+  }
+
+  async function settled(daemon: { inspectCalls: () => number }, count: number): Promise<void> {
+    for (let i = 0; i < 100 && daemon.inspectCalls() < count; i++) await Bun.sleep(1);
+    expect(daemon.inspectCalls()).toBe(count);
+  }
+
+  const streamCallbacks = { onStdout: () => {}, onStderr: () => {} };
+
+  test("streaming exec rejects when exec inspect returns 500", async () => {
+    fakeExecDaemon(() => new Response("daemon exploded", { status: 500 }));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect failed: 500 daemon exploded");
+  });
+
+  test("streaming exec rejects when exec inspect returns a non-JSON body", async () => {
+    fakeExecDaemon(() => new Response("not json", { status: 200 }));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect returned an invalid payload");
+  });
+
+  test("streaming exec rejects when exec inspect omits ExitCode", async () => {
+    fakeExecDaemon(() => Response.json({}));
+    const error = await rejectionOf(
+      execInContainerStreaming("container-1", "true", streamCallbacks),
+    );
+    expect(error.message).toBe("Exec inspect returned an invalid payload");
+  });
+
+  test("streaming exec reports a null ExitCode as null", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: null }));
+    expect(await execInContainerStreaming("container-1", "true", streamCallbacks)).toEqual({
+      exitCode: null,
+    });
+    await settled(daemon, 2);
+  });
+
+  test("streaming exec reports a numeric ExitCode", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: 3 }));
+    expect(await execInContainerStreaming("container-1", "true", streamCallbacks)).toEqual({
+      exitCode: 3,
+    });
+    await settled(daemon, 2);
+  });
+
+  test("buffered exec requires a numeric ExitCode", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: null }));
+    const error = await rejectionOf(execInContainer("container-1", "true"));
+    expect(error.message).toBe("Exec exec-1 finished without an exit code");
+    await settled(daemon, 2);
+  });
+
+  test("buffered exec returns a numeric ExitCode", async () => {
+    const daemon = fakeExecDaemon(() => Response.json({ ExitCode: 3 }));
+    expect(await execInContainer("container-1", "true")).toEqual({
+      exitCode: 3,
+      stdout: "",
+      stderr: "",
+    });
+    await settled(daemon, 2);
   });
 });

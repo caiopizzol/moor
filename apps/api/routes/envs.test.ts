@@ -288,3 +288,73 @@ describe("POST /api/projects/:id/envs", () => {
     expect(await response?.json()).toEqual({ error: "invalid JSON body" });
   });
 });
+
+describe("env route body validation", () => {
+  beforeEach(() => {
+    db.query("DELETE FROM env_vars").run();
+    db.query("DELETE FROM projects").run();
+  });
+
+  async function rawCall(projectId: number, method: string, body: string): Promise<Response> {
+    const request = new Request(`http://localhost/api/projects/${projectId}/envs`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    const response = await handleEnvs(request, new URL(request.url));
+    if (!response) throw new Error("handleEnvs returned null");
+    return response;
+  }
+
+  test("PUT rejects malformed JSON without changing values", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', '1')").run(project.id);
+
+    const response = await rawCall(project.id, "PUT", "{bad");
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid JSON body" });
+    expect(envs(project.id)).toEqual([{ key: "A", value: "1" }]);
+  });
+
+  test("PUT rejects keys that collide after trimming without changing values", async () => {
+    const project = insertProject();
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', 'old')").run(
+      project.id,
+    );
+    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'Z', 'keep')").run(
+      project.id,
+    );
+
+    const response = await rawCall(
+      project.id,
+      "PUT",
+      JSON.stringify({
+        vars: [
+          { key: "A", value: "1" },
+          { key: " A ", value: "2" },
+        ],
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'vars must not contain duplicate key "A"' });
+    expect(envs(project.id)).toEqual([
+      { key: "A", value: "old" },
+      { key: "Z", value: "keep" },
+    ]);
+  });
+
+  test("POST stores a __proto__ key as an ordinary variable", async () => {
+    const project = insertProject();
+
+    const response = await rawCall(project.id, "POST", '{"vars":{"__proto__":"x","B":"y"}}');
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ updated_keys: ["B", "__proto__"], restarted: false });
+    expect(envs(project.id)).toEqual([
+      { key: "B", value: "y" },
+      { key: "__proto__", value: "x" },
+    ]);
+  });
+});

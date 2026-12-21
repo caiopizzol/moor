@@ -692,3 +692,58 @@ describe("command/entrypoint override on projects", () => {
     expect(storedRaw(id).command).toBe('["keep","me"]');
   });
 });
+
+describe("project request body validation", () => {
+  beforeEach(() => {
+    db.query("DELETE FROM projects").run();
+  });
+
+  async function rawCall(method: string, path: string, body: string): Promise<Response> {
+    const req = new Request(`http://localhost${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    const res = await handleProjects(req, new URL(req.url));
+    if (!res) throw new Error(`handleProjects returned null for ${method} ${path}`);
+    return res;
+  }
+
+  function projectCount(): number {
+    return db.query("SELECT id FROM projects").all().length;
+  }
+
+  test("POST rejects a body that is not a JSON object", async () => {
+    const res = await call("POST", "/api/projects", null);
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("request body must be a JSON object");
+    expect(projectCount()).toBe(0);
+  });
+
+  test("POST rejects malformed JSON", async () => {
+    const res = await rawCall("POST", "/api/projects", "{bad");
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("invalid JSON body");
+    expect(projectCount()).toBe(0);
+  });
+
+  test("POST rejects a non-string name", async () => {
+    const res = await call("POST", "/api/projects", { name: 123, docker_image: "nginx:alpine" });
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("name must be a string");
+    expect(projectCount()).toBe(0);
+  });
+
+  test("PUT rejects a non-numeric memory_limit_mb without changing the project", async () => {
+    const p = insertProject("validated", null);
+    const res = await call("PUT", `/api/projects/${p.id}`, { memory_limit_mb: "x" });
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("memory_limit_mb must be an integer or null");
+    const row = db
+      .query<{ memory_limit_mb: number | null }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT memory_limit_mb FROM projects WHERE id = ?",
+      )
+      .get(p.id);
+    expect(row).toEqual({ memory_limit_mb: null });
+  });
+});
