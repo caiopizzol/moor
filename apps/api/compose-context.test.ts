@@ -1,6 +1,6 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 const {
   buildContextFromInspect,
@@ -8,7 +8,9 @@ const {
   findDataMount,
   findDefaultNetwork,
   parseConfigFiles,
+  parseInspectPayload,
   parseLabels,
+  realSelfInspect,
   REQUIRED_COMPOSE_LABELS,
 } = await import("./compose-context");
 
@@ -357,5 +359,65 @@ describe("#80 PR #1 discoverComposeContext with injected inspector", () => {
     expect(r.context.labels.config_files.length).toBe(2);
     expect(r.context.data_mount.type).toBe("bind");
     expect(r.context.default_network).toBe("moor_default");
+  });
+});
+
+describe("parseInspectPayload", () => {
+  test("rejects a payload that is not an object", () => {
+    for (const value of [null, [], "inspect", 3]) expect(parseInspectPayload(value)).toBeNull();
+  });
+
+  test("keeps string labels and well-formed mounts", () => {
+    expect(
+      parseInspectPayload({
+        Config: { Labels: { a: "1", b: 2 } },
+        Mounts: [{ Type: "volume", Name: "data", Destination: "/app/data", Source: 7 }],
+        NetworkSettings: { Networks: { moor_default: {} } },
+      }),
+    ).toEqual({
+      Config: { Labels: { a: "1" } },
+      Mounts: [{ Type: "volume", Name: "data", Source: undefined, Destination: "/app/data" }],
+      NetworkSettings: { Networks: { moor_default: {} } },
+    });
+  });
+
+  test("drops malformed sections instead of trusting them", () => {
+    expect(
+      parseInspectPayload({
+        Config: "labels",
+        Mounts: [null, ["volume"], "mount", { Type: "bind" }],
+        NetworkSettings: { Networks: ["moor_default"] },
+      }),
+    ).toEqual({
+      Mounts: [{ Type: "bind", Name: undefined, Source: undefined, Destination: undefined }],
+      NetworkSettings: { Networks: null },
+    });
+    expect(parseInspectPayload({ Config: { Labels: "x" }, NetworkSettings: "x" })).toEqual({
+      Config: { Labels: null },
+    });
+  });
+});
+
+describe("realSelfInspect", () => {
+  const originalHostname = process.env.HOSTNAME;
+  let restoreFetch: () => void = () => {};
+  afterEach(() => {
+    restoreFetch();
+    if (originalHostname === undefined) delete process.env.HOSTNAME;
+    else process.env.HOSTNAME = originalHostname;
+  });
+
+  test("reports an invalid payload when Docker returns non-JSON", async () => {
+    process.env.HOSTNAME = "moor-api";
+    const handler = async (): Promise<Response> => new Response("not json");
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(handler, { preconnect: () => {} }),
+    );
+    restoreFetch = () => fetchSpy.mockRestore();
+
+    expect(await realSelfInspect()).toEqual({
+      ok: false,
+      message: "docker inspect returned an invalid payload",
+    });
   });
 });

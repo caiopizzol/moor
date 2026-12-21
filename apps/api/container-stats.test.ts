@@ -4,6 +4,7 @@ import {
   computeCpuPercent,
   computeMemory,
   isStoppedPayload,
+  parseDockerStatsPayload,
   sumBlockIo,
   sumNetwork,
 } from "./container-stats";
@@ -230,6 +231,49 @@ describe("#52 isStoppedPayload — detect exited container's /stats response", (
         },
         memory_stats: { usage: 1000, limit: 4000 },
       }),
+    ).toBe(false);
+  });
+});
+
+describe("parseDockerStatsPayload", () => {
+  function parsed(value: unknown) {
+    const payload = parseDockerStatsPayload(value);
+    if (!payload) throw new Error("expected a parsed payload");
+    return payload;
+  }
+
+  test("rejects a body that is not an object", () => {
+    for (const value of [null, [], "stats", 1]) expect(parseDockerStatsPayload(value)).toBeNull();
+  });
+
+  test("treats null or missing block IO entries as zero", () => {
+    for (const blkio_stats of [{ io_service_bytes_recursive: null }, {}, undefined]) {
+      const payload = parsed({ blkio_stats });
+      expect(sumBlockIo(payload)).toEqual({ read_bytes: 0, write_bytes: 0 });
+    }
+  });
+
+  test("skips non-object network and block IO entries", () => {
+    const payload = parsed({
+      networks: { eth0: { rx_bytes: 10, tx_bytes: 4 }, bad: 7, alsoBad: null },
+      blkio_stats: {
+        io_service_bytes_recursive: [{ op: "Read", value: 5 }, "Write", { op: "Write", value: 3 }],
+      },
+    });
+    expect(sumNetwork(payload)).toEqual({ rx_bytes: 10, tx_bytes: 4 });
+    expect(sumBlockIo(payload)).toEqual({ read_bytes: 5, write_bytes: 3 });
+  });
+
+  test("reports a null or missing system_cpu_usage as stopped", () => {
+    const base = { read: "2026-12-21T00:00:00Z", cpu_stats: { cpu_usage: { total_usage: 1 } } };
+    expect(isStoppedPayload(parsed(base))).toBe(true);
+    expect(
+      isStoppedPayload(
+        parsed({ ...base, cpu_stats: { ...base.cpu_stats, system_cpu_usage: null } }),
+      ),
+    ).toBe(true);
+    expect(
+      isStoppedPayload(parsed({ ...base, cpu_stats: { ...base.cpu_stats, system_cpu_usage: 9 } })),
     ).toBe(false);
   });
 });
