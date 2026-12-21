@@ -507,6 +507,56 @@ describe("project tools", () => {
     expect(toolText(result)).toContain("Deployment accepted as run 42");
     expect(structuredContent(result)).toMatchObject({ run_id: 42, waited: false });
   });
+
+  test("agent smoke loop deploys asynchronously and polls the same run", async () => {
+    const { api, server } = createHarness((mcp, client) => {
+      registerProjectTools(mcp, client);
+      registerRunTools(mcp, client);
+    });
+    api.on("POST", "/api/deploy", () =>
+      json(
+        {
+          action: "created",
+          project_id: 10,
+          project_name: "app",
+          env_keys: [],
+          run: true,
+          env_changes_pending_restart: false,
+          run_id: 42,
+          status: "running",
+        },
+        { status: 202 },
+      ),
+    );
+    api.on("GET", "/api/runs/42", () =>
+      json({
+        id: 42,
+        project_id: 10,
+        cron_id: null,
+        started_at: "2026-12-21T18:00:00Z",
+        finished_at: "2026-12-21T18:00:03Z",
+        exit_code: 0,
+        stdout: "container started\n",
+        stderr: "",
+        duration_ms: 3000,
+      }),
+    );
+
+    const accepted = await server.call("moor_deploy", {
+      name: "app",
+      docker_image: "nginx:alpine",
+      wait: false,
+    });
+    const inspected = await server.call("moor_run_get", { run_id: 42 });
+
+    expect(toolText(accepted)).toContain("Deployment accepted as run 42");
+    expect(toolText(inspected)).toContain("build_or_manual success");
+    expect(toolText(inspected)).toContain("container started");
+    expect(api.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /api/deploy",
+      "GET /api/runs/42",
+    ]);
+  });
 });
 
 describe("run and log tools", () => {

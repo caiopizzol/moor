@@ -1,12 +1,15 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import type { Project, ProjectActionResult } from "../deploy";
+import type { DeployDeps, Project, ProjectActionResult } from "../deploy";
 
 const { default: db } = await import("../db");
 const { activeBuildRuns } = await import("../build-runs");
-const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
+const { acquireProjectNameLifecycleLock, deployProject, withProjectLifecycleLock } = await import(
+  "../deploy"
+);
 const { handleDeploy } = await import("./deploy");
+const { handleRuns } = await import("./runs");
 
 function sseStream(text: string): ReadableStream<Uint8Array> {
   return new ReadableStream({
@@ -38,6 +41,38 @@ async function call(
   const response = await handleDeploy(req, new URL(req.url), overrides);
   if (!response) throw new Error("handleDeploy returned null");
   return response;
+}
+
+async function getRun(runId: number): Promise<Record<string, unknown>> {
+  const req = new Request(`http://localhost/api/runs/${runId}`, { method: "GET" });
+  const response = await handleRuns(req, new URL(req.url));
+  if (!response) throw new Error("handleRuns returned null");
+  return (await response.json()) as Record<string, unknown>;
+}
+
+async function waitForTerminalRun(runId: number): Promise<Record<string, unknown>> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const run = await getRun(runId);
+    if (run.status !== "running") return run;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error(`run ${runId} did not finish`);
+}
+
+function realDeployDeps(options: {
+  gate?: Promise<void>;
+  failure?: string;
+}): Partial<DeployDeps> {
+  return {
+    pullImageStreaming: async (_image, onLine) => {
+      onLine("pull complete\n");
+      if (options.gate) await options.gate;
+      if (options.failure) throw new Error(options.failure);
+    },
+    createAndStartContainer: async () => "container-agent-smoke",
+    autoDetectPorts: async () => [],
+    syncCaddyRoutes: async () => {},
+  };
 }
 
 describe("POST /api/deploy", () => {
@@ -138,6 +173,54 @@ describe("POST /api/deploy", () => {
     });
     expect(runStarted).toBe(true);
     releaseRun();
+  });
+
+  test("supports the complete accepted, poll, and success loop", async () => {
+    let releasePull: () => void = () => {};
+    const pullGate = new Promise<void>((resolve) => {
+      releasePull = resolve;
+    });
+    const response = await call(
+      { name: "agent-app", docker_image: "nginx:alpine", wait: false },
+      {
+        requireNotDraining: () => null,
+        runProject: (project, input) =>
+          deployProject(project, input, realDeployDeps({ gate: pullGate })),
+      },
+    );
+
+    expect(response.status).toBe(202);
+    const accepted = (await response.json()) as { run_id: number; project_id: number };
+    expect(accepted.run_id).toBeGreaterThan(0);
+    expect(accepted.project_id).toBeGreaterThan(0);
+
+    const running = await getRun(accepted.run_id);
+    expect(running.status).toBe("running");
+    expect(running.finished_at).toBeNull();
+
+    releasePull();
+    const completed = await waitForTerminalRun(accepted.run_id);
+    expect(completed.status).toBe("success");
+    expect(completed.exit_code).toBe(0);
+    expect(completed.stdout).toContain("pull complete");
+  });
+
+  test("preserves a failed deployment for inspection instead of hiding it in acceptance", async () => {
+    const response = await call(
+      { name: "failed-app", docker_image: "nginx:alpine", wait: false },
+      {
+        requireNotDraining: () => null,
+        runProject: (project, input) =>
+          deployProject(project, input, realDeployDeps({ failure: "image pull failed" })),
+      },
+    );
+
+    expect(response.status).toBe(202);
+    const accepted = (await response.json()) as { run_id: number };
+    const failed = await waitForTerminalRun(accepted.run_id);
+    expect(failed.status).toBe("failed");
+    expect(failed.exit_code).toBe(1);
+    expect(failed.stderr).toContain("image pull failed");
   });
 
   test("rejects a second deployment while a build run is active", async () => {

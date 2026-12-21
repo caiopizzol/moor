@@ -24,6 +24,11 @@ server has created the run. Capture its `run_id`, then use `moor run get` or
 `moor run list` to poll the status and inspect output. The default deploy path
 still waits for the container to start.
 
+The MCP equivalent is `moor_deploy({ ..., wait: false })`, followed by
+`moor_run_get({ run_id })`. A returned `run_id` means the deployment was
+accepted. Check the run's `status` and `exit_code` before treating it as a
+successful deployment.
+
 Rebuild when source or the Dockerfile changed. Restart when the current image is still appropriate, such as after configuration changes or to recover a stopped container. Read the mutation's response before adding a restart: environment updates can already restart the container.
 
 Project selectors accept names or numeric IDs; an exact name wins when both match. Inspect the selected project before changing it. Only mutate workloads the user's request authorizes.
