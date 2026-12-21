@@ -19,7 +19,7 @@ Confirm `moor --version` works, read `moor --help`, then read the relevant comma
 | `moor run list scraper --json`                | Find build and cron run history.                                 |
 | `moor run get 11 --json`                      | Inspect a returned run ID and its stored output.                 |
 
-Deploy waits for the container by default. For a long build, use `--no-wait` or `moor_deploy({ ..., wait: false })`. Poll the accepted `run_id` with `moor run get` or `moor_run_get` and check status and exit code before declaring success.
+Deploy waits for the container by default. For a long build, use `--no-wait` or `moor_deploy({ name: "scraper", docker_image: "nginx:alpine", wait: false })`. Poll the accepted `run_id` with `moor run get 11` or `moor_run_get({ run_id: 11 })`, replacing 11 with the returned ID. Check status and exit code before declaring success.
 
 Rebuild when source or the Dockerfile changed. Restart when the current image is still appropriate, such as after configuration changes or to recover a stopped container. Read the mutation's response before adding a restart: environment updates can already restart the container.
 
@@ -27,7 +27,7 @@ Project selectors accept names or numeric IDs; an exact name wins when both matc
 
 ## A worked flow
 
-Inspect existing projects with `moor project list --json` and review `moor project deploy --help`. Replace `OWNER/REPO` below. For MCP, call `moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO" })` before deploying. It checks local configuration, conflicts, and pinned credentials. Use `moor_source_credential_check` to verify remote access.
+Inspect existing projects with `moor project list --json` and review `moor project deploy --help`. Replace `OWNER/REPO` below. For MCP, call `moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO", domain: "scraper.example.com", run: true })` before deploying. It checks local configuration, conflicts, and pinned credentials. Use `moor_source_credential_check({ github_url: "https://github.com/OWNER/REPO", source_credential_id: 8 })` to verify remote access with your selected credential ID.
 
 Deploy with environment values supplied through stdin. This example contains only a non-secret setting; use the same input channel for secrets, keeping them out of arguments and shared logs:
 
@@ -91,11 +91,12 @@ Use the [CLI reference](../packages/cli/README.md) and command help when the tas
 - **Long-running commands:** `job start` reads command input from a file or stdin; use its returned `run_id` with `job status` or `job stop`. These async execution IDs are separate from build/cron run IDs.
 - **Schedules:** `cron list/create/update` configure jobs; `cron run` triggers one and returns a run ID for `run get`, not `job status`. Cancellation of tracked build/cron runs uses `run stop`.
 - **Persistent configuration:** deploy accepts named volumes, injected files, resource limits, and command/entrypoint overrides. Existing mounts and omitted injected files are retained during updates; these flags do not provide removal operations. Only one input can consume stdin in a deploy.
-- **Private sources:** create a source credential from a protected file, run `credential source check`, then pass the selected ID to deploy. The MCP sequence is `moor_source_credential_add` → `moor_source_credential_check` → `moor_deploy({ source_credential_id, wait: false })` → `moor_run_get`. A missing, ambiguous, or inactive credential is a structured remediation result. Never put credentials in arguments.
+- **Private sources** — Use a protected file with the CLI, or use an authorized MCP client to add a credential. MCP receives the token. Never print it or put it in shell arguments. Replace the example IDs with the IDs returned by the add and deploy calls.
+  1. `moor_source_credential_add({ hostname: "github.com", label: "work", username: "x-access-token", secret: "<token>" })`
+  2. `moor_source_credential_check({ github_url: "https://github.com/OWNER/REPO", source_credential_id: 8 })`. Continue only if the check succeeds.
+  3. `moor_deploy({ name: "scraper", github_url: "https://github.com/OWNER/REPO", source_credential_id: 8, wait: false })`, then `moor_run_get({ run_id: 11 })`.
 - **Observability:** `stats` reports host usage and `history` reports stored project samples and events.
 - **Host maintenance:** `server drain`, `server backup`, `server cleanup`, and `server update` have distinct effects. Read their help and obtain authorization for the intended mutation. Cleanup requires a reviewed plan; backups are server-local SQLite snapshots, not volume or offsite backups. Update acceptance returns an `audit_id` to inspect with `server update audit` after reconnecting.
-
-The CLI deliberately does not mirror every MCP tool. If the installed help lacks a required operation, report that gap rather than inventing a command. Further additions should follow demonstrated workflow gaps.
 
 The default MCP profile covers application work. For registry management, backups, cleanup, and other advanced tools, set [`MOOR_MCP_PROFILE=full`](../packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client. Check authorization before changing the host.
 

@@ -152,6 +152,99 @@ describe("POST /api/deploy", () => {
     expect(await toDocker.json()).toMatchObject({ ready: true, action: "update" });
   });
 
+  test("empty optional sources preserve the existing project source", async () => {
+    const github_url = "https://github.com/acme/repo";
+    for (const source of [{ github_url }, { docker_image: "alpine" }]) {
+      db.query("DELETE FROM projects").run();
+      expect((await call({ name: "app", ...source, run: false })).status).toBe(200);
+      const update = {
+        name: "app",
+        update_existing: true,
+        github_url: "",
+        docker_image: "",
+        run: false,
+      };
+      expect(await (await preflightCall(update)).json()).toMatchObject({ ready: true });
+      expect((await call(update)).status).toBe(200);
+      expect(
+        db.query("SELECT github_url, docker_image FROM projects WHERE name = 'app'").get(),
+      ).toMatchObject(source);
+    }
+  });
+
+  test("a blank optional source does not conflict with an explicit source on create", async () => {
+    const input = { name: "app", github_url: "   ", docker_image: "alpine", run: false };
+    expect(await (await preflightCall(input)).json()).toMatchObject({ ready: true });
+    expect((await call(input)).status).toBe(200);
+    expect(
+      db.query("SELECT github_url, docker_image FROM projects WHERE name = 'app'").get(),
+    ).toEqual({ github_url: null, docker_image: "alpine" });
+  });
+
+  test("source-less updates allow saving or starting a cached image", async () => {
+    db.query("INSERT INTO projects (name) VALUES ('app')").run();
+    const update = { name: "app", update_existing: true };
+    expect(await (await preflightCall(update)).json()).toMatchObject({
+      ready: false,
+      blockers: [{ code: "source_required" }],
+    });
+    const saved = { ...update, run: false, env: { MODE: "demo" } };
+    expect(await (await preflightCall(saved)).json()).toMatchObject({ ready: true });
+    expect((await call(saved)).status).toBe(200);
+    db.query("UPDATE projects SET image_tag = 'app:cached' WHERE name = 'app'").run();
+    expect(await (await preflightCall(update)).json()).toMatchObject({ ready: true });
+    const response = await call(update, {
+      requireNotDraining: () => null,
+      runProject: async (project) => {
+        expect(project.image_tag).toBe("app:cached");
+        return { kind: "json", body: { message: "Container started" } };
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Container started");
+  });
+
+  test("a redacted URL still uses the stored legacy credential during preflight", async () => {
+    db.query("INSERT INTO projects (name, github_url) VALUES ('app', ?)").run(
+      "https://user:legacy-token@github.com/acme/repo",
+    );
+    const input = {
+      name: "app",
+      github_url: "https://github.com/acme/repo",
+      update_existing: true,
+    };
+    expect(await (await preflightCall(input)).json()).toMatchObject({ ready: true });
+    const conflict = await preflightCall({ ...input, source_credential_id: 42 });
+    const body = await conflict.json();
+    expect(body).toMatchObject({
+      ready: false,
+      blockers: [{ code: "embedded_credentials_conflict" }],
+    });
+    expect(JSON.stringify(body)).not.toContain("legacy-token");
+  });
+
+  test("preflight and deployment reject invalid or missing credential ids before saving", async () => {
+    const input = { name: "app", github_url: "https://github.com/acme/repo", run: false };
+    for (const id of [0, -1, 1.5, "7", {}]) {
+      const invalid = { ...input, source_credential_id: id };
+      expect(await (await preflightCall(invalid)).json()).toMatchObject({
+        ready: false,
+        blockers: [{ code: "invalid_request" }],
+      });
+      expect((await call(invalid)).status).toBe(400);
+    }
+    const missing = { ...input, source_credential_id: 99999 };
+    expect(await (await preflightCall(missing)).json()).toMatchObject({
+      ready: false,
+      blockers: [{ code: "credential_not_found" }],
+    });
+    expect((await call(missing)).status).toBe(400);
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+    expect(
+      await (await preflightCall({ ...input, source_credential_id: null })).json(),
+    ).toMatchObject({ ready: true });
+  });
+
   test("POST /api/deploy/preflight catches an inactive pinned source credential", async () => {
     const credential = requireRow(
       db
@@ -161,6 +254,13 @@ describe("POST /api/deploy", () => {
         .get(),
     );
 
+    const deferred = await preflightCall({
+      name: "private-app",
+      github_url: "https://github.com/acme/private-app",
+      source_credential_id: credential.id,
+      run: false,
+    });
+    expect(await deferred.json()).toMatchObject({ ready: true, blockers: [] });
     const response = await preflightCall({
       name: "private-app",
       github_url: "https://github.com/acme/private-app",

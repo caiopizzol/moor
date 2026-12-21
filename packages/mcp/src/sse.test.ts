@@ -38,14 +38,15 @@ test("readSSE parses deploy metadata and the following run events across chunks"
   });
 });
 
-test("readSSE drops deploy and structured-error payloads that do not match their schema", async () => {
+test("readSSE skips malformed metadata and keeps reading until a valid run", async () => {
   const body = [
     'event: deploy\ndata: {"action":"created","project_id":10,"project_name":"app"}\n\n',
     'event: structured-error\ndata: {"code":"git_error"}\n\n',
+    'event: run\ndata: {"run_id": "wrong"}\n\n',
     'event: log\ndata: "done\\n"\n\n',
   ].join("");
 
-  const result = await readSSE(new Response(body));
+  const result = await readSSE(new Response(body), { stopAfterRun: true });
 
   expect(result).toEqual({
     logs: "done\n",

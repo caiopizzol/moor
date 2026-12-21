@@ -3,6 +3,7 @@ import db from "./db";
 import { requireNotDraining } from "./drain";
 import type { Project } from "./deploy";
 import { resolveCredentialForBuild } from "./source-credential-resolver";
+import { reconcileGithubUrl } from "./redact";
 import { parseRepoUrl } from "./source-check";
 
 export type DeployPreflightCheck = {
@@ -125,33 +126,46 @@ export function createDeployPreflightPlan(
     }
   }
 
-  const requestedGithubUrl = input.github_url;
-  const requestedDockerImage = input.docker_image;
-  const hasGithubSource = typeof requestedGithubUrl === "string";
-  const hasDockerSource = typeof requestedDockerImage === "string";
-  const effectiveGithubUrl: string | undefined = hasGithubSource
-    ? requestedGithubUrl
-    : hasDockerSource
-      ? undefined
-      : (existing?.github_url ?? undefined);
-  const effectiveDockerImage: string | undefined = hasDockerSource
-    ? requestedDockerImage
-    : hasGithubSource
-      ? undefined
-      : (existing?.docker_image ?? undefined);
-  const sourceCount = (effectiveGithubUrl ? 1 : 0) + (effectiveDockerImage ? 1 : 0);
-  if (sourceCount !== 1) {
+  const githubUrl = typeof input.github_url === "string" ? input.github_url : "";
+  const dockerImage = typeof input.docker_image === "string" ? input.docker_image : "";
+  const effectiveGithubUrl = dockerImage
+    ? null
+    : githubUrl && !reconcileGithubUrl(githubUrl, existing?.github_url).skip
+      ? githubUrl
+      : existing?.github_url;
+  const effectiveDockerImage = githubUrl ? null : dockerImage || existing?.docker_image;
+  const credentialId =
+    input.source_credential_id === undefined
+      ? (existing?.source_credential_id ?? undefined)
+      : typeof input.source_credential_id === "number"
+        ? input.source_credential_id
+        : undefined;
+  if (validationError) {
+    checks.push({ name: "source", ok: false, code: "invalid_request" });
+  } else if (
+    !effectiveGithubUrl &&
+    !effectiveDockerImage &&
+    (!existing || (shouldRun && !existing.image_tag))
+  ) {
     blockers.push({
       code: "source_required",
       message: "Provide exactly one of github_url or docker_image.",
     });
     checks.push({ name: "source", ok: false, code: "source_required" });
+  } else if (
+    !dockerImage &&
+    credentialId !== undefined &&
+    (!shouldRun || !effectiveGithubUrl) &&
+    !db.query("SELECT 1 FROM source_credentials WHERE id = ?").get(credentialId)
+  ) {
+    const code = "credential_not_found";
+    blockers.push({
+      code,
+      message: sourceCredentialMessage({ code, source_credential_id: credentialId }),
+      source_credential_id: credentialId,
+    });
+    checks.push({ name: "source", ok: false, code });
   } else if (effectiveGithubUrl) {
-    const credentialId = Object.prototype.hasOwnProperty.call(input, "source_credential_id")
-      ? typeof input.source_credential_id === "number"
-        ? input.source_credential_id
-        : undefined
-      : (existing?.source_credential_id ?? undefined);
     if (!shouldRun) {
       checks.push({
         name: "source",
@@ -177,8 +191,14 @@ export function createDeployPreflightPlan(
         });
       }
     }
-  } else {
+  } else if (effectiveDockerImage) {
     checks.push({ name: "source", ok: true, kind: "docker_image", image: effectiveDockerImage });
+  } else {
+    checks.push({
+      name: "source",
+      ok: true,
+      kind: shouldRun ? "cached_image" : "configuration_only",
+    });
   }
 
   return {

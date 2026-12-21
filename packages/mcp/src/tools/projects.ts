@@ -364,7 +364,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
     {
       title: "Preflight Deployment",
       description:
-        "Check a deployment plan before creating or updating anything. Returns a structured plan with request validity, project conflicts, source credential readiness, blockers, and the next action. It does not pull or build the source. Use moor_source_credential_check when repository reachability needs verification.",
+        "Check local configuration, domain conflicts, and pinned credentials before deploying. Set run=false for a configuration-only update. Returns a structured plan with request validity, project conflicts, source credential readiness, blockers, and the next action. It does not pull or build the source. Use moor_source_credential_check when repository reachability needs verification.",
       inputSchema: z.object({
         name: z
           .string()
@@ -375,13 +375,19 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .describe("Project name"),
         github_url: z.string().optional().describe("GitHub repository URL"),
         docker_image: z.string().optional().describe("Docker image reference"),
-        branch: z.string().optional().describe("Git branch to verify"),
+        branch: z
+          .string()
+          .optional()
+          .describe("Branch to deploy. Use moor_source_credential_check to verify remote access."),
+        domain: z.string().optional().describe("Public domain to check for conflicts"),
+        run: z.boolean().optional().describe("Whether the deployment will build and start"),
         source_credential_id: z
           .number()
           .int()
           .positive()
+          .nullable()
           .optional()
-          .describe("Credential ID to verify for a private repository"),
+          .describe("Credential ID to check locally, or null to detach"),
         update_existing: z
           .boolean()
           .optional()
@@ -411,7 +417,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
     {
       title: "Deploy Project",
       description:
-        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Returns deploy metadata, stable run_id, and output in structuredContent. Use moor_run_get(run_id) to poll or inspect the deployment. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
+        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Returns metadata and a stable run_id in structuredContent, with build output as text. Use moor_run_get(run_id) to poll or inspect the deployment. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
       inputSchema: z.object({
         name: z
           .string()
