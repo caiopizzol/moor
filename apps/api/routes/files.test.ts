@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
 const { handleFiles, getProjectFiles, getResolvedProjectFiles } = await import("./files");
@@ -30,14 +31,14 @@ function makeProject(name: string): number {
   return row.id;
 }
 
-type PresentedFile = {
-  id: number;
-  project_id: number;
-  path: string;
-  mode: string;
-  source: string;
-  env_ref: string | null;
-};
+const PresentedFile = z.object({
+  id: z.number(),
+  project_id: z.number(),
+  path: z.string(),
+  mode: z.string(),
+  source: z.string(),
+  env_ref: z.string().nullable(),
+});
 
 describe("file injection routes", () => {
   beforeEach(() => {
@@ -54,7 +55,7 @@ describe("file injection routes", () => {
       mode: "0600",
     });
     expect(res.status).toBe(201);
-    const body = await res.json<PresentedFile & { content?: string }>();
+    const body = PresentedFile.extend({ content: z.string().optional() }).parse(await res.json());
     expect(body.path).toBe("/etc/app/config.yml");
     expect(body.mode).toBe("0600");
     expect(body.source).toBe("inline");
@@ -80,7 +81,7 @@ describe("file injection routes", () => {
       path: "/a.txt",
       content: "x",
     });
-    expect((await res.json<PresentedFile>()).mode).toBe("0644");
+    expect(PresentedFile.parse(await res.json()).mode).toBe("0644");
   });
 
   test("POST with env_ref records source=env, no inline content", async () => {
@@ -91,7 +92,7 @@ describe("file injection routes", () => {
       mode: "0600",
     });
     expect(res.status).toBe(201);
-    const body = await res.json<PresentedFile>();
+    const body = PresentedFile.parse(await res.json());
     expect(body.source).toBe("env");
     expect(body.env_ref).toBe("TLS_KEY");
   });
@@ -116,9 +117,7 @@ describe("file injection routes", () => {
         "SELECT content, mode FROM project_files WHERE project_id = ? AND path = ?",
       )
       .all(pid, "/etc/cert.pem");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].content).toBe("v2");
-    expect(rows[0].mode).toBe("0600");
+    expect(rows).toEqual([{ content: "v2", mode: "0600" }]);
   });
 
   test("GET lists files for the project, sorted by path", async () => {
@@ -126,7 +125,7 @@ describe("file injection routes", () => {
     await call("POST", `/api/projects/${pid}/files`, { path: "/z.txt", content: "z" });
     await call("POST", `/api/projects/${pid}/files`, { path: "/a.txt", content: "a" });
     const response = await call("GET", `/api/projects/${pid}/files`);
-    const rows = await response.json<PresentedFile[]>();
+    const rows = z.array(PresentedFile).parse(await response.json());
     expect(rows.map((r) => r.path)).toEqual(["/a.txt", "/z.txt"]);
   });
 
@@ -163,13 +162,13 @@ describe("file injection routes", () => {
       path: "/a",
       content: "x",
     });
-    const created = await createdResponse.json<PresentedFile>();
+    const created = PresentedFile.parse(await createdResponse.json());
 
     expect((await call("DELETE", `/api/projects/${p2}/files/${created.id}`)).status).toBe(404);
 
     const ok = await call("DELETE", `/api/projects/${p1}/files/${created.id}`);
     expect(ok.status).toBe(200);
-    expect((await ok.json<{ ok: boolean }>()).ok).toBe(true);
+    expect(z.object({ ok: z.boolean() }).parse(await ok.json()).ok).toBe(true);
     expect(db.query("SELECT id FROM project_files WHERE id = ?").get(created.id)).toBeNull();
   });
 

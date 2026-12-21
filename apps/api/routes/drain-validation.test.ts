@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db } = await import("../db");
 const { enableDrain, disableDrain } = await import("../drain");
@@ -44,7 +45,8 @@ test("invalid drain bodies cannot enable or overwrite drain", async () => {
     ]) {
       const response = await enable(body);
       expect(response.status).toBe(400);
-      expect(typeof (await response.json<{ error?: unknown }>()).error).toBe("string");
+      const parsed = z.object({ error: z.unknown() }).parse(await response.json());
+      expect(typeof parsed.error).toBe("string");
       expect(db.query("SELECT * FROM drain_state").all()).toEqual(before);
     }
   }
@@ -61,14 +63,13 @@ test("valid drain requests retain defaults and TTL clamping", async () => {
       JSON.stringify({ reason: "maintenance", clear_after_version: "1.2.3", ttl_minutes: ttl }),
     );
     expect(response.status).toBe(200);
-    const { state } = await response.json<{
-      state: { expires_at: string; started_at: string };
-    }>();
-    expect(state).toMatchObject({
-      enabled: true,
-      reason: "maintenance",
-      clear_after_version: "1.2.3",
+    const raw = await response.json();
+    expect(raw).toMatchObject({
+      state: { enabled: true, reason: "maintenance", clear_after_version: "1.2.3" },
     });
+    const { state } = z
+      .object({ state: z.object({ expires_at: z.string(), started_at: z.string() }) })
+      .parse(raw);
     expect(Date.parse(state.expires_at) - Date.parse(state.started_at)).toBe(expected * 60000);
   }
 });

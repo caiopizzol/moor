@@ -50,7 +50,8 @@ describe("#79 cron tick during drain", () => {
       >("SELECT * FROM runs WHERE cron_id = ? ORDER BY id DESC")
       .all(c.id);
     expect(rows.length).toBe(1);
-    const row = rows[0];
+    const [row] = rows;
+    if (!row) throw new Error("expected a drained run row");
     expect(row.stderr).toContain("skipped due to drain");
     expect(row.stderr).toContain("upgrading to 0.34");
     expect(row.exit_code).toBe(-1);

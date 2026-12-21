@@ -116,7 +116,9 @@ describe("performCheck - anonymous path", () => {
       expect(r.head_sha).toBe("0123456789abcdef0123456789abcdef01234567");
     }
     expect(calls).toHaveLength(1);
-    expect(calls[0].credential).toBeNull();
+    const [call] = calls;
+    if (!call) throw new Error("expected one ls-remote call");
+    expect(call.credential).toBeNull();
   });
 
   test("anonymous fails, zero candidates → source_credential_required", async () => {
@@ -205,7 +207,9 @@ describe("performCheck - explicit credential id", () => {
       runner,
     );
     expect(r.ok).toBe(true);
-    expect(calls[0].credential).toEqual({ username: "x-access-token", secret: "ghp_x" });
+    const [call] = calls;
+    if (!call) throw new Error("expected an ls-remote call");
+    expect(call.credential).toEqual({ username: "x-access-token", secret: "ghp_x" });
   });
 
   test("missing id → credential_not_found", async () => {
@@ -342,7 +346,9 @@ describe("performCheck - branch handling", () => {
     );
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.ref_sha).toBe("abcdef1234567890abcdef1234567890abcdef12");
-    expect(calls[0].ref).toBe("refs/heads/feature");
+    const [call] = calls;
+    if (!call) throw new Error("expected an ls-remote call");
+    expect(call.ref).toBe("refs/heads/feature");
   });
 
   test("missing branch with successful auth → branch_not_found", async () => {

@@ -115,6 +115,7 @@ describe("#54 summarizeDanglingImagesPlan", () => {
       label: "safe",
     });
     const second = out[1];
+    if (!second) throw new Error("expected a second candidate");
     expect(second.category).toBe("dangling_image");
     if (second.category !== "dangling_image") throw new Error("unreachable");
     expect(second.repo_tags).toEqual([]);

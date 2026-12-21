@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
 const { BuildRun, activeBuildRuns } = await import("../build-runs");
@@ -11,6 +12,10 @@ async function call(method: string, path: string): Promise<Response> {
   const res = await handleRuns(req, new URL(req.url));
   if (!res) throw new Error(`handleRuns returned null for ${method} ${path}`);
   return res;
+}
+
+function runsOf<T extends z.ZodType>(row: T) {
+  return z.object({ runs: z.array(row) });
 }
 
 function makeProject(name: string): number {
@@ -66,17 +71,21 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     const pid = makeProject("a");
     makeRun(pid, { stdout: "hello world", stderr: "" });
     const res = await call("GET", `/api/projects/${pid}/runs`);
-    const body = await res.json<{ runs: Array<{ stdout: string }>; total: number }>();
+    const body = runsOf(z.object({ stdout: z.string() }))
+      .extend({ total: z.number() })
+      .parse(await res.json());
     expect(body.runs).toHaveLength(1);
-    expect(body.runs[0].stdout).toBe("hello world");
+    const [row] = body.runs;
+    expect(row?.stdout).toBe("hello world");
   });
 
   test("include_output=true behaves like the default", async () => {
     const pid = makeProject("a");
     makeRun(pid, { stdout: "abc" });
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=true`);
-    const body = await res.json<{ runs: Array<{ stdout: string }> }>();
-    expect(body.runs[0].stdout).toBe("abc");
+    const body = runsOf(z.object({ stdout: z.string() })).parse(await res.json());
+    const [row] = body.runs;
+    expect(row?.stdout).toBe("abc");
   });
 
   test("include_output=false strips stdout/stderr and returns *_bytes counts", async () => {
@@ -85,12 +94,12 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     const bigStderr = "y".repeat(1_000);
     makeRun(pid, { stdout: bigStdout, stderr: bigStderr });
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = await res.json<{
-      runs: Array<Record<string, unknown>>;
-      total: number;
-    }>();
+    const body = runsOf(z.record(z.string(), z.unknown()))
+      .extend({ total: z.number() })
+      .parse(await res.json());
     expect(body.runs).toHaveLength(1);
-    const row = body.runs[0];
+    const [row] = body.runs;
+    if (!row) throw new Error("expected one run row");
     expect(row.stdout).toBeUndefined();
     expect(row.stderr).toBeUndefined();
     expect(row.stdout_bytes).toBe(50_000);
@@ -106,8 +115,9 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     const pid = makeProject("a");
     makeRun(pid, { stdout: "é🙂" });
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = await res.json<{ runs: Array<{ stdout_bytes: number }> }>();
-    expect(body.runs[0].stdout_bytes).toBe(6);
+    const body = runsOf(z.object({ stdout_bytes: z.number() })).parse(await res.json());
+    const [row] = body.runs;
+    expect(row?.stdout_bytes).toBe(6);
   });
 
   test("running run with NULL stdout/stderr reports 0 bytes, not null", async () => {
@@ -117,11 +127,12 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
        VALUES (?, NULL, datetime('now'), NULL, NULL, NULL, NULL)`,
     ).run(pid);
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = await res.json<{
-      runs: Array<{ stdout_bytes: number; stderr_bytes: number }>;
-    }>();
-    expect(body.runs[0].stdout_bytes).toBe(0);
-    expect(body.runs[0].stderr_bytes).toBe(0);
+    const body = runsOf(z.object({ stdout_bytes: z.number(), stderr_bytes: z.number() })).parse(
+      await res.json(),
+    );
+    const [row] = body.runs;
+    expect(row?.stdout_bytes).toBe(0);
+    expect(row?.stderr_bytes).toBe(0);
   });
 
   test("list joins cron name/command for cron runs", async () => {
@@ -129,9 +140,12 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     const cid = makeCron(pid, "nightly");
     makeRun(pid, { cronId: cid });
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = await res.json<{ runs: Array<{ cron_name: string; cron_command: string }> }>();
-    expect(body.runs[0].cron_name).toBe("nightly");
-    expect(body.runs[0].cron_command).toBe("echo hi");
+    const body = runsOf(z.object({ cron_name: z.string(), cron_command: z.string() })).parse(
+      await res.json(),
+    );
+    const [row] = body.runs;
+    expect(row?.cron_name).toBe("nightly");
+    expect(row?.cron_command).toBe("echo hi");
   });
 
   test("deleted cron leaves cron_id NULL on its old runs (SET NULL semantics)", async () => {
@@ -140,18 +154,19 @@ describe("#37 GET /api/projects/:id/runs include_output flag", () => {
     makeRun(pid, { cronId: cid });
     db.query("DELETE FROM crons WHERE id = ?").run(cid);
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = await res.json<{
-      runs: Array<{ cron_id: number | null; cron_name: string | null }>;
-    }>();
-    expect(body.runs[0].cron_id).toBeNull();
-    expect(body.runs[0].cron_name).toBeNull();
+    const body = runsOf(
+      z.object({ cron_id: z.number().nullable(), cron_name: z.string().nullable() }),
+    ).parse(await res.json());
+    const [row] = body.runs;
+    expect(row?.cron_id).toBeNull();
+    expect(row?.cron_name).toBeNull();
   });
 
   test("detail route /api/runs/:id always returns full payload regardless of list flag", async () => {
     const pid = makeProject("a");
     const rid = makeRun(pid, { stdout: "full output here" });
     const res = await call("GET", `/api/runs/${rid}`);
-    const body = await res.json<{ stdout: string }>();
+    const body = z.object({ stdout: z.string() }).parse(await res.json());
     expect(body.stdout).toBe("full output here");
   });
 });
@@ -184,8 +199,8 @@ describe("#65 list orders by started_at_ms with id tie-breaker", () => {
     );
 
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = await res.json<{ runs: Array<{ id: number }> }>();
-    expect(body.runs.map((r: { id: number }) => r.id)).toEqual([later.id, earlier.id]);
+    const body = runsOf(z.object({ id: z.number() })).parse(await res.json());
+    expect(body.runs.map((r) => r.id)).toEqual([later.id, earlier.id]);
   });
 
   test("identical started_at_ms falls back to id DESC", async () => {
@@ -210,8 +225,8 @@ describe("#65 list orders by started_at_ms with id tie-breaker", () => {
     );
 
     const res = await call("GET", `/api/projects/${pid}/runs?include_output=false`);
-    const body = await res.json<{ runs: Array<{ id: number }> }>();
-    expect(body.runs.map((r: { id: number }) => r.id)).toEqual([second.id, first.id]);
+    const body = runsOf(z.object({ id: z.number() })).parse(await res.json());
+    expect(body.runs.map((r) => r.id)).toEqual([second.id, first.id]);
   });
 });
 
@@ -229,8 +244,7 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
 
     const res = await call("POST", `/api/runs/${run.id}/stop`);
     expect(res.status).toBe(200);
-    const body = await res.json<{ ok: boolean; result: string }>();
-    expect(body).toEqual({ ok: true, result: "cancelled" });
+    expect(await res.json()).toEqual({ ok: true, result: "cancelled" });
     expect(run.abort.signal.aborted).toBe(true);
 
     const row = requireRow(
@@ -255,8 +269,7 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
 
     const res = await call("POST", `/api/runs/${run.id}/stop`);
     expect(res.status).toBe(409);
-    const body = await res.json<{ ok: boolean; result: string }>();
-    expect(body).toEqual({ ok: false, result: "not_cancellable" });
+    expect(await res.json()).toEqual({ ok: false, result: "not_cancellable" });
 
     const row = requireRow(
       db
@@ -285,15 +298,13 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
 
     const res = await call("POST", `/api/runs/${rid}/stop`);
     expect(res.status).toBe(409);
-    const body = await res.json<{ ok: boolean; result: string }>();
-    expect(body).toEqual({ ok: false, result: "already_finished" });
+    expect(await res.json()).toEqual({ ok: false, result: "already_finished" });
   });
 
   test("missing row → 404 { ok:false, result:'not_found' }", async () => {
     const res = await call("POST", `/api/runs/999999/stop`);
     expect(res.status).toBe(404);
-    const body = await res.json<{ ok: boolean; result: string }>();
-    expect(body).toEqual({ ok: false, result: "not_found" });
+    expect(await res.json()).toEqual({ ok: false, result: "not_found" });
   });
 
   test("unfinished row not in active registry → 409 { ok:false, result:'not_active' }", async () => {
@@ -309,8 +320,7 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
 
     const res = await call("POST", `/api/runs/${rid}/stop`);
     expect(res.status).toBe(409);
-    const body = await res.json<{ ok: boolean; result: string }>();
-    expect(body).toEqual({ ok: false, result: "not_active" });
+    expect(await res.json()).toEqual({ ok: false, result: "not_active" });
   });
 
   test("cron without an exec ID reports uncertain cancellation", async () => {
@@ -338,8 +348,11 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
 
     const res = await call("POST", `/api/runs/${rid}/stop`);
     expect(res.status).toBe(409);
-    const body = await res.json<{ ok: boolean; result: string }>();
-    expect(body).toMatchObject({ ok: false, result: "cron_kill_incomplete", live_remaining: 0 });
+    expect(await res.json()).toMatchObject({
+      ok: false,
+      result: "cron_kill_incomplete",
+      live_remaining: 0,
+    });
     expect(controller.signal.aborted).toBe(true);
     activeRuns.delete(rid);
   });

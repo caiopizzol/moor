@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("./db");
 const { disableDrain, enableDrain } = await import("./drain");
@@ -46,14 +47,16 @@ function insertCron(projectId: number): { id: number } {
   );
 }
 
+const DrainRefusalBody = z.object({
+  error: z.string(),
+  reason: z.string().nullable(),
+  expires_at: z.string().nullable(),
+  hint: z.string(),
+});
+
 async function expectDrain503(res: Response): Promise<void> {
   expect(res.status).toBe(503);
-  const body = await res.json<{
-    error: string;
-    reason: string | null;
-    expires_at: string | null;
-    hint: string;
-  }>();
+  const body = DrainRefusalBody.parse(await res.json());
   expect(body.error).toBe("moor is draining");
   expect(body.reason).toBe("upgrading");
   expect(body.expires_at).not.toBeNull();
@@ -168,7 +171,7 @@ describe("#79 drain gates on action routes", () => {
     expect(res).not.toBe(true);
     if (res === true) throw new Error("unreachable");
     expect(res.status).toBe(503);
-    const body = await res.json<{ error: string; hint: string }>();
+    const body = z.object({ error: z.string(), hint: z.string() }).parse(await res.json());
     expect(body.error).toBe("moor is draining");
     expect(body.hint).toContain("moor_drain_disable");
   });
@@ -190,10 +193,12 @@ describe("#79 drain server routes (GET /api/server/drain)", () => {
   test("status returns disabled state + zero counts when drain is off", async () => {
     const res = await call(handleServer, "GET", "/api/server/drain");
     expect(res.status).toBe(200);
-    const body = await res.json<{
-      state: { enabled: boolean };
-      active_work: { builds_in_flight: number };
-    }>();
+    const body = z
+      .object({
+        state: z.object({ enabled: z.boolean() }),
+        active_work: z.object({ builds_in_flight: z.number() }),
+      })
+      .parse(await res.json());
     expect(body.state.enabled).toBe(false);
     expect(body.active_work.builds_in_flight).toBe(0);
   });
@@ -204,9 +209,11 @@ describe("#79 drain server routes (GET /api/server/drain)", () => {
       ttl_minutes: 30,
     });
     expect(res.status).toBe(200);
-    const body = await res.json<{
-      state: { enabled: boolean; reason: string; expires_at: string };
-    }>();
+    const body = z
+      .object({
+        state: z.object({ enabled: z.boolean(), reason: z.string(), expires_at: z.string() }),
+      })
+      .parse(await res.json());
     expect(body.state.enabled).toBe(true);
     expect(body.state.reason).toBe("test");
     expect(body.state.expires_at).not.toBeNull();
@@ -216,7 +223,7 @@ describe("#79 drain server routes (GET /api/server/drain)", () => {
     enableDrain({ reason: "test", ttl_minutes: 30 });
     const res = await call(handleServer, "POST", "/api/server/drain/disable", {});
     expect(res.status).toBe(200);
-    const body = await res.json<{ state: { enabled: boolean } }>();
+    const body = z.object({ state: z.object({ enabled: z.boolean() }) }).parse(await res.json());
     expect(body.state.enabled).toBe(false);
   });
 
@@ -224,11 +231,17 @@ describe("#79 drain server routes (GET /api/server/drain)", () => {
     const req = new Request("http://localhost/api/server/drain/enable", { method: "POST" });
     const res = await handleServer(req, new URL(req.url));
     expect(res).not.toBeNull();
-    expect(res?.status).toBe(200);
-    const body = await res?.json<{
-      state: { enabled: boolean; reason: string | null; expires_at: string };
-    }>();
-    if (!body) throw new Error("expected drain response body");
+    if (!res) throw new Error("expected drain response");
+    expect(res.status).toBe(200);
+    const body = z
+      .object({
+        state: z.object({
+          enabled: z.boolean(),
+          reason: z.string().nullable(),
+          expires_at: z.string(),
+        }),
+      })
+      .parse(await res.json());
     expect(body.state.enabled).toBe(true);
     expect(body.state.reason).toBeNull();
     expect(body.state.expires_at).not.toBeNull();

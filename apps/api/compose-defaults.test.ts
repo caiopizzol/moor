@@ -15,10 +15,14 @@ test("shipped Compose keeps the admin port on loopback", async () => {
     const match = /^(\[[^\]]+\]|[^:]+):(\d+):(\d+)(?:\/(tcp|udp))?$/.exec(port);
     expect(match, `Expected an explicit host binding: ${port}`).not.toBeNull();
     if (!match) throw new Error(`Expected an explicit host binding: ${port}`);
+    const [, hostIp, , target, protocol] = match;
+    if (hostIp === undefined || target === undefined) {
+      throw new Error(`Expected an explicit host binding: ${port}`);
+    }
     return {
-      host_ip: match[1].replace(/^\[|\]$/g, ""),
-      target: match[3],
-      protocol: match[4] ?? "tcp",
+      host_ip: hostIp.replace(/^\[|\]$/g, ""),
+      target,
+      protocol: protocol ?? "tcp",
     };
   });
 

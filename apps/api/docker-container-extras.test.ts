@@ -105,12 +105,12 @@ describe("createAndStartContainer — file injection ordering and mode", () => {
     expect(createIdx).toBeLessThan(archiveIdx);
     expect(archiveIdx).toBeLessThan(startIdx);
 
-    expect(new URL(calls[archiveIdx].path, "http://docker").searchParams.get("copyUIDGID")).toBe(
-      "1",
-    );
+    const archiveCall = calls[archiveIdx];
+    if (!archiveCall) throw new Error("expected archive call");
+    expect(new URL(archiveCall.path, "http://docker").searchParams.get("copyUIDGID")).toBe("1");
 
-    if (!(calls[archiveIdx].body instanceof Uint8Array)) throw new Error("expected tar body");
-    const tar = calls[archiveIdx].body;
+    if (!(archiveCall.body instanceof Uint8Array)) throw new Error("expected tar body");
+    const tar = archiveCall.body;
     expect(tar).toBeInstanceOf(Uint8Array);
     expect(tarField(tar, 0, 100)).toBe("etc/ssl/tunnel.pem");
     expect(Number.parseInt(tarField(tar, 100, 8), 8)).toBe(0o600);
@@ -145,8 +145,9 @@ describe("createAndStartContainer — file injection ordering and mode", () => {
 
     const archive = calls.filter((c) => c.method === "PUT" && c.path.includes("/archive"));
     expect(archive).toHaveLength(1);
-    if (!(archive[0].body instanceof Uint8Array)) throw new Error("expected tar body");
-    const tar = archive[0].body;
+    const [archiveCall] = archive;
+    if (!(archiveCall?.body instanceof Uint8Array)) throw new Error("expected tar body");
+    const tar = archiveCall.body;
     expect(tarField(tar, 0, 100)).toBe("a.conf");
     expect(Number.parseInt(tarField(tar, 100, 8), 8)).toBe(0o644);
   });

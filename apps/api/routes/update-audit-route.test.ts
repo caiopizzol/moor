@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db } = await import("../db");
 const { finalizeAudit, insertAuditInProgress } = await import("../update-audit");
@@ -23,7 +24,7 @@ describe("#80 PR #6 GET /api/server/update/audit", () => {
   test("empty → 200 with rows:[]", async () => {
     const res = await call("GET", "/api/server/update/audit");
     expect(res.status).toBe(200);
-    const body = await res.json<{ rows: unknown[] }>();
+    const body = z.object({ rows: z.array(z.unknown()) }).parse(await res.json());
     expect(body.rows).toEqual([]);
   });
 
@@ -43,24 +44,12 @@ describe("#80 PR #6 GET /api/server/update/audit", () => {
 
     const res = await call("GET", "/api/server/update/audit");
     expect(res.status).toBe(200);
-    const body = await res.json<{
-      rows: Array<{
-        id: number;
-        state: string;
-        from_digest: string;
-        to_digest: string;
-        error_log: string | null;
-        rollback_error: string | null;
-        backup_path: string | null;
-      }>;
-    }>();
+    const body = z.object({ rows: z.array(z.unknown()) }).parse(await res.json());
     expect(body.rows.length).toBe(2);
-    expect(body.rows[0].id).toBe(b);
-    expect(body.rows[0].state).toBe("rolled_back");
-    expect(body.rows[0].error_log).toBe("health failed");
-    expect(body.rows[0].rollback_error).toBeNull();
-    expect(body.rows[1].id).toBe(a);
-    expect(body.rows[1].state).toBe("success");
+    expect(body.rows).toMatchObject([
+      { id: b, state: "rolled_back", error_log: "health failed", rollback_error: null },
+      { id: a, state: "success" },
+    ]);
   });
 
   test("limit query param caps the response", async () => {
@@ -69,7 +58,7 @@ describe("#80 PR #6 GET /api/server/update/audit", () => {
       finalizeAudit(id, "success");
     }
     const res = await call("GET", "/api/server/update/audit?limit=3");
-    const body = await res.json<{ rows: unknown[] }>();
+    const body = z.object({ rows: z.array(z.unknown()) }).parse(await res.json());
     expect(body.rows.length).toBe(3);
   });
 

@@ -83,8 +83,9 @@ describe("#90 runBackup against a file-backed bun:sqlite DB", () => {
 
     const list = listBackups(testRoot);
     expect(list.length).toBe(2);
-
-    expect(list[0].mtimeMs).toBeGreaterThanOrEqual(list[1].mtimeMs);
+    const [newest, oldest] = list;
+    if (!newest || !oldest) throw new Error("expected two backups");
+    expect(newest.mtimeMs).toBeGreaterThanOrEqual(oldest.mtimeMs);
     for (const b of list) {
       const fileName = b.path.split("/").pop();
       expect(fileName).toBeString();

@@ -1,25 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
 import { buildPullAuthHeaders, buildXRegistryAuth, deriveSecretKind } from "./registry-auth";
 
-function decodeHeader(header: string): {
-  username: string;
-  password: string;
-  serveraddress: string;
-} {
-  const value: unknown = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
-  if (
-    !isRecord(value) ||
-    typeof value.username !== "string" ||
-    typeof value.password !== "string" ||
-    typeof value.serveraddress !== "string"
-  ) {
-    throw new Error("invalid auth header");
-  }
-  return { username: value.username, password: value.password, serveraddress: value.serveraddress };
-}
+const RegistryAuthPayload = z.strictObject({
+  username: z.string(),
+  password: z.string(),
+  serveraddress: z.string(),
+});
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function decodeHeader(header: string | undefined): z.infer<typeof RegistryAuthPayload> {
+  if (header === undefined) throw new Error("missing X-Registry-Auth header");
+  const value: unknown = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+  return RegistryAuthPayload.parse(value);
 }
 
 describe("buildXRegistryAuth", () => {

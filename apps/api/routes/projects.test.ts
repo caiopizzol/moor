@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
 const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
@@ -20,8 +21,12 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
   return res;
 }
 
+const IdBody = z.object({ id: z.number() });
+const GithubUrlBody = z.object({ github_url: z.string().nullable() });
+const SourceCredBody = z.object({ id: z.number(), source_credential_id: z.number().nullable() });
+
 async function errorMessage(res: Response): Promise<string> {
-  return (await res.json<{ error: string }>()).error;
+  return z.object({ error: z.string() }).parse(await res.json()).error;
 }
 
 function insertProject(name: string, github_url: string | null): { id: number } {
@@ -110,15 +115,16 @@ describe("#30 project URL credential redaction", () => {
   test("GET /api/projects redacts credentials in the list", async () => {
     insertProject("a", CREDENTIALED);
     const res = await call("GET", "/api/projects");
-    const body = await res.json<Array<{ github_url: string | null }>>();
+    const body = z.array(GithubUrlBody).parse(await res.json());
     expect(body).toHaveLength(1);
-    expect(body[0].github_url).toBe(REDACTED);
+    const [first] = body;
+    expect(first?.github_url).toBe(REDACTED);
   });
 
   test("GET /api/projects/:id redacts the single record", async () => {
     const p = insertProject("a", CREDENTIALED);
     const res = await call("GET", `/api/projects/${p.id}`);
-    const body = await res.json<{ github_url: string | null }>();
+    const body = GithubUrlBody.parse(await res.json());
     expect(body.github_url).toBe(REDACTED);
   });
 
@@ -176,7 +182,7 @@ describe("#30 project URL credential redaction", () => {
   test("PUT response carries the redacted URL", async () => {
     const p = insertProject("a", CREDENTIALED);
     const res = await call("PUT", `/api/projects/${p.id}`, { branch: "develop" });
-    const body = await res.json<{ github_url: string | null }>();
+    const body = GithubUrlBody.parse(await res.json());
     expect(body.github_url).toBe(REDACTED);
     expect(storedUrl(p.id)).toBe(CREDENTIALED);
   });
@@ -187,7 +193,7 @@ describe("#30 project URL credential redaction", () => {
       github_url: CREDENTIALED,
     });
     expect(res.status).toBe(201);
-    const body = await res.json<{ id: number; github_url: string | null }>();
+    const body = GithubUrlBody.extend({ id: z.number() }).parse(await res.json());
     expect(body.github_url).toBe(REDACTED);
     expect(storedUrl(body.id)).toBe(CREDENTIALED);
   });
@@ -231,7 +237,9 @@ describe("#30 project URL credential redaction", () => {
       cpus: 0.5,
     });
     expect(res.status).toBe(201);
-    const body = await res.json<{ id: number; memory_limit_mb: number; cpus: number }>();
+    const body = z
+      .object({ id: z.number(), memory_limit_mb: z.number(), cpus: z.number() })
+      .parse(await res.json());
     expect(body.memory_limit_mb).toBe(256);
     expect(body.cpus).toBe(0.5);
   });
@@ -357,7 +365,7 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: credId,
       });
       expect(res.status).toBe(201);
-      const body = await res.json<{ id: number; source_credential_id: number | null }>();
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBe(credId);
       expect(storedSourceCredId(body.id)).toBe(credId);
     });
@@ -387,7 +395,7 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: null,
       });
       expect(res.status).toBe(201);
-      const body = await res.json<{ id: number; source_credential_id: number | null }>();
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBeNull();
     });
 
@@ -399,7 +407,7 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: credId,
       });
       expect(res.status).toBe(201);
-      const body = await res.json<{ id: number; source_credential_id: number | null }>();
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBeNull();
     });
 
@@ -410,7 +418,7 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: 99999,
       });
       expect(res.status).toBe(201);
-      const body = await res.json<{ id: number; source_credential_id: number | null }>();
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBeNull();
     });
 
@@ -428,7 +436,7 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: cred.id,
       });
       expect(res.status).toBe(201);
-      expect(storedSourceCredId((await res.json<{ id: number }>()).id)).toBe(cred.id);
+      expect(storedSourceCredId(IdBody.parse(await res.json()).id)).toBe(cred.id);
     });
   });
 
@@ -440,7 +448,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       const res = await call("PUT", `/api/projects/${id}`, { source_credential_id: null });
       expect(res.status).toBe(200);
@@ -455,7 +463,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: a,
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
       await call("PUT", `/api/projects/${id}`, { source_credential_id: b });
       expect(storedSourceCredId(id)).toBe(b);
     });
@@ -467,7 +475,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, { docker_image: "nginx:alpine" });
       const row = requireRow(
@@ -492,7 +500,7 @@ describe("#112 source_credential_id on projects", () => {
         name: "p1",
         docker_image: "nginx:alpine",
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, {
         github_url: "https://github.com/owner/repo",
@@ -506,7 +514,7 @@ describe("#112 source_credential_id on projects", () => {
         name: "p1",
         docker_image: "nginx:alpine",
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, {
         github_url: "https://github.com/owner/repo",
@@ -520,7 +528,7 @@ describe("#112 source_credential_id on projects", () => {
         name: "p1",
         github_url: "https://github.com/owner/repo",
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       const res = await call("PUT", `/api/projects/${id}`, { source_credential_id: 99999 });
       expect(res.status).toBe(400);
@@ -533,7 +541,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       const res = await call("PUT", `/api/projects/${id}`, {
         docker_image: "nginx:alpine",
@@ -550,7 +558,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, { branch: "develop" });
       expect(storedSourceCredId(id)).toBe(credId);
@@ -565,10 +573,12 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
 
       const res = await call("GET", `/api/projects/${id}`);
-      const body = await res.json<{ source_credential_id: number | null }>();
+      const body = z
+        .object({ source_credential_id: z.number().nullable() })
+        .parse(await res.json());
       expect(body.source_credential_id).toBe(credId);
     });
 
@@ -581,8 +591,11 @@ describe("#112 source_credential_id on projects", () => {
       });
 
       const res = await call("GET", "/api/projects");
-      const body = await res.json<Array<{ source_credential_id: number | null }>>();
-      expect(body[0].source_credential_id).toBe(credId);
+      const body = z
+        .array(z.object({ source_credential_id: z.number().nullable() }))
+        .parse(await res.json());
+      const [first] = body;
+      expect(first?.source_credential_id).toBe(credId);
     });
   });
 });
@@ -614,11 +627,13 @@ describe("command/entrypoint override on projects", () => {
       entrypoint: ["/bin/tini", "--"],
     });
     expect(res.status).toBe(201);
-    const body = await res.json<{
-      id: number;
-      command: string[] | null;
-      entrypoint: string[] | null;
-    }>();
+    const body = z
+      .object({
+        id: z.number(),
+        command: z.array(z.string()).nullable(),
+        entrypoint: z.array(z.string()).nullable(),
+      })
+      .parse(await res.json());
     expect(body.command).toEqual(["tunnel", "run"]);
     expect(body.entrypoint).toEqual(["/bin/tini", "--"]);
 
@@ -630,7 +645,9 @@ describe("command/entrypoint override on projects", () => {
       name: "plain",
       docker_image: "nginx:alpine",
     });
-    const body = await res.json<{ id: number; command: unknown; entrypoint: unknown }>();
+    const body = z
+      .object({ id: z.number(), command: z.unknown(), entrypoint: z.unknown() })
+      .parse(await res.json());
     expect(body.command).toBeNull();
     expect(body.entrypoint).toBeNull();
     expect(storedRaw(body.id).command).toBeNull();
@@ -651,7 +668,7 @@ describe("command/entrypoint override on projects", () => {
       name: "p",
       docker_image: "nginx:alpine",
     });
-    const { id } = await created.json<{ id: number }>();
+    const { id } = IdBody.parse(await created.json());
 
     await call("PUT", `/api/projects/${id}`, { command: ["serve", "--port", "8080"] });
     expect(storedRaw(id).command).toBe('["serve","--port","8080"]');
@@ -670,7 +687,7 @@ describe("command/entrypoint override on projects", () => {
       docker_image: "nginx:alpine",
       command: ["keep", "me"],
     });
-    const { id } = await created.json<{ id: number }>();
+    const { id } = IdBody.parse(await created.json());
     await call("PUT", `/api/projects/${id}`, { branch: "develop" });
     expect(storedRaw(id).command).toBe('["keep","me"]');
   });

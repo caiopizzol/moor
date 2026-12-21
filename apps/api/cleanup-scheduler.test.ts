@@ -1,7 +1,8 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 
+const cleanup = await import("./cleanup");
 const { _setCycleRunningForTest, parseIntervalHours, runScheduledCleanup } =
   await import("./cleanup-scheduler");
 
@@ -42,11 +43,33 @@ describe("#59 parseIntervalHours — env-driven, off by default", () => {
 });
 
 describe("#59 runScheduledCleanup overlap guard", () => {
+  afterEach(() => {
+    mock.restore();
+    _setCycleRunningForTest(false);
+  });
+
   test("skips when a previous cycle is still running — never overlaps", async () => {
+    const plan = spyOn(cleanup, "planCleanup").mockResolvedValue({
+      candidates: [],
+      total_reclaimable_bytes: 0,
+    });
     _setCycleRunningForTest(true);
 
     await runScheduledCleanup();
+
+    expect(plan).not.toHaveBeenCalled();
+  });
+
+  test("runs a cleanup plan when no previous cycle is running", async () => {
+    const plan = spyOn(cleanup, "planCleanup").mockResolvedValue({
+      candidates: [],
+      total_reclaimable_bytes: 0,
+    });
     _setCycleRunningForTest(false);
-    expect(true).toBe(true);
+
+    await runScheduledCleanup();
+
+    expect(plan).toHaveBeenCalledTimes(1);
+    expect(plan).toHaveBeenCalledWith(["dangling_image"]);
   });
 });

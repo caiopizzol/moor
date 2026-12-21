@@ -197,8 +197,7 @@ describe("#80 PR #1 hasInProgressAudit / listAudit", () => {
     ];
     const all = listAudit();
     expect(all.length).toBe(3);
-    expect(all[0].id).toBe(ids[2]);
-    expect(all[2].id).toBe(ids[0]);
+    expect(all.map((row) => row.id)).toEqual([...ids].reverse());
     expect(listAudit(2).length).toBe(2);
   });
 });

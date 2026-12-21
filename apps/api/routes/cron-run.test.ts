@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { activeRuns, startCron, stopCronRun, interruptActiveRuns } = await import("../cron");
 const { default: db, requireRow } = await import("../db");
@@ -91,8 +92,8 @@ test("cron cancellation preserves kill outcomes and shares concurrent stop attem
     const [response, duplicate] = await Promise.all([first, second]);
     await handle.completion;
     expect(response?.status).toBe(scenario === "clean" ? 200 : 409);
-    const body = await response?.json<{ live_remaining?: number }>();
-    if (!body) throw new Error("expected stop response body");
+    if (!response) throw new Error("expected stop response");
+    const body = await response.json();
     expect(await duplicate?.json()).toEqual(body);
     expect(body).toMatchObject({
       ok: scenario === "clean",
@@ -113,7 +114,7 @@ test("cron cancellation preserves kill outcomes and shares concurrent stop attem
       scenario === "clean" ? "Stopped by user" : "process state unknown",
     );
     if (scenario.includes("survivors")) {
-      expect(body.live_remaining).toBe(2);
+      expect(body).toMatchObject({ live_remaining: 2 });
       expect(row.stderr).toContain("2 known survivor(s)");
     }
     expect(activeRuns.has(handle.runId)).toBe(false);
@@ -151,16 +152,20 @@ test("manual cron acceptance returns distinct tracked IDs before execution compl
         },
       });
       expect(response?.status).toBe(200);
-      const body = await response?.json<{ ok: boolean; run_id: number }>();
-      if (!body) throw new Error("expected cron response body");
-      expect(body).toEqual({ ok: true, run_id: pending[index].id });
+      if (!response) throw new Error("expected cron response");
+      const raw = await response.json();
+      const body = z.object({ ok: z.boolean(), run_id: z.number() }).parse(raw);
+      const tracked = pending[index];
+      if (!tracked) throw new Error(`startCron was not called for request ${index}`);
+      expect(raw).toEqual({ ok: true, run_id: tracked.id });
       expect(body.run_id).toBeGreaterThan(0);
       expect(activeRuns.has(body.run_id)).toBe(true);
       expect(
         db.query("SELECT cron_id, project_id, finished_at FROM runs WHERE id = ?").get(body.run_id),
       ).toEqual({ cron_id: cron.id, project_id: cron.project_id, finished_at: null });
     }
-    expect(pending[0].id).not.toBe(pending[1].id);
+    expect(pending).toHaveLength(2);
+    expect(new Set(pending.map((item) => item.id)).size).toBe(2);
   } finally {
     for (const item of pending) item.finish();
     await Promise.all(pending.map((item) => item.completion));

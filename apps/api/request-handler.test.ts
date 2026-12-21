@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test, spyOn } from "
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("./db");
 const { handleRequest } = await import("./request-handler");
@@ -16,6 +17,8 @@ const server = {
     return true;
   },
 };
+
+const TokenBody = z.object({ token: z.string() });
 
 function completeSetup(): void {
   db.query("INSERT INTO auth (id, password_hash) VALUES (1, 'unused-by-these-tests')").run();
@@ -156,7 +159,7 @@ describe("CLI password sessions", () => {
     expect(res?.status).toBe(200);
     expect(res?.headers.get("cache-control")).toBe("no-store");
     expect(res?.headers.has("set-cookie")).toBe(false);
-    const { token } = await requireResponse(res).json<{ token: string }>();
+    const { token } = TokenBody.parse(await requireResponse(res).json());
     const row = requireRow(
       db
         .query<{ created_at: string; expires_at: string }, import("bun:sqlite").SQLQueryBindings[]>(
@@ -166,7 +169,7 @@ describe("CLI password sessions", () => {
     );
     expect(Date.parse(row.expires_at) - Date.parse(row.created_at)).toBe(30 * 24 * 3600_000);
     const other = await login();
-    const otherToken = (await requireResponse(other).json<{ token: string }>()).token;
+    const { token: otherToken } = TokenBody.parse(await requireResponse(other).json());
     const headers = { Authorization: `bEaReR ${token}` };
     expect((await request("/api/server/drain", { headers }))?.status).toBe(200);
     expect((await request("/api/auth/logout", { method: "POST", headers }))?.status).toBe(200);
@@ -215,7 +218,7 @@ describe("CLI password sessions", () => {
 
   test("password reset revokes CLI sessions", async () => {
     const res = await login();
-    const { token } = await requireResponse(res).json<{ token: string }>();
+    const { token } = TokenBody.parse(await requireResponse(res).json());
     const { checkPasswordReset } = await import("./auth");
     const previous = process.env.MOOR_RESET_PASSWORD;
     try {

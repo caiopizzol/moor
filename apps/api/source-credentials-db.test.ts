@@ -147,9 +147,7 @@ describe("source_credentials DB layer", () => {
         secret: "glpat_x",
       });
       const rows = listCredentialsByHostname("github.com");
-      expect(rows).toHaveLength(2);
-      expect(rows[0].label).toBe("personal");
-      expect(rows[1].label).toBe("work");
+      expect(rows.map((row) => row.label)).toEqual(["personal", "work"]);
     });
 
     test("listCredentialsByHostname normalizes the lookup", () => {

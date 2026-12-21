@@ -57,6 +57,7 @@ describe("writeProjectSample", () => {
     const id = makeProject("p1", "cid-1");
     writeProjectSample(id, "cid-1", { ok: true, payload: RUNNING_PAYLOAD });
     const [s] = samples(id);
+    if (!s) throw new Error("expected a running sample");
     expect(s.status).toBe("running");
     expect(s.cpu_total_ns).toBe(1_000_000);
     expect(s.cpu_system_ns).toBe(50_000_000);
@@ -73,6 +74,7 @@ describe("writeProjectSample", () => {
     const id = makeProject("p1", "cid-1");
     writeProjectSample(id, "cid-1", { ok: false, status: "stopped" });
     const [s] = samples(id);
+    if (!s) throw new Error("expected a stopped sample");
     expect(s.status).toBe("stopped");
     expect(s.cpu_total_ns).toBeNull();
     expect(s.mem_bytes).toBeNull();
@@ -93,9 +95,9 @@ describe("sampleOnce", () => {
     await sampleOnce(fetcher);
 
     expect(samples(a)).toHaveLength(1);
-    expect(samples(a)[0].status).toBe("running");
+    expect(samples(a)[0]).toMatchObject({ status: "running" });
     expect(samples(b)).toHaveLength(1);
-    expect(samples(b)[0].status).toBe("missing");
+    expect(samples(b)[0]).toMatchObject({ status: "missing" });
   });
 });
 

@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("./db");
 const {
@@ -219,14 +220,16 @@ describe("#79 requireNotDraining guard", () => {
     enableDrain({ reason: "upgrading to 0.34", ttl_minutes: 30 });
     const res = requireNotDraining();
     expect(res).not.toBeNull();
-    expect(res?.status).toBe(503);
-    const body = await res?.json<{
-      error: string;
-      reason: string | null;
-      expires_at: string | null;
-      hint: string;
-    }>();
-    if (!body) throw new Error("expected drain response body");
+    if (!res) throw new Error("expected drain response");
+    expect(res.status).toBe(503);
+    const body = z
+      .object({
+        error: z.string(),
+        reason: z.string().nullable(),
+        expires_at: z.string().nullable(),
+        hint: z.string(),
+      })
+      .parse(await res.json());
     expect(body.error).toBe("moor is draining");
     expect(body.reason).toBe("upgrading to 0.34");
     expect(body.expires_at).not.toBeNull();

@@ -77,13 +77,15 @@ describe("POST /api/deploy", () => {
     expect(response?.headers.get("content-type")).toContain("text/event-stream");
     if (!response) throw new Error("missing response");
     const body = await responseText(response);
+    expect(runCalls).toHaveLength(1);
+    const [runCall] = runCalls;
+    if (!runCall) throw new Error("expected one runProject call");
     expect(body).toContain(
-      `event: deploy\ndata: {"action":"created","project_id":${runCalls[0].project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
+      `event: deploy\ndata: {"action":"created","project_id":${runCall.project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
     );
     expect(body).toContain('event: log\ndata: "pull complete\\n"');
-    expect(runCalls).toHaveLength(1);
-    expect(runCalls[0].noCache).toBe(false);
-    expect(runCalls[0].project.docker_image).toBe("nginx:alpine");
+    expect(runCall.noCache).toBe(false);
+    expect(runCall.project.docker_image).toBe("nginx:alpine");
 
     const env = requireRow(
       db
@@ -132,7 +134,7 @@ describe("POST /api/deploy", () => {
       run: false,
     });
     expect(badSource.status).toBe(400);
-    expect(await badSource.json<{ error: string }>()).toEqual({
+    expect(await badSource.json()).toEqual({
       error:
         'github_url must point to /owner/repo (with optional .git); got "/owner/repo/tree/main"',
     });
@@ -537,7 +539,7 @@ describe("POST /api/deploy", () => {
       update_existing: true,
     });
     expect(conflict.status).toBe(409);
-    expect(await conflict.json<{ error: string }>()).toEqual({
+    expect(await conflict.json()).toEqual({
       error:
         '[volumes] conflict adding data: existing target "/data" differs from requested "/other". moor_deploy does not change mount targets; use moor_volume_remove + moor_volume_add explicitly.',
     });

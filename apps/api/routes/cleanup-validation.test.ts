@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 import type { CleanupScope, ExecuteCandidate } from "../cleanup";
 
 const { handleCleanup } = await import("./cleanup");
@@ -44,7 +45,8 @@ test("cleanup rejects malformed and nonobject bodies before any operation", asyn
     for (const body of [" ", "{", "[]", "42", "true", '"text"']) {
       const response = await request(verb, body);
       expect(response.status).toBe(400);
-      expect(typeof (await response.json<{ error?: unknown }>()).error).toBe("string");
+      const parsed = z.object({ error: z.unknown() }).parse(await response.json());
+      expect(typeof parsed.error).toBe("string");
     }
   }
   expect(planned).toEqual([]);

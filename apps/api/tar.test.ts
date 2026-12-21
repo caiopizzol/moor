@@ -13,7 +13,9 @@ function checksumValid(header: Uint8Array): boolean {
   const stored = Number.parseInt(field(header, 148, 8), 8);
   let sum = 0;
   for (let i = 0; i < BLOCK; i++) {
-    sum += i >= 148 && i < 156 ? 0x20 : header[i];
+    const byte = header[i];
+    if (byte === undefined) throw new Error("tar header is shorter than one block");
+    sum += i >= 148 && i < 156 ? 0x20 : byte;
   }
   return sum === stored;
 }

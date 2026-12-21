@@ -1,12 +1,13 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
 const { handleExec } = await import("./exec");
 
 async function errorMessage(res: Response): Promise<string> {
-  return (await res.json<{ error: string }>()).error;
+  return z.object({ error: z.string() }).parse(await res.json()).error;
 }
 
 async function call(method: string, path: string, body?: unknown): Promise<Response> {

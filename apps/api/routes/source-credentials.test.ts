@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 import type { LsRemoteRequest, LsRemoteRunResult } from "../git-ls-remote";
 
@@ -18,6 +19,10 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
   if (!res) throw new Error(`handler returned null for ${method} ${path}`);
   return res;
 }
+
+const IdBody = z.object({ id: z.number() });
+const ErrorBody = z.object({ error: z.string() });
+const CodeBody = z.object({ code: z.string() });
 
 function insertProject(name: string, source_credential_id: number | null = null): { id: number } {
   return requireRow(
@@ -44,18 +49,21 @@ describe("/api/server/source-credentials", () => {
         secret: "github_pat_11ABCDEFG_secretmaterial",
       });
       expect(res.status).toBe(201);
-      const body = await res.json<{
-        hostname: string;
-        label: string;
-        username: string;
-        secret: { configured: true; kind: string };
-        state: string;
-      }>();
+      const raw = await res.json();
+      const body = z
+        .object({
+          hostname: z.string(),
+          label: z.string(),
+          username: z.string(),
+          secret: z.unknown(),
+          state: z.string(),
+        })
+        .parse(raw);
       expect(body.hostname).toBe("github.com");
       expect(body.label).toBe("personal");
       expect(body.secret).toEqual({ configured: true, kind: "github_fine_grained_pat" });
       expect(body.state).toBe("active");
-      expect(JSON.stringify(body).includes("secretmaterial")).toBe(false);
+      expect(JSON.stringify(raw).includes("secretmaterial")).toBe(false);
     });
 
     test("normalizes hostname casing and trims label", async () => {
@@ -65,7 +73,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_x",
       });
-      const body = await res.json<{ hostname: string; label: string }>();
+      const body = z.object({ hostname: z.string(), label: z.string() }).parse(await res.json());
       expect(body.hostname).toBe("github.com");
       expect(body.label).toBe("spaced");
     });
@@ -90,7 +98,7 @@ describe("/api/server/source-credentials", () => {
         auth_type: "https_token",
       });
       expect(res.status).toBe(400);
-      const body = await res.json<{ error: string }>();
+      const body = ErrorBody.parse(await res.json());
       expect(body.error).toMatch(/auth_type/);
     });
 
@@ -103,7 +111,7 @@ describe("/api/server/source-credentials", () => {
         public_key: "ssh-ed25519 AAA test@host",
       });
       expect(res.status).toBe(400);
-      const body = await res.json<{ error: string }>();
+      const body = ErrorBody.parse(await res.json());
       expect(body.error).toMatch(/public_key/);
     });
 
@@ -114,7 +122,7 @@ describe("/api/server/source-credentials", () => {
         secret: "ghp_x",
       });
       expect(res.status).toBe(400);
-      const body = await res.json<{ error: string }>();
+      const body = ErrorBody.parse(await res.json());
       expect(body.error).toMatch(/username/);
     });
 
@@ -188,7 +196,7 @@ describe("/api/server/source-credentials", () => {
     test("empty list returns rows:[]", async () => {
       const res = await call("GET", "/api/server/source-credentials");
       expect(res.status).toBe(200);
-      const body = await res.json<{ rows: unknown[] }>();
+      const body = z.object({ rows: z.array(z.unknown()) }).parse(await res.json());
       expect(body.rows).toEqual([]);
     });
 
@@ -200,9 +208,10 @@ describe("/api/server/source-credentials", () => {
         secret: "ghp_thisistheraw",
       });
       const res = await call("GET", "/api/server/source-credentials");
-      const body = await res.json<{ rows: Array<{ secret: unknown }> }>();
+      const raw = await res.json();
+      const body = z.object({ rows: z.array(z.object({ secret: z.unknown() })) }).parse(raw);
       expect(body.rows).toHaveLength(1);
-      expect(JSON.stringify(body).includes("thisistheraw")).toBe(false);
+      expect(JSON.stringify(raw).includes("thisistheraw")).toBe(false);
     });
 
     test("get by id returns metadata; 404 on missing", async () => {
@@ -212,7 +221,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_a",
       });
-      const id = (await created.json<{ id: number }>()).id;
+      const { id } = IdBody.parse(await created.json());
       const res = await call("GET", `/api/server/source-credentials/${id}`);
       expect(res.status).toBe(200);
       const miss = await call("GET", "/api/server/source-credentials/99999");
@@ -228,7 +237,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_old",
       });
-      return (await r.json<{ id: number }>()).id;
+      return IdBody.parse(await r.json()).id;
     }
 
     test("rotates secret, kind updates", async () => {
@@ -237,7 +246,7 @@ describe("/api/server/source-credentials", () => {
         secret: "github_pat_11NEW",
       });
       expect(res.status).toBe(200);
-      const body = await res.json<{ secret: { kind: string } }>();
+      const body = z.object({ secret: z.object({ kind: z.string() }) }).parse(await res.json());
       expect(body.secret.kind).toBe("github_fine_grained_pat");
     });
 
@@ -279,7 +288,9 @@ describe("/api/server/source-credentials", () => {
         expires_at: "2026-12-31",
       });
       expect(res.status).toBe(200);
-      const body = await res.json<{ label: string; username: string; expires_at: string }>();
+      const body = z
+        .object({ label: z.string(), username: z.string(), expires_at: z.string() })
+        .parse(await res.json());
       expect(body.label).toBe("renamed");
       expect(body.username).toBe("bob");
       expect(body.expires_at).toBe("2026-12-31");
@@ -299,7 +310,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "ghp_a",
       });
-      return (await r.json<{ id: number }>()).id;
+      return IdBody.parse(await r.json()).id;
     }
 
     test("delete without confirm_label → 400", async () => {
@@ -334,7 +345,9 @@ describe("/api/server/source-credentials", () => {
         `/api/server/source-credentials/${id}?confirm_label=personal`,
       );
       expect(res.status).toBe(409);
-      const body = await res.json<{ error: string; projects: string[] }>();
+      const body = z
+        .object({ error: z.string(), projects: z.array(z.string()) })
+        .parse(await res.json());
       expect(body.error).toBe("credential_in_use");
       expect(body.projects.sort()).toEqual(["my-app", "other-app"]);
     });
@@ -360,7 +373,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "not-a-url",
       });
       expect(res.status).toBe(400);
-      const body = await res.json<{ code: string }>();
+      const body = CodeBody.parse(await res.json());
       expect(body.code).toBe("invalid_url");
     });
 
@@ -380,7 +393,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/public-repo",
       });
       expect(res.status).toBe(200);
-      const body = await res.json<{ default_branch: string }>();
+      const body = z.object({ default_branch: z.string() }).parse(await res.json());
       expect(body.default_branch).toBe("main");
     });
 
@@ -395,7 +408,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/private-repo",
       });
       expect(res.status).toBe(401);
-      const body = await res.json<{ code: string; hostname: string }>();
+      const body = z.object({ code: z.string(), hostname: z.string() }).parse(await res.json());
       expect(body.code).toBe("source_credential_required");
     });
 
@@ -422,7 +435,7 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/private-repo",
       });
       expect(res.status).toBe(200);
-      const body = await res.json<{ auto_selected_credential_id: number }>();
+      const body = z.object({ auto_selected_credential_id: z.unknown() }).parse(await res.json());
       expect(typeof body.auto_selected_credential_id).toBe("number");
     });
 
@@ -449,12 +462,11 @@ describe("/api/server/source-credentials", () => {
         github_url: "https://github.com/owner/private-repo",
       });
       expect(res.status).toBe(409);
-      const body = await res.json<{ code: string; candidates: Array<{ label: string }> }>();
+      const body = z
+        .object({ code: z.string(), candidates: z.array(z.object({ label: z.string() })) })
+        .parse(await res.json());
       expect(body.code).toBe("source_credential_ambiguous");
-      expect(body.candidates.map((c: { label: string }) => c.label).sort()).toEqual([
-        "personal",
-        "work",
-      ]);
+      expect(body.candidates.map((c) => c.label).sort()).toEqual(["personal", "work"]);
     });
 
     test("explicit credential_id missing → 404", async () => {
@@ -467,12 +479,14 @@ describe("/api/server/source-credentials", () => {
     });
 
     test("auth failed with explicit credential → 401 clone_auth_failed", async () => {
-      const _created = await call("POST", "/api/server/source-credentials", {
+      const created = await call("POST", "/api/server/source-credentials", {
         hostname: "github.com",
         label: "x",
         username: "u",
         secret: "ghp_a",
       });
+      expect(created.status).toBe(201);
+      const { id } = IdBody.parse(await created.json());
       installRunner(() => ({
         exitCode: 128,
         stdout: "",
@@ -481,9 +495,10 @@ describe("/api/server/source-credentials", () => {
       }));
       const res = await call("POST", "/api/server/source-credentials/check", {
         github_url: "https://github.com/owner/r",
+        source_credential_id: id,
       });
       expect(res.status).toBe(401);
-      const body = await res.json<{ code: string }>();
+      const body = CodeBody.parse(await res.json());
       expect(body.code).toBe("clone_auth_failed");
     });
 
@@ -494,7 +509,7 @@ describe("/api/server/source-credentials", () => {
         username: "u",
         secret: "glpat_a",
       });
-      const { id } = await created.json<{ id: number }>();
+      const { id } = IdBody.parse(await created.json());
       installRunner(() => ({
         exitCode: 0,
         stdout: "ref: refs/heads/main\tHEAD\nabc1234567890abc1234567890abc1234567890a\tHEAD\n",
@@ -506,23 +521,27 @@ describe("/api/server/source-credentials", () => {
         source_credential_id: id,
       });
       expect(res.status).toBe(400);
-      const body = await res.json<{ code: string }>();
+      const body = CodeBody.parse(await res.json());
       expect(body.code).toBe("credential_host_mismatch");
     });
 
     test("branch_not_found → 404", async () => {
-      const _created = await call("POST", "/api/server/source-credentials", {
+      const created = await call("POST", "/api/server/source-credentials", {
         hostname: "github.com",
         label: "x",
+        username: "u",
         secret: "ghp_a",
       });
+      expect(created.status).toBe(201);
+      const { id } = IdBody.parse(await created.json());
       installRunner(() => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }));
       const res = await call("POST", "/api/server/source-credentials/check", {
         github_url: "https://github.com/owner/r",
         branch: "missing-branch",
+        source_credential_id: id,
       });
       expect(res.status).toBe(404);
-      const body = await res.json<{ code: string; branch: string }>();
+      const body = z.object({ code: z.string(), branch: z.string() }).parse(await res.json());
       expect(body.code).toBe("branch_not_found");
     });
 

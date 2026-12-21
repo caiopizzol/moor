@@ -80,10 +80,10 @@ describe("registry_credentials DB layer", () => {
     createCredential({ hostname: "docker.io", username: "bob", secret: "hunter2" });
     const rows = listCredentials();
     expect(rows).toHaveLength(2);
-    expect(rows[0].hostname).toBe("docker.io");
-    expect(rows[0].secret).toEqual({ configured: true, kind: "unknown" });
-    expect(rows[1].hostname).toBe("ghcr.io");
-    expect(rows[1].secret).toEqual({ configured: true, kind: "github_classic_pat" });
+    expect(rows.map(({ hostname, secret }) => ({ hostname, secret }))).toEqual([
+      { hostname: "docker.io", secret: { configured: true, kind: "unknown" } },
+      { hostname: "ghcr.io", secret: { configured: true, kind: "github_classic_pat" } },
+    ]);
 
     for (const row of rows) {
       expect(typeof row.secret).toBe("object");

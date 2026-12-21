@@ -32,8 +32,7 @@ describe("deriveHistory — CPU", () => {
       sample({ sampled_at_ms: 60_000, cpu_total_ns: 105, cpu_system_ns: 1010, online_cpus: 1 }),
     ];
     const { samples: d } = deriveHistory(samples, []);
-    expect(d[0].cpu_percent).toBeNull();
-    expect(d[1].cpu_percent).toBe(50);
+    expect(d).toMatchObject([{ cpu_percent: null }, { cpu_percent: 50 }]);
   });
 
   test("first sample and post-reset yield null CPU, not a spike", () => {
@@ -55,8 +54,7 @@ describe("deriveHistory — CPU", () => {
       }),
     ];
     const { samples: d } = deriveHistory(samples, []);
-    expect(d[0].cpu_percent).toBeNull();
-    expect(d[1].cpu_percent).toBeNull();
+    expect(d).toMatchObject([{ cpu_percent: null }, { cpu_percent: null }]);
   });
 });
 
@@ -67,8 +65,7 @@ describe("deriveHistory — rates and resets", () => {
       sample({ sampled_at_ms: 10_000, net_rx_bytes: 3000, blk_read_bytes: 1500 }),
     ];
     const { samples: d } = deriveHistory(samples, []);
-    expect(d[1].net_rx_rate).toBe(200);
-    expect(d[1].blk_read_rate).toBe(100);
+    expect(d).toMatchObject([{}, { net_rx_rate: 200, blk_read_rate: 100 }]);
   });
 
   test("counter going backwards (reset) -> null rate, not negative", () => {
@@ -77,7 +74,7 @@ describe("deriveHistory — rates and resets", () => {
       sample({ sampled_at_ms: 10_000, container_id: "c1", net_rx_bytes: 100 }),
     ];
     const { samples: d } = deriveHistory(samples, []);
-    expect(d[1].net_rx_rate).toBeNull();
+    expect(d).toMatchObject([{}, { net_rx_rate: null }]);
   });
 
   test("not-running sample carries null metrics (honest gap)", () => {
@@ -86,8 +83,7 @@ describe("deriveHistory — rates and resets", () => {
       sample({ sampled_at_ms: 60_000, status: "stopped", mem_bytes: null }),
     ];
     const { samples: d } = deriveHistory(samples, []);
-    expect(d[1].mem_bytes).toBeNull();
-    expect(d[1].cpu_percent).toBeNull();
+    expect(d).toMatchObject([{}, { mem_bytes: null, cpu_percent: null }]);
   });
 });
 

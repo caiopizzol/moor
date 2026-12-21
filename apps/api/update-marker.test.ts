@@ -380,7 +380,7 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     _setPollRunningForTest(false);
     const results2 = await runScheduledIngest(markerDir);
     expect(results2.length).toBe(1);
-    expect(results2[0].kind).toBe("ingested");
+    expect(results2[0]).toMatchObject({ kind: "ingested" });
   });
 });
 

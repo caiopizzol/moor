@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 import type { ApplyError, ApplyInput, ApplyResult } from "../update-apply";
 
 const { handleUpdateApply } = await import("./server");
@@ -29,7 +30,8 @@ test("update apply rejects malformed and nonobject bodies before orchestration",
   for (const body of ["{", " ", "null", "[]", "42", "true", '"text"']) {
     const response = await request(body);
     expect(response.status).toBe(400);
-    expect(typeof (await response.json<{ error?: unknown }>()).error).toBe("string");
+    const parsed = z.object({ error: z.unknown() }).parse(await response.json());
+    expect(typeof parsed.error).toBe("string");
   }
   expect(calls).toEqual([]);
 });

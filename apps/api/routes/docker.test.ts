@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
 const { handleDocker } = await import("./docker");
@@ -17,7 +18,7 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 async function errorMessage(res: Response): Promise<string> {
-  return (await res.json<{ error: string }>()).error;
+  return z.object({ error: z.string() }).parse(await res.json()).error;
 }
 
 function insertProject(name: string): { id: number } {
@@ -252,8 +253,7 @@ describe("#74 GET /api/projects/:id/logs — end-to-end no_container path", () =
     );
     const res = await call("GET", `/api/projects/${p.id}/logs`);
     expect(res.status).toBe(200);
-    const body = await res.json<{ logs: string; lastTimestamp: number; state: string }>();
-    expect(body).toEqual({ logs: "", lastTimestamp: 0, state: "no_container" });
+    expect(await res.json()).toEqual({ logs: "", lastTimestamp: 0, state: "no_container" });
   });
 });
 
@@ -312,7 +312,7 @@ describe("#112 build path credential resolution", () => {
     const pId = makeGithubProject("p1", wrongHost);
     const res = await call("POST", `/api/projects/${pId}/build`);
     expect(res.status).toBe(400);
-    const body = await res.json<{ code: string }>();
+    const body = z.object({ code: z.string() }).parse(await res.json());
     expect(body.code).toBe("credential_host_mismatch");
 
     expect(statusOf(pId)).toBe("stopped");
@@ -334,7 +334,7 @@ describe("#112 build path credential resolution", () => {
     const pId = makeGithubProject("p2", dead);
     const res = await call("POST", `/api/projects/${pId}/build`);
     expect(res.status).toBe(400);
-    const body = await res.json<{ code: string; state: string }>();
+    const body = z.object({ code: z.string(), state: z.string() }).parse(await res.json());
     expect(body.code).toBe("credential_not_active");
     expect(body.state).toBe("failed");
     expect(statusOf(pId)).toBe("stopped");
@@ -345,7 +345,7 @@ describe("#112 build path credential resolution", () => {
     const pId = makeGithubProject("p-run-host", wrongHost);
     const res = await call("POST", `/api/projects/${pId}/run`);
     expect(res.status).toBe(400);
-    const body = await res.json<{ code: string }>();
+    const body = z.object({ code: z.string() }).parse(await res.json());
     expect(body.code).toBe("credential_host_mismatch");
     expect(statusOf(pId)).toBe("stopped");
   });
@@ -361,7 +361,9 @@ describe("#112 build path credential resolution", () => {
       const pId = makeGithubProject(`p-${name}`, wrongHost, githubUrl);
       const res = await call("POST", `/api/projects/${pId}/build`);
       expect(res.status).toBe(400);
-      const body = await res.json<{ code: string; request_hostname: string }>();
+      const body = z
+        .object({ code: z.string(), request_hostname: z.string() })
+        .parse(await res.json());
       expect(body.code).toBe("credential_host_mismatch");
       expect(body.request_hostname).toBe(requestHostname);
       expect(statusOf(pId)).toBe("stopped");
@@ -416,7 +418,7 @@ describe("#112 build path credential resolution", () => {
     const res = await call("POST", `/api/projects/${pId}/build`);
 
     expect(res.status).toBe(400);
-    const body = await res.json<{ code: string }>();
+    const body = z.object({ code: z.string() }).parse(await res.json());
     expect(body.code).toBe("invalid_url");
     expect(statusOf(pId)).toBe("stopped");
   });
@@ -429,7 +431,7 @@ describe("#119 build-failure classification (pure helpers)", () => {
       const res = buildErrorResponse(msg);
       expect(res.status).toBe(401);
       expect(res.headers.get("content-type") || "").toContain("application/json");
-      const body = await res.json<{ code: string; message: string }>();
+      const body = z.object({ code: z.string(), message: z.string() }).parse(await res.json());
       expect(body.code).toBe("source_credential_required");
       expect(body.message).toBe(msg);
     });
@@ -452,26 +454,19 @@ describe("#119 build-failure classification (pure helpers)", () => {
     test("auth-shaped error → structured-error event THEN legacy error event", () => {
       const msg = "fatal: could not read Username for 'https://github.com'";
       const events = buildErrorEvents(msg);
-      expect(events).toHaveLength(2);
-      expect(events[0].event).toBe("structured-error");
-      if (events[0].event === "structured-error") {
-        expect(events[0].data.code).toBe("source_credential_required");
-        expect(events[0].data.message).toBe(msg);
-      }
-      expect(events[1].event).toBe("error");
-      if (events[1].event === "error") {
-        expect(events[1].data).toBe(msg);
-      }
+      expect(events).toEqual([
+        {
+          event: "structured-error",
+          data: { code: "source_credential_required", message: msg },
+        },
+        { event: "error", data: msg },
+      ]);
     });
 
     test("unclassified error → only the legacy error event (no structured-error)", () => {
       const msg = "npm ERR! some random failure";
       const events = buildErrorEvents(msg);
-      expect(events).toHaveLength(1);
-      expect(events[0].event).toBe("error");
-      if (events[0].event === "error") {
-        expect(events[0].data).toBe(msg);
-      }
+      expect(events).toEqual([{ event: "error", data: msg }]);
     });
 
     test("structured-error precedes error so legacy consumers still terminate", () => {

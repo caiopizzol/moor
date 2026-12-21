@@ -15,6 +15,16 @@ const { classifyBuildError } = await import("./build-error-classifier");
 const { default: db } = await import("./db");
 const { createCredential } = await import("./registry-credentials-db");
 
+async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw new Error(`expected an Error rejection, got ${String(error)}`, { cause: error });
+  }
+  throw new Error("expected promise to reject");
+}
+
 type DockerCall = {
   path: string;
   method: string;
@@ -123,14 +133,16 @@ describe("buildImageStreaming", () => {
       "plain text\n",
     ]);
     expect(calls).toHaveLength(1);
-    const url = new URL(`http://localhost${calls[0].path}`);
+    const [buildCall] = calls;
+    if (!buildCall) throw new Error("expected a build call");
+    const url = new URL(`http://localhost${buildCall.path}`);
     expect(url.pathname).toBe("/v1.44/build");
     expect(url.searchParams.get("remote")).toBe("https://github.com/acme/app.git#main");
     expect(url.searchParams.get("dockerfile")).toBe("Dockerfile.prod");
     expect(url.searchParams.get("t")).toBe("moor/app:latest");
     expect(url.searchParams.get("nocache")).toBe("true");
-    expect(calls[0].method).toBe("POST");
-    expect(calls[0].timeout).toBe(1_800_000);
+    expect(buildCall.method).toBe("POST");
+    expect(buildCall.timeout).toBe(1_800_000);
   });
 
   test("redacts Docker error frames while preserving build-error classification", async () => {
@@ -221,14 +233,15 @@ describe("pullImageStreaming", () => {
     };
     const lines: string[] = [];
 
-    expect(
+    const error = await rejectionOf(
       pullImageStreaming(
         "ghcr.io/acme/missing:latest",
         (line) => lines.push(line),
         undefined,
         fetchImpl,
       ),
-    ).rejects.toThrow("ERROR: manifest unknown");
+    );
+    expect(error.message).toContain("ERROR: manifest unknown");
     expect(lines).toEqual(["ERROR: manifest unknown\n"]);
   });
 });
@@ -300,7 +313,9 @@ describe("container create body and file injection", () => {
     expect(archiveIdx).toBeGreaterThan(createIdx);
     expect(startIdx).toBeGreaterThan(archiveIdx);
 
-    const createBody = parseJsonBody(calls[createIdx].body);
+    const createCall = calls[createIdx];
+    if (!createCall) throw new Error("expected a create call");
+    const createBody = parseJsonBody(createCall.body);
     expect(createBody.Image).toBe("ghcr.io/acme/app:1.2.3");
     expect(createBody.Env).toEqual(["NODE_ENV=production"]);
     expect(createBody.Cmd).toEqual(["serve"]);
@@ -308,6 +323,7 @@ describe("container create body and file injection", () => {
     expect(createBody.Labels).toEqual({ "sh.moor.project_name": "api" });
 
     const archiveCall = calls[archiveIdx];
+    if (!archiveCall) throw new Error("expected an archive call");
     expect(headerValue(archiveCall.headers, "Content-Type")).toBe("application/x-tar");
     expect(archiveCall.body).toBeInstanceOf(Uint8Array);
     if (!(archiveCall.body instanceof Uint8Array)) throw new Error("expected tar archive body");
@@ -371,8 +387,10 @@ describe("compose network attach", () => {
     const startIdx = calls.findIndex((call) => call.path.endsWith("/start"));
     expect(connectIdx).toBeGreaterThanOrEqual(0);
     expect(startIdx).toBeGreaterThan(connectIdx);
-    expect(calls[connectIdx].path).toBe("/v1.44/networks/moorproj_default/connect");
-    expect(parseJsonBody(calls[connectIdx].body)).toEqual({
+    const connectCall = calls[connectIdx];
+    if (!connectCall) throw new Error("expected a network connect call");
+    expect(connectCall.path).toBe("/v1.44/networks/moorproj_default/connect");
+    expect(parseJsonBody(connectCall.body)).toEqual({
       Container: "container-net",
     });
   });
@@ -399,7 +417,7 @@ describe("compose network attach", () => {
       return new Response("", { status: 204 });
     };
 
-    expect(
+    const error = await rejectionOf(
       createAndStartContainer(
         "alpine:latest",
         "moor-api",
@@ -412,7 +430,8 @@ describe("compose network attach", () => {
         {},
         fetchImpl,
       ),
-    ).rejects.toThrow("Network connect failed (500): bridge unavailable");
+    );
+    expect(error.message).toContain("Network connect failed (500): bridge unavailable");
 
     expect(calls.some((call) => call.path.endsWith("/start"))).toBe(false);
     expect(
@@ -463,7 +482,7 @@ describe("start cleanup and status handling", () => {
       return new Response("", { status: 204 });
     };
 
-    expect(
+    const error = await rejectionOf(
       createAndStartContainer(
         "alpine:latest",
         "moor-api",
@@ -476,7 +495,8 @@ describe("start cleanup and status handling", () => {
         {},
         fetchImpl,
       ),
-    ).rejects.toThrow("Container start failed: boom");
+    );
+    expect(error.message).toContain("Container start failed: boom");
 
     const startIdx = calls.findIndex((call) => call.path.endsWith("/start"));
     const cleanupIdx = calls.findIndex(

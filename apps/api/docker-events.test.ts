@@ -72,9 +72,11 @@ describe("ingestDockerEvent", () => {
     expect(inserted).toBe(true);
     const evs = events(id);
     expect(evs).toHaveLength(1);
-    expect(evs[0].source).toBe("docker_event");
-    expect(evs[0].action).toBe("oom");
-    expect(evs[0].time_nano).toBe(1_000_000_000);
+    expect(evs[0]).toMatchObject({
+      source: "docker_event",
+      action: "oom",
+      time_nano: 1_000_000_000,
+    });
   });
 
   test("replayed event (same container_id, action, time_nano) deduped", () => {

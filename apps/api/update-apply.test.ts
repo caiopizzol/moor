@@ -472,8 +472,10 @@ describe("#80 PR #4 applyUpdate — concurrency + race", () => {
 
     const rows = listAudit();
     expect(rows.length).toBe(1);
-    expect(rows[0].state).toBe("failed");
-    expect(rows[0].error_log).toContain("race");
+    const [row] = rows;
+    if (!row) throw new Error("expected an audit row");
+    expect(row.state).toBe("failed");
+    expect(row.error_log).toContain("race");
     expect(getDrainState().enabled).toBe(false);
   });
 });
@@ -496,9 +498,11 @@ describe("#80 PR #4 applyUpdate — backup + launch failure paths", () => {
 
     const rows = listAudit();
     expect(rows.length).toBe(1);
-    expect(rows[0].state).toBe("failed");
-    expect(rows[0].error_log).toContain("disk full");
-    expect(rows[0].backup_path).toBeNull();
+    const [row] = rows;
+    if (!row) throw new Error("expected an audit row");
+    expect(row.state).toBe("failed");
+    expect(row.error_log).toContain("disk full");
+    expect(row.backup_path).toBeNull();
     expect(getDrainState().enabled).toBe(false);
   });
 
@@ -513,10 +517,11 @@ describe("#80 PR #4 applyUpdate — backup + launch failure paths", () => {
     if (r.ok) return;
     expect(r.error.code).toBe("respawner_launch_failed");
 
-    const rows = listAudit();
-    expect(rows[0].state).toBe("failed");
-    expect(rows[0].error_log).toContain("pull manifest unknown");
-    expect(rows[0].backup_path).toBe("/tmp/fake-backup");
+    const [row] = listAudit();
+    if (!row) throw new Error("expected an audit row");
+    expect(row.state).toBe("failed");
+    expect(row.error_log).toContain("pull manifest unknown");
+    expect(row.backup_path).toBe("/tmp/fake-backup");
     expect(getDrainState().enabled).toBe(false);
 
     expect(writes.some((w) => w.path.includes(".update-context-"))).toBe(true);
@@ -536,7 +541,8 @@ describe("#80 PR #4 applyUpdate — happy path", () => {
     if (!r.ok) return;
     const auditId = r.audit_id;
 
-    const row = listAudit()[0];
+    const [row] = listAudit();
+    if (!row) throw new Error("expected an audit row");
     expect(row.id).toBe(auditId);
     expect(row.state).toBe("in_progress");
     expect(row.from_digest).toBe(VALID_DIGEST);

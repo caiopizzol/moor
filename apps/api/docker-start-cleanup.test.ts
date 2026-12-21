@@ -4,6 +4,16 @@ import { describe, expect, test } from "bun:test";
 
 const { startOrCleanup } = await import("./docker");
 
+async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw new Error(`expected an Error rejection, got ${String(error)}`, { cause: error });
+  }
+  throw new Error("expected promise to reject");
+}
+
 describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
   test("start succeeds → container kept, remove never called", async () => {
     const removed: string[] = [];
@@ -19,7 +29,7 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
 
   test("start fails → removes the created id, original error rethrown", async () => {
     const removed: string[] = [];
-    expect(
+    const error = await rejectionOf(
       startOrCleanup(
         "abc123",
         async () => {
@@ -29,13 +39,14 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
           removed.push(id);
         },
       ),
-    ).rejects.toThrow("Container start failed: boom");
+    );
+    expect(error.message).toContain("Container start failed: boom");
     expect(removed).toEqual(["abc123"]);
   });
 
   test("network connect fails (pre-start) → also removes the created id", async () => {
     const removed: string[] = [];
-    expect(
+    const error = await rejectionOf(
       startOrCleanup(
         "def456",
         async () => {
@@ -45,12 +56,13 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
           removed.push(id);
         },
       ),
-    ).rejects.toThrow("Network connect failed");
+    );
+    expect(error.message).toContain("Network connect failed");
     expect(removed).toEqual(["def456"]);
   });
 
   test("cleanup remove fails → original start error still wins (not masked)", async () => {
-    expect(
+    const error = await rejectionOf(
       startOrCleanup(
         "ghi789",
         async () => {
@@ -60,6 +72,7 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
           throw new Error("remove exploded");
         },
       ),
-    ).rejects.toThrow("Container start failed: boom");
+    );
+    expect(error.message).toContain("Container start failed: boom");
   });
 });
