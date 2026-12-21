@@ -840,7 +840,7 @@ describe("POST /api/deploy", () => {
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toEqual({
       error:
-        '[volumes] conflict adding data: existing target "/data" differs from requested "/other". moor_deploy does not change mount targets. Set MOOR_MCP_PROFILE=full to use moor_volume_remove and moor_volume_add explicitly, or choose a new volume name.',
+        '[volumes] conflict adding data: existing target "/data" differs from requested "/other". Keep the existing target or omit this volume from moor_deploy. To move the mount, set MOOR_MCP_PROFILE=full and restart the MCP client, then use moor_volume_remove and moor_volume_add.',
     });
   });
 });

@@ -223,7 +223,7 @@ export async function handleDeploy(
       }
       if (match.target !== volume.target) {
         return errorResponse(
-          `[volumes] conflict adding ${volume.name}: existing target "${match.target}" differs from requested "${volume.target}". moor_deploy does not change mount targets. Set MOOR_MCP_PROFILE=full to use moor_volume_remove and moor_volume_add explicitly, or choose a new volume name.`,
+          `[volumes] conflict adding ${volume.name}: existing target "${match.target}" differs from requested "${volume.target}". Keep the existing target or omit this volume from moor_deploy. To move the mount, set MOOR_MCP_PROFILE=full and restart the MCP client, then use moor_volume_remove and moor_volume_add.`,
           409,
         );
       }

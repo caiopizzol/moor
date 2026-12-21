@@ -54,7 +54,7 @@ before upgrading, add the profile alongside `MOOR_API_KEY` and restart your MCP 
 - In Claude Code, add `"MOOR_MCP_PROFILE": "full"` to the server's `env` object.
 - In Codex, add `MOOR_MCP_PROFILE = "full"` under `[mcp_servers.moor.env]`.
 
-Only `core` and `full` are valid. Other values stop startup with an error on stderr.
+An unset or empty `MOOR_MCP_PROFILE` selects `core`. Any nonempty value except `core` or `full` stops startup with an error on stderr.
 Profiles control which tools the server registers. The API key keeps its admin privileges.
 
 ## SSH tunnel for remote moor
