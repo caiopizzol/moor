@@ -1,11 +1,3 @@
-// Tests for #98 update-artifacts. In-memory SQLite for the audit
-// table (the db module is a singleton across the whole bun test
-// process — colocating a file-backed DB inside our tmpdir would
-// race with any other test file doing the same and bring the
-// process down when the first afterAll rmSync's the path). The
-// artifact/marker files do need real filesystem, so they live in
-// a per-test tmpdir that's safe to delete.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -36,7 +28,6 @@ function touch(dir: string, name: string, body = "x"): string {
 }
 
 function listDataFiles(dir: string): string[] {
-  // testRoot only holds artifact/marker test files now — DB is in-memory.
   return readdirSync(dir);
 }
 
@@ -68,14 +59,12 @@ describe("#98 parseArtifactFilename", () => {
   });
 
   test("rejects wrong suffix (avoid touching files outside the contract)", () => {
-    // context uses .json; override/rollback use .yml — swapping suffixes
-    // must NOT match either spec.
     expect(parseArtifactFilename(".update-context-7.yml")).toBeNull();
     expect(parseArtifactFilename(".update-override-7.json")).toBeNull();
   });
 
   test("ignores unrelated dotfiles / non-prefix names", () => {
-    expect(parseArtifactFilename(".update-result-7.json")).toBeNull(); // marker, owned by update-marker.ts
+    expect(parseArtifactFilename(".update-result-7.json")).toBeNull();
     expect(parseArtifactFilename("moor.db.backup-12345")).toBeNull();
     expect(parseArtifactFilename(".env")).toBeNull();
   });
@@ -115,7 +104,7 @@ describe("#98 sweepArtifactsForAudit (targeted, post-finalize)", () => {
   test("missing files are silently ignored (partial sets are fine)", () => {
     const dir = newDataDir();
     touch(dir, ".update-context-5.json");
-    // override + rollback never written (success path without rollback)
+
     const deleted = sweepArtifactsForAudit(dir, 5, true);
     expect(deleted.length).toBe(1);
   });
@@ -123,7 +112,7 @@ describe("#98 sweepArtifactsForAudit (targeted, post-finalize)", () => {
   test("only touches the specified audit_id, not siblings", () => {
     const dir = newDataDir();
     touch(dir, ".update-context-5.json");
-    touch(dir, ".update-context-6.json"); // sibling, must survive
+    touch(dir, ".update-context-6.json");
     sweepArtifactsForAudit(dir, 5, true);
     expect(listDataFiles(dir)).toEqual([".update-context-6.json"]);
   });
@@ -162,7 +151,7 @@ describe("#98 sweepAllArtifacts (boot scan)", () => {
 
   test("unknown audit_id → files kept; logged in skipped_unknown_audit (manual cleanup only)", () => {
     const dir = newDataDir();
-    // No insertAuditInProgress for id 999 — operator may have purged DB.
+
     touch(dir, ".update-context-999.json");
     touch(dir, ".update-override-999.yml");
 
@@ -192,10 +181,10 @@ describe("#98 sweepAllArtifacts (boot scan)", () => {
     touch(dir, `.update-rollback-${termId}.yml`);
     touch(dir, `.update-context-${inProgId}.json`);
     touch(dir, `.update-override-${inProgId}.yml`);
-    touch(dir, ".update-context-12345.json"); // unknown
+    touch(dir, ".update-context-12345.json");
 
     const r = sweepAllArtifacts(dir);
-    expect(r.deleted.length).toBe(3); // termId's three files
+    expect(r.deleted.length).toBe(3);
     expect(r.skipped_in_progress).toEqual([inProgId]);
     expect(r.skipped_unknown_audit).toEqual([12345]);
 
@@ -211,9 +200,9 @@ describe("#98 sweepAllArtifacts (boot scan)", () => {
 
   test("ignores non-artifact files (markers, backups, operator files)", () => {
     const dir = newDataDir();
-    touch(dir, ".update-result-1.json"); // marker — owned by update-marker.ts
-    touch(dir, "moor.db.backup-12345"); // db-backup
-    touch(dir, "README.md"); // operator file
+    touch(dir, ".update-result-1.json");
+    touch(dir, "moor.db.backup-12345");
+    touch(dir, "README.md");
     touch(dir, ".env");
 
     const r = sweepAllArtifacts(dir);
@@ -244,7 +233,6 @@ describe("#98 sweepAllArtifacts (boot scan)", () => {
         prev_image_id: null,
       });
       if (state === "crashed") {
-        // crashed isn't writable via finalizeAudit; emulate the sweep result.
         db.query("UPDATE update_audit SET state = 'crashed' WHERE id = ?").run(id);
       } else {
         finalizeAudit(id, state);
@@ -265,12 +253,10 @@ describe("#98 integration: finalize → next sweep removes the row's artifacts",
     touch(dir, `.update-context-${id}.json`);
     touch(dir, `.update-override-${id}.yml`);
 
-    // Before finalize: in_progress, files preserved.
     let r = sweepAllArtifacts(dir);
     expect(r.deleted).toEqual([]);
     expect(r.skipped_in_progress).toEqual([id]);
 
-    // Finalize, then sweep again: files now eligible.
     finalizeAudit(id, "success");
     r = sweepAllArtifacts(dir);
     expect(r.deleted.length).toBe(2);

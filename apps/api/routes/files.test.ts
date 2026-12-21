@@ -1,13 +1,9 @@
-// Integration test for the declarative file-injection route. Runs against an
-// in-memory SQLite DB so the dev/prod file is never touched. The handler reaches
-// the schema (validation, upsert-by-path, cascade) but never touches Docker —
-// the archive PUT into a live container is exercised in docker-container-extras.test.ts.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { handleFiles, getProjectFiles, getResolvedProjectFiles } = await import("./files");
 
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
@@ -22,20 +18,27 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 function makeProject(name: string): number {
-  const row = db.query("INSERT INTO projects (name) VALUES (?) RETURNING id").get(name) as {
-    id: number;
-  };
+  const row = requireRow(
+    db
+      .query<
+        {
+          id: number;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("INSERT INTO projects (name) VALUES (?) RETURNING id")
+      .get(name),
+  );
   return row.id;
 }
 
-type PresentedFile = {
-  id: number;
-  project_id: number;
-  path: string;
-  mode: string;
-  source: string;
-  env_ref: string | null;
-};
+const PresentedFile = z.object({
+  id: z.number(),
+  project_id: z.number(),
+  path: z.string(),
+  mode: z.string(),
+  source: z.string(),
+  env_ref: z.string().nullable(),
+});
 
 describe("file injection routes", () => {
   beforeEach(() => {
@@ -52,16 +55,23 @@ describe("file injection routes", () => {
       mode: "0600",
     });
     expect(res.status).toBe(201);
-    const body = (await res.json()) as PresentedFile & { content?: string };
+    const body = PresentedFile.extend({ content: z.string().optional() }).parse(await res.json());
     expect(body.path).toBe("/etc/app/config.yml");
     expect(body.mode).toBe("0600");
     expect(body.source).toBe("inline");
     expect(body.env_ref).toBeNull();
-    expect(body.content).toBeUndefined(); // raw content stays out of responses
-    // ...but it IS persisted for injection.
-    const stored = db.query("SELECT content FROM project_files WHERE id = ?").get(body.id) as {
-      content: string;
-    };
+    expect(body.content).toBeUndefined();
+
+    const stored = requireRow(
+      db
+        .query<
+          {
+            content: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT content FROM project_files WHERE id = ?")
+        .get(body.id),
+    );
     expect(stored.content).toBe("secret: true");
   });
 
@@ -71,7 +81,7 @@ describe("file injection routes", () => {
       path: "/a.txt",
       content: "x",
     });
-    expect(((await res.json()) as PresentedFile).mode).toBe("0644");
+    expect(PresentedFile.parse(await res.json()).mode).toBe("0644");
   });
 
   test("POST with env_ref records source=env, no inline content", async () => {
@@ -82,7 +92,7 @@ describe("file injection routes", () => {
       mode: "0600",
     });
     expect(res.status).toBe(201);
-    const body = (await res.json()) as PresentedFile;
+    const body = PresentedFile.parse(await res.json());
     expect(body.source).toBe("env");
     expect(body.env_ref).toBe("TLS_KEY");
   });
@@ -101,22 +111,21 @@ describe("file injection routes", () => {
       mode: "0600",
     });
     expect(second.status).toBe(200);
-    // Exactly one row for this path; content + mode updated in place.
+
     const rows = db
-      .query("SELECT content, mode FROM project_files WHERE project_id = ? AND path = ?")
-      .all(pid, "/etc/cert.pem") as Array<{ content: string; mode: string }>;
-    expect(rows).toHaveLength(1);
-    expect(rows[0].content).toBe("v2");
-    expect(rows[0].mode).toBe("0600");
+      .query<{ content: string; mode: string }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT content, mode FROM project_files WHERE project_id = ? AND path = ?",
+      )
+      .all(pid, "/etc/cert.pem");
+    expect(rows).toEqual([{ content: "v2", mode: "0600" }]);
   });
 
   test("GET lists files for the project, sorted by path", async () => {
     const pid = makeProject("app");
     await call("POST", `/api/projects/${pid}/files`, { path: "/z.txt", content: "z" });
     await call("POST", `/api/projects/${pid}/files`, { path: "/a.txt", content: "a" });
-    const rows = (await (
-      await call("GET", `/api/projects/${pid}/files`)
-    ).json()) as PresentedFile[];
+    const response = await call("GET", `/api/projects/${pid}/files`);
+    const rows = z.array(PresentedFile).parse(await response.json());
     expect(rows.map((r) => r.path)).toEqual(["/a.txt", "/z.txt"]);
   });
 
@@ -132,9 +141,9 @@ describe("file injection routes", () => {
       (await call("POST", `/api/projects/${pid}/files`, { path: "/a", content: "x", mode: "999" }))
         .status,
     ).toBe(400);
-    // neither content nor env_ref
+
     expect((await call("POST", `/api/projects/${pid}/files`, { path: "/a" })).status).toBe(400);
-    // both content and env_ref
+
     expect(
       (await call("POST", `/api/projects/${pid}/files`, { path: "/a", content: "x", env_ref: "E" }))
         .status,
@@ -149,15 +158,17 @@ describe("file injection routes", () => {
   test("DELETE removes a file spec; 404 when it is not on this project", async () => {
     const p1 = makeProject("app1");
     const p2 = makeProject("app2");
-    const created = (await (
-      await call("POST", `/api/projects/${p1}/files`, { path: "/a", content: "x" })
-    ).json()) as PresentedFile;
-    // Wrong project → 404
+    const createdResponse = await call("POST", `/api/projects/${p1}/files`, {
+      path: "/a",
+      content: "x",
+    });
+    const created = PresentedFile.parse(await createdResponse.json());
+
     expect((await call("DELETE", `/api/projects/${p2}/files/${created.id}`)).status).toBe(404);
-    // Right project → 200 and the row is gone
+
     const ok = await call("DELETE", `/api/projects/${p1}/files/${created.id}`);
     expect(ok.status).toBe(200);
-    expect(((await ok.json()) as { ok: boolean }).ok).toBe(true);
+    expect(z.object({ ok: z.boolean() }).parse(await ok.json()).ok).toBe(true);
     expect(db.query("SELECT id FROM project_files WHERE id = ?").get(created.id)).toBeNull();
   });
 

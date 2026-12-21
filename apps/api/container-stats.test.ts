@@ -1,20 +1,16 @@
-// Unit tests for #52 pure helpers. Fixtures mirror the
-// /containers/:id/stats?stream=false shape Docker returns on Linux.
-
 import { describe, expect, test } from "bun:test";
 import {
   buildStatsResponse,
   computeCpuPercent,
   computeMemory,
   isStoppedPayload,
+  parseDockerStatsPayload,
   sumBlockIo,
   sumNetwork,
 } from "./container-stats";
 
 describe("#52 computeCpuPercent", () => {
   test("applies the documented (cpu_delta / system_delta) * cores * 100 formula", () => {
-    // cpu_delta = 50, system_delta = 100, online_cpus = 4
-    // pct = (50/100) * 4 * 100 = 200
     expect(
       computeCpuPercent({
         cpu_stats: {
@@ -60,9 +56,6 @@ describe("#52 computeCpuPercent", () => {
   });
 
   test("missing online_cpus falls back to percpu_usage.length (Docker CLI behavior)", () => {
-    // Older daemons don't set online_cpus; docker stats uses the percpu_usage
-    // array length as the cpu count. cpu_delta=50, system_delta=100, cpus=4,
-    // pct = (50/100) * 4 * 100 = 200.
     expect(
       computeCpuPercent({
         cpu_stats: {
@@ -99,8 +92,6 @@ describe("#52 computeMemory — matches docker stats calculateMemUsageUnixNoCach
   });
 
   test("cgroup v1: prefers total_inactive_file over inactive_file", () => {
-    // cgroup v1 reports both keys; total_inactive_file is the authoritative
-    // one (the non-`total_` variant excludes child cgroup memory).
     const m = computeMemory({
       memory_stats: {
         usage: 1_000_000,
@@ -112,7 +103,6 @@ describe("#52 computeMemory — matches docker stats calculateMemUsageUnixNoCach
   });
 
   test("falls through to raw usage when no inactive_file is reported", () => {
-    // Avoid the legacy `cache` fallback (Docker 19.03 behavior overstates).
     const m = computeMemory({
       memory_stats: { usage: 1_000_000, limit: 4_000_000, stats: {} },
     });
@@ -120,10 +110,6 @@ describe("#52 computeMemory — matches docker stats calculateMemUsageUnixNoCach
   });
 
   test("falls back to raw usage when inactive_file >= usage (matches Docker CLI)", () => {
-    // Docker CLI's calculateMemUsageUnixNoCache only subtracts inactive when
-    // it's *less than* usage; otherwise it returns raw usage. Clamping to 0
-    // here would silently misreport an active container as idle on rare
-    // cgroup edges where the kernel reports inactive >= usage.
     const m = computeMemory({
       memory_stats: { usage: 100, limit: 1000, stats: { inactive_file: 200 } },
     });
@@ -158,16 +144,14 @@ describe("#52 sumNetwork", () => {
 
 describe("#52 sumBlockIo", () => {
   test("classifies by first char case-insensitively (R/r → read, W/w → write)", () => {
-    // Different Docker versions have emitted "Read"/"read"/"r" etc.; CLI
-    // classifies by the first character case-insensitively.
     expect(
       sumBlockIo({
         blkio_stats: {
           io_service_bytes_recursive: [
             { op: "Read", value: 1000 },
-            { op: "write", value: 500 }, // lowercase
-            { op: "r", value: 250 }, // single char
-            { op: "Sync", value: 9999 }, // ignored
+            { op: "write", value: 500 },
+            { op: "r", value: 250 },
+            { op: "Sync", value: 9999 },
           ],
         },
       }),
@@ -202,7 +186,7 @@ describe("#52 buildStatsResponse — full route shape", () => {
     });
     expect(out).toEqual({
       running: true,
-      cpu_percent: 200, // (100/100) * 2 * 100
+      cpu_percent: 200,
       memory_bytes: 400,
       memory_limit_bytes: 1000,
       memory_percent: 40,
@@ -216,8 +200,6 @@ describe("#52 buildStatsResponse — full route shape", () => {
 });
 
 describe("#52 isStoppedPayload — detect exited container's /stats response", () => {
-  // Real fixture from a stopped (exit 137) container on the production host.
-  // Docker returns 200 with `read` = Go zero-time and system_cpu_usage = null.
   test("zero-time `read` field is the explicit not-running signal", () => {
     expect(
       isStoppedPayload({
@@ -229,8 +211,6 @@ describe("#52 isStoppedPayload — detect exited container's /stats response", (
   });
 
   test("explicit null system_cpu_usage also signals not-running", () => {
-    // Production payload for an exited container has system_cpu_usage: null
-    // (literally null in JSON, not missing). Type and test match that shape.
     expect(
       isStoppedPayload({
         read: "2026-05-23T15:00:00Z",
@@ -251,6 +231,49 @@ describe("#52 isStoppedPayload — detect exited container's /stats response", (
         },
         memory_stats: { usage: 1000, limit: 4000 },
       }),
+    ).toBe(false);
+  });
+});
+
+describe("parseDockerStatsPayload", () => {
+  function parsed(value: unknown) {
+    const payload = parseDockerStatsPayload(value);
+    if (!payload) throw new Error("expected a parsed payload");
+    return payload;
+  }
+
+  test("rejects a body that is not an object", () => {
+    for (const value of [null, [], "stats", 1]) expect(parseDockerStatsPayload(value)).toBeNull();
+  });
+
+  test("treats null or missing block IO entries as zero", () => {
+    for (const blkio_stats of [{ io_service_bytes_recursive: null }, {}, undefined]) {
+      const payload = parsed({ blkio_stats });
+      expect(sumBlockIo(payload)).toEqual({ read_bytes: 0, write_bytes: 0 });
+    }
+  });
+
+  test("skips non-object network and block IO entries", () => {
+    const payload = parsed({
+      networks: { eth0: { rx_bytes: 10, tx_bytes: 4 }, bad: 7, alsoBad: null },
+      blkio_stats: {
+        io_service_bytes_recursive: [{ op: "Read", value: 5 }, "Write", { op: "Write", value: 3 }],
+      },
+    });
+    expect(sumNetwork(payload)).toEqual({ rx_bytes: 10, tx_bytes: 4 });
+    expect(sumBlockIo(payload)).toEqual({ read_bytes: 5, write_bytes: 3 });
+  });
+
+  test("reports a null or missing system_cpu_usage as stopped", () => {
+    const base = { read: "2026-12-21T00:00:00Z", cpu_stats: { cpu_usage: { total_usage: 1 } } };
+    expect(isStoppedPayload(parsed(base))).toBe(true);
+    expect(
+      isStoppedPayload(
+        parsed({ ...base, cpu_stats: { ...base.cpu_stats, system_cpu_usage: null } }),
+      ),
+    ).toBe(true);
+    expect(
+      isStoppedPayload(parsed({ ...base, cpu_stats: { ...base.cpu_stats, system_cpu_usage: 9 } })),
     ).toBe(false);
   });
 });

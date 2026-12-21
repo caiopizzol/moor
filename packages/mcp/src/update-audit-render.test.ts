@@ -1,7 +1,3 @@
-// Tests for the moor_update_audit renderer. Pure functions — no
-// network, no DB. Lives next to its consumer so the formatting
-// operators actually see has direct test coverage.
-
 import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_LOG_TAIL_BYTES,
@@ -133,8 +129,6 @@ describe("renderAuditRow", () => {
   });
 
   test("tail_bytes is clamped to MAX_LOG_TAIL_BYTES", () => {
-    // No assertion against the actual byte count; just verify the
-    // constant is honored and the function tolerates an over-cap input.
     expect(MAX_LOG_TAIL_BYTES).toBeGreaterThan(DEFAULT_LOG_TAIL_BYTES);
     const long = "Y".repeat(MAX_LOG_TAIL_BYTES + 1000);
     const out = renderAuditRow(row({ error_log: long }), { tail_bytes: 999_999 });

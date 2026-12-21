@@ -61,7 +61,7 @@ export async function rebuildCommand(
         } else if (event === "log" && typeof data === "string") output.stdout(data);
         else if (event === "done" && typeof data === "string") output.stdout(`${data}\n`);
         else if (event === "structured-error") {
-          const detail = data as { code?: unknown; message?: unknown } | null;
+          const detail = isRecord(data) ? data : null;
           if (typeof detail?.code === "string" && typeof detail.message === "string") {
             output.stderr(`Error [${detail.code}]: ${detail.message}\n`);
             structuredError = true;
@@ -80,4 +80,8 @@ export async function rebuildCommand(
     return 1;
   }
   return failed ? 1 : 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

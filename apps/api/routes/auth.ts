@@ -10,7 +10,6 @@ import {
   verifyPassword,
 } from "../auth";
 
-// Simple in-memory rate limiter for login attempts
 const loginAttempts = { count: 0, lastAttempt: 0, lockedUntil: 0 };
 const MAX_ATTEMPTS = 5;
 const LOCKOUT_MS = 30_000;
@@ -27,7 +26,6 @@ export async function handleAuth(req: Request, url: URL): Promise<Response | nul
   const cliLogin = url.pathname === "/api/auth/token";
   if ((url.pathname === "/api/auth/login" || cliLogin) && req.method === "POST") {
     if (!isSetupComplete()) {
-      // Should not be reachable: the 503 guard in request-handler.ts blocks /api/* when no admin exists.
       return Response.json({ error: "Admin password not configured" }, { status: 503 });
     }
     const now = Date.now();

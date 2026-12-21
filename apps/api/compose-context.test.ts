@@ -1,13 +1,6 @@
-// Tests for #80 PR #1 compose-context discovery. The pure parsers
-// (parseLabels, parseConfigFiles, findDataMount, findDefaultNetwork,
-// buildContextFromInspect) are unit-tested directly. discoverComposeContext
-// is exercised with an injected SelfInspector — no Docker required.
-
-// MOOR_DB_PATH must be set before ../db.ts evaluates (compose-context.ts
-// reaches it through docker.ts).
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 const {
   buildContextFromInspect,
@@ -15,7 +8,9 @@ const {
   findDataMount,
   findDefaultNetwork,
   parseConfigFiles,
+  parseInspectPayload,
   parseLabels,
+  realSelfInspect,
   REQUIRED_COMPOSE_LABELS,
 } = await import("./compose-context");
 
@@ -69,8 +64,8 @@ describe("#80 PR #1 parseLabels", () => {
 
   test("each missing label is named in the error message", () => {
     for (const key of Object.values(REQUIRED_COMPOSE_LABELS)) {
-      const partial = { ...valid };
-      delete (partial as Record<string, string>)[key];
+      const partial: Record<string, string> = { ...valid };
+      delete partial[key];
       const r = parseLabels(partial);
       expect(r.ok).toBe(false);
       if (r.ok) continue;
@@ -130,7 +125,7 @@ describe("#80 PR #1 parseLabels", () => {
     expect(r.error.reason).toBe("config_file_outside_working_dir");
     expect(r.error.message).toContain("/tmp/pin-040.yml");
     expect(r.error.message).toContain("working_dir");
-    // The message must point operators at the fix.
+
     expect(r.error.message).toContain("--force-recreate");
   });
 
@@ -149,7 +144,6 @@ describe("#80 PR #1 parseLabels", () => {
   });
 
   test("#99: rejects a parent-escape attempt via relative ../", () => {
-    // Compose itself normally normalizes paths, but defense-in-depth.
     const r = parseLabels({
       ...valid,
       [REQUIRED_COMPOSE_LABELS.configFiles]: "../etc/compose.yml",
@@ -266,7 +260,7 @@ describe("#80 PR #1/#4 findDefaultNetwork", () => {
     const r = findDefaultNetwork({ alpha: {}, beta_default: {} });
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.name).toBe("alpha"); // no project → first key, NOT beta_default
+    expect(r.name).toBe("alpha");
   });
 });
 
@@ -365,5 +359,65 @@ describe("#80 PR #1 discoverComposeContext with injected inspector", () => {
     expect(r.context.labels.config_files.length).toBe(2);
     expect(r.context.data_mount.type).toBe("bind");
     expect(r.context.default_network).toBe("moor_default");
+  });
+});
+
+describe("parseInspectPayload", () => {
+  test("rejects a payload that is not an object", () => {
+    for (const value of [null, [], "inspect", 3]) expect(parseInspectPayload(value)).toBeNull();
+  });
+
+  test("keeps string labels and well-formed mounts", () => {
+    expect(
+      parseInspectPayload({
+        Config: { Labels: { a: "1", b: 2 } },
+        Mounts: [{ Type: "volume", Name: "data", Destination: "/app/data", Source: 7 }],
+        NetworkSettings: { Networks: { moor_default: {} } },
+      }),
+    ).toEqual({
+      Config: { Labels: { a: "1" } },
+      Mounts: [{ Type: "volume", Name: "data", Source: undefined, Destination: "/app/data" }],
+      NetworkSettings: { Networks: { moor_default: {} } },
+    });
+  });
+
+  test("drops malformed sections instead of trusting them", () => {
+    expect(
+      parseInspectPayload({
+        Config: "labels",
+        Mounts: [null, ["volume"], "mount", { Type: "bind" }],
+        NetworkSettings: { Networks: ["moor_default"] },
+      }),
+    ).toEqual({
+      Mounts: [{ Type: "bind", Name: undefined, Source: undefined, Destination: undefined }],
+      NetworkSettings: { Networks: null },
+    });
+    expect(parseInspectPayload({ Config: { Labels: "x" }, NetworkSettings: "x" })).toEqual({
+      Config: { Labels: null },
+    });
+  });
+});
+
+describe("realSelfInspect", () => {
+  const originalHostname = process.env.HOSTNAME;
+  let restoreFetch: () => void = () => {};
+  afterEach(() => {
+    restoreFetch();
+    if (originalHostname === undefined) delete process.env.HOSTNAME;
+    else process.env.HOSTNAME = originalHostname;
+  });
+
+  test("reports an invalid payload when Docker returns non-JSON", async () => {
+    process.env.HOSTNAME = "moor-api";
+    const handler = async (): Promise<Response> => new Response("not json");
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(handler, { preconnect: () => {} }),
+    );
+    restoreFetch = () => fetchSpy.mockRestore();
+
+    expect(await realSelfInspect()).toEqual({
+      ok: false,
+      message: "docker inspect returned an invalid payload",
+    });
   });
 });

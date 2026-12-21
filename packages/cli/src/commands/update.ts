@@ -76,8 +76,9 @@ function isAudit(value: unknown): boolean {
     value.rows.every(
       (row: unknown) =>
         isRecord(row) &&
+        typeof row.id === "number" &&
         Number.isSafeInteger(row.id) &&
-        (row.id as number) > 0 &&
+        row.id > 0 &&
         typeof row.started_at === "string" &&
         finite(row.started_at_ms) &&
         nullableString(row.finished_at) &&
@@ -116,7 +117,8 @@ export async function updateCommand(
   let limit: number | undefined;
   let digest: string | undefined;
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i] as string;
+    const arg = args[i];
+    if (arg === undefined) continue;
     if (arg === "--json") continue;
     if (arg === "--target-digest") {
       if (digest !== undefined) return fail("--target-digest may be used only once");
@@ -151,7 +153,7 @@ export async function updateCommand(
     action === "status"
       ? "/api/server/update-status"
       : `/api/server/update/audit${limit === undefined ? "" : `?limit=${limit}`}`;
-  const result = await requestJson<unknown>(
+  const result = await requestJson(
     () => apiGet(path),
     json,
     `Failed to get update ${action}`,
@@ -204,8 +206,9 @@ async function applyUpdate(
   }
   if (
     !isRecord(value) ||
+    typeof value.audit_id !== "number" ||
     !Number.isSafeInteger(value.audit_id) ||
-    (value.audit_id as number) <= 0
+    value.audit_id <= 0
   ) {
     return fail(
       `HTTP 202 received, but update acceptance details are invalid; outcome unverified. ${inspect}`,

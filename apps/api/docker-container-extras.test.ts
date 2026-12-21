@@ -1,15 +1,3 @@
-// Tests for the declarative container extras: command/entrypoint overrides and
-// file injection. Two layers:
-//   - buildContainerCreateBody (pure): Cmd/Entrypoint appear ONLY when set, and
-//     are absent otherwise so the image default is preserved.
-//   - createAndStartContainer (injected DockerFetch): the file archive PUT lands
-//     BEFORE the container start, carries the right tar mode, and is skipped
-//     entirely when no files are configured.
-// Mirrors the injectable-fetch style of docker-start-cleanup.test.ts. HOSTNAME
-// is forced empty so getComposeProject() throws and the network-attach path
-// short-circuits without touching a real Docker socket (the module dockerFetch
-// is never reached — every call in these flows goes through the injected fetch).
-
 process.env.MOOR_DB_PATH = ":memory:";
 process.env.HOSTNAME = "";
 
@@ -20,10 +8,11 @@ const { buildContainerCreateBody, createAndStartContainer } = await import("./do
 
 const IMAGE = "cloudflare/cloudflared:latest";
 
-// --- buildContainerCreateBody: Cmd/Entrypoint presence ---
-
 describe("buildContainerCreateBody — command/entrypoint only when set", () => {
-  const base = { imageTag: IMAGE, envVars: [] as { key: string; value: string }[] };
+  const base: { imageTag: string; envVars: { key: string; value: string }[] } = {
+    imageTag: IMAGE,
+    envVars: [],
+  };
 
   test("no command/entrypoint → neither key present (image default preserved)", () => {
     const body = buildContainerCreateBody(base);
@@ -59,20 +48,14 @@ describe("buildContainerCreateBody — command/entrypoint only when set", () => 
   });
 
   test("empty-array command/entrypoint → NOT emitted (would clear image default)", () => {
-    // An empty Cmd/Entrypoint tells Docker to clear the image default; absence
-    // of input must never do that, so empty arrays are dropped here too.
     const body = buildContainerCreateBody({ ...base, command: [], entrypoint: [] });
     expect("Cmd" in body).toBe(false);
     expect("Entrypoint" in body).toBe(false);
   });
 });
 
-// --- createAndStartContainer: ordering + tar mode via injected fetch ---
-
 type Call = { method: string; path: string; body?: unknown };
 
-/** Record every Docker call and return synthetic OK responses. create yields a
- *  fake Id; everything else (delete-existing, archive PUT, start) is a bare 200. */
 function recordingFetch(): { calls: Call[]; fetchImpl: import("./docker").DockerFetch } {
   const calls: Call[] = [];
   const fetchImpl: import("./docker").DockerFetch = async (path, opts) => {
@@ -85,7 +68,6 @@ function recordingFetch(): { calls: Call[]; fetchImpl: import("./docker").Docker
   return { calls, fetchImpl };
 }
 
-/** Read a NUL-terminated fixed-width field out of a tar header block. */
 function tarField(buf: Uint8Array, offset: number, len: number): string {
   let end = offset;
   while (end < offset + len && buf[end] !== 0) end++;
@@ -119,21 +101,18 @@ describe("createAndStartContainer — file injection ordering and mode", () => {
 
     expect(archiveIdx).toBeGreaterThanOrEqual(0);
     expect(startIdx).toBeGreaterThanOrEqual(0);
-    // The whole point: files are written into the created container before it
-    // boots, so the process sees them on start.
+
     expect(createIdx).toBeLessThan(archiveIdx);
     expect(archiveIdx).toBeLessThan(startIdx);
 
-    // Docker gives the files to the container's user, so an image that runs as
-    // non-root (USER bun) can read its own 0600 key.
-    expect(new URL(calls[archiveIdx].path, "http://docker").searchParams.get("copyUIDGID")).toBe(
-      "1",
-    );
+    const archiveCall = calls[archiveIdx];
+    if (!archiveCall) throw new Error("expected archive call");
+    expect(new URL(archiveCall.path, "http://docker").searchParams.get("copyUIDGID")).toBe("1");
 
-    // The PUT body is the tar; first header block carries name + mode.
-    const tar = calls[archiveIdx].body as Uint8Array;
+    if (!(archiveCall.body instanceof Uint8Array)) throw new Error("expected tar body");
+    const tar = archiveCall.body;
     expect(tar).toBeInstanceOf(Uint8Array);
-    expect(tarField(tar, 0, 100)).toBe("etc/ssl/tunnel.pem"); // leading slash stripped
+    expect(tarField(tar, 0, 100)).toBe("etc/ssl/tunnel.pem");
     expect(Number.parseInt(tarField(tar, 100, 8), 8)).toBe(0o600);
   });
 
@@ -157,13 +136,18 @@ describe("createAndStartContainer — file injection ordering and mode", () => {
     );
 
     const createCall = calls.find((c) => c.path.includes("/containers/create"));
-    const createBody = JSON.parse(createCall?.body as string) as { Cmd?: string[] };
-    expect(createBody.Cmd).toEqual(["run"]);
+    if (typeof createCall?.body !== "string") throw new Error("expected create body");
+    const parsed: unknown = JSON.parse(createCall.body);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      throw new Error("expected create object");
+    if (!("Cmd" in parsed)) throw new Error("expected Cmd");
+    expect(parsed.Cmd).toEqual(["run"]);
 
-    // A single archive PUT carries both files (two header+body pairs).
     const archive = calls.filter((c) => c.method === "PUT" && c.path.includes("/archive"));
     expect(archive).toHaveLength(1);
-    const tar = archive[0].body as Uint8Array;
+    const [archiveCall] = archive;
+    if (!(archiveCall?.body instanceof Uint8Array)) throw new Error("expected tar body");
+    const tar = archiveCall.body;
     expect(tarField(tar, 0, 100)).toBe("a.conf");
     expect(Number.parseInt(tarField(tar, 100, 8), 8)).toBe(0o644);
   });
@@ -183,14 +167,17 @@ describe("createAndStartContainer — file injection ordering and mode", () => {
       fetchImpl,
     );
 
-    // Behavior for projects that set neither must be unchanged: no injection.
     expect(calls.some((c) => c.path.includes("/archive"))).toBe(false);
-    // But the container is still created and started.
+
     expect(calls.some((c) => c.path.includes("/containers/create"))).toBe(true);
     expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/start"))).toBe(true);
 
     const createCall = calls.find((c) => c.path.includes("/containers/create"));
-    const createBody = JSON.parse(createCall?.body as string) as Record<string, unknown>;
+    if (typeof createCall?.body !== "string") throw new Error("expected create body");
+    const parsed: unknown = JSON.parse(createCall.body);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      throw new Error("expected create object");
+    const createBody = Object.fromEntries(Object.entries(parsed));
     expect("Cmd" in createBody).toBe(false);
     expect("Entrypoint" in createBody).toBe(false);
   });

@@ -1,25 +1,6 @@
-// #78: pre-update visibility. Reports moor's current version, the
-// latest available image on GHCR (if reachable), in-flight work
-// counts, DB backup recency, and a safe_to_update boolean with a
-// human-readable reasons array.
-//
-// Design notes (locked in the issue body):
-// - DON'T collapse Docker identity into one field. image_id and
-//   repo_digest are different identifier spaces; only repo_digest can
-//   be compared against the registry digest. If either side is
-//   unknown, update_available is null (not false).
-// - safe_to_update is sugar for unsafe_reasons.length === 0. The
-//   array IS the contract; consumers should render it inline.
-// - db_backup is sourced from db-backup.ts (#90). When no snapshot
-//   exists, age_seconds is null and unsafe_reasons points operators
-//   at moor_db_backup / MOOR_DB_BACKUP_INTERVAL_HOURS so the absence
-//   is actionable, not a dead-end.
-// - Terminal count: project terminals only in v1. Host terminals
-//   aren't tracked; documented as a known limitation.
-
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import db from "./db";
+import db, { requireRow } from "./db";
 import { getLatestBackupInfo } from "./db-backup";
 import { SOCKET as SOCKET_PATH } from "./docker";
 import { getActiveSessionCount } from "./terminal-sessions";
@@ -61,10 +42,6 @@ const BACKUP_MAX_AGE_SECONDS = 24 * 60 * 60;
 const REPO = "caiopizzol/moor";
 const LATEST_TAG = "latest";
 
-/** Pure: pick the first registry-comparable RepoDigest from a Docker
- *  image inspect. Filters to entries that contain "@sha256:" (the
- *  digest form). Returns null when none qualify (locally-built image
- *  or stale inspect). */
 export function extractRepoDigest(repoDigests: string[] | null | undefined): string | null {
   if (!repoDigests || repoDigests.length === 0) return null;
   for (const d of repoDigests) {
@@ -73,15 +50,12 @@ export function extractRepoDigest(repoDigests: string[] | null | undefined): str
   return null;
 }
 
-/** Pure: compare current repo digest against the registry's latest
- *  digest. Returns null when either side is unknown — never lies by
- *  comparing across identifier spaces. */
 export function compareForUpdate(
   currentRepoDigest: string | null,
   latestDigest: string | null,
 ): boolean | null {
   if (!currentRepoDigest || !latestDigest) return null;
-  // Extract just the sha256:... portion from `repo@sha256:...` if needed.
+
   const currentSha = currentRepoDigest.includes("@")
     ? currentRepoDigest.split("@")[1]
     : currentRepoDigest;
@@ -89,9 +63,6 @@ export function compareForUpdate(
   return currentSha !== latestSha;
 }
 
-/** Pure: build the human-readable list of reasons why an update is
- *  unsafe right now. Empty array means safe. The boolean
- *  `safe_to_update` is sugar for length === 0. */
 export function buildUnsafeReasons(input: {
   builds_in_flight: number;
   execs_in_flight: number;
@@ -123,37 +94,33 @@ export function buildUnsafeReasons(input: {
   return reasons;
 }
 
-/** Read moor's release version from the root package.json shipped in
- *  the image. The root package.json (not apps/api/package.json) is the
- *  one bumped by release-please and tracks the published image tag.
- *  Falls back to "unknown" on any failure — don't block on this. */
 export function readPackageVersion(): string {
   try {
     const path = join(import.meta.dir, "..", "..", "package.json");
-    const json = JSON.parse(readFileSync(path, "utf-8")) as { version?: string };
-    return json.version ?? "unknown";
+    const json: unknown = JSON.parse(readFileSync(path, "utf-8"));
+    return isRecord(json) && typeof json.version === "string" ? json.version : "unknown";
   } catch {
     return "unknown";
   }
 }
 
-async function dockerJson<T>(path: string): Promise<T> {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function dockerJson(path: string): Promise<unknown> {
   const res = await fetch(`http://localhost${path}`, {
     unix: SOCKET_PATH,
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) throw new Error(`docker ${path} -> ${res.status}`);
-  return (await res.json()) as T;
+  return await res.json();
 }
 
-type ContainerInspect = {
-  Image: string;
-  State: { StartedAt: string };
-};
-
-type ImageInspect = {
-  RepoDigests?: string[];
-};
+function readRepoDigests(image: unknown): string[] | null {
+  if (!isRecord(image) || !Array.isArray(image.RepoDigests)) return null;
+  return image.RepoDigests.filter((d): d is string => typeof d === "string");
+}
 
 export async function getCurrentImageInfo(): Promise<{
   image_id: string | null;
@@ -165,14 +132,18 @@ export async function getCurrentImageInfo(): Promise<{
     return { image_id: null, repo_digest: null, started_at: "" };
   }
   try {
-    const container = await dockerJson<ContainerInspect>(`/v1.44/containers/${hostname}/json`);
+    const container = await dockerJson(`/v1.44/containers/${hostname}/json`);
+    if (!isRecord(container) || typeof container.Image !== "string") {
+      return { image_id: null, repo_digest: null, started_at: "" };
+    }
     const imageId = container.Image;
-    const startedAt = container.State?.StartedAt ?? "";
+    const state = container.State;
+    const startedAt = isRecord(state) && typeof state.StartedAt === "string" ? state.StartedAt : "";
     try {
-      const image = await dockerJson<ImageInspect>(`/v1.44/images/${imageId}/json`);
+      const image = await dockerJson(`/v1.44/images/${imageId}/json`);
       return {
         image_id: imageId,
-        repo_digest: extractRepoDigest(image.RepoDigests),
+        repo_digest: extractRepoDigest(readRepoDigests(image)),
         started_at: startedAt,
       };
     } catch {
@@ -183,16 +154,6 @@ export async function getCurrentImageInfo(): Promise<{
   }
 }
 
-/** Inject for tests. Returns the GHCR latest manifest digest, or an
- *  error string. Never throws — the route shouldn't fail because the
- *  registry is unreachable.
- *
- *  Anonymous token flow:
- *  1. GET https://ghcr.io/token?scope=repository:<repo>:pull → { token }
- *  2. GET https://ghcr.io/v2/<repo>/manifests/<tag> with Bearer token
- *     and the right Accept headers → Docker-Content-Digest response header
- *
- *  See the issue body for the full rationale. */
 export type GhcrFetcher = () => Promise<
   { ok: true; digest: string } | { ok: false; error: string }
 >;
@@ -203,8 +164,10 @@ export const realGhcrFetch: GhcrFetcher = async () => {
       signal: AbortSignal.timeout(5000),
     });
     if (!tokenRes.ok) return { ok: false, error: `token: ${tokenRes.status}` };
-    const { token } = (await tokenRes.json()) as { token?: string };
-    if (!token) return { ok: false, error: "token response missing 'token' field" };
+    const tokenBody = await tokenRes.json();
+    const token = isRecord(tokenBody) ? tokenBody.token : undefined;
+    if (typeof token !== "string" || token === "")
+      return { ok: false, error: "token response missing 'token' field" };
 
     const manifestRes = await fetch(`https://ghcr.io/v2/${REPO}/manifests/${LATEST_TAG}`, {
       headers: {
@@ -229,18 +192,31 @@ export const realGhcrFetch: GhcrFetcher = async () => {
 };
 
 export function getActiveWorkCounts(): UpdateStatusResponse["active_work"] {
-  const builds = db
-    .query("SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND cron_id IS NULL")
-    .get() as { n: number };
-  const crons = db
-    .query("SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND cron_id IS NOT NULL")
-    .get() as { n: number };
-  const execs = db.query("SELECT COUNT(*) as n FROM exec_runs WHERE state = 'running'").get() as {
-    n: number;
-  };
-  // Project terminals only in v1 — host terminals (host-terminal.ts)
-  // aren't tracked by this map and aren't counted. Documented in the
-  // issue body.
+  const builds = requireRow(
+    db
+      .query<{ n: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND cron_id IS NULL",
+      )
+      .get(),
+  );
+  const crons = requireRow(
+    db
+      .query<{ n: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND cron_id IS NOT NULL",
+      )
+      .get(),
+  );
+  const execs = requireRow(
+    db
+      .query<
+        {
+          n: number;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT COUNT(*) as n FROM exec_runs WHERE state = 'running'")
+      .get(),
+  );
+
   return {
     builds_in_flight: builds.n,
     execs_in_flight: execs.n,
@@ -250,9 +226,6 @@ export function getActiveWorkCounts(): UpdateStatusResponse["active_work"] {
 }
 
 export function getDbBackupInfo(): UpdateStatusResponse["db_backup"] {
-  // #90: backed by db-backup.ts. Returns the freshness of the most
-  // recent VACUUM INTO snapshot in the backup directory, or the
-  // documented null shape when no snapshot exists.
   return getLatestBackupInfo();
 }
 

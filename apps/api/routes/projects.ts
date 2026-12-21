@@ -1,3 +1,4 @@
+import { writeLog } from "../log";
 import type {
   CreateProjectRequest,
   UpdateProjectRequest,
@@ -7,16 +8,15 @@ import { parseStringArray, serializeStringArray, validateStringArray } from "../
 import db from "../db";
 import { withProjectLifecycleLock, withProjectLifecycleLocks } from "../deploy";
 import { removeContainer, removeVolume, stopContainer } from "../docker";
-import { errorResponse, responseErrorMessage } from "../http";
+import { errorResponse, readJsonObject, responseErrorMessage } from "../http";
 import { reconcileGithubUrl, redactCredentials, serializeProject } from "../redact";
 import { validateCpus, validateMemoryLimitMb } from "../resource-limits";
 import { collectProjectVolumeDockerNames } from "./volumes";
 
-/** serializeProject (credential redaction) plus deserialization of the
- *  command/entrypoint JSON columns back into string arrays, so the API always
- *  presents them as arrays (or null) rather than leaking the stored JSON text. */
-function presentProject(row: { github_url?: string | null } & Record<string, unknown>) {
-  const redacted = serializeProject(row) as Record<string, unknown>;
+type ProjectRow = { github_url?: string | null } & Record<string, unknown>;
+
+function presentProject(row: ProjectRow) {
+  const redacted = serializeProject(row);
   return {
     ...redacted,
     command: parseStringArray(typeof redacted.command === "string" ? redacted.command : null),
@@ -26,11 +26,6 @@ function presentProject(row: { github_url?: string | null } & Record<string, unk
   };
 }
 
-/** Structural validation for source_credential_id on project save:
- *  null OK, positive integer OK iff the row exists. Host-mismatch and
- *  state checks belong to build-time resolution, not save time — the
- *  URL may change later and failed creds may recover. Save captures
- *  operator intent; build enforces readiness. */
 function validateSourceCredentialId(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
@@ -43,10 +38,6 @@ function validateSourceCredentialId(value: unknown): string | null {
   return null;
 }
 
-/** Run Caddy sync. On failure, return a 500 with a clear message that the DB write
- *  succeeded but the route is not active, plus the manual recovery command. The
- *  DB state is intentionally preserved: it captures the operator's intent and a
- *  retry will be idempotent. Returns null on success so callers can continue. */
 async function applyCaddySync(action: string): Promise<Response | null> {
   try {
     await syncCaddyRoutes();
@@ -66,60 +57,73 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
   if (!match) return null;
 
   const id = match[1] ? Number(match[1]) : null;
-  console.log(`[projects] ${req.method} /api/projects${id ? `/${id}` : ""}`);
+  writeLog(`[projects] ${req.method} /api/projects${id ? `/${id}` : ""}`);
 
   if (req.method === "GET" && !id) {
-    const rows = db.query("SELECT * FROM projects ORDER BY name").all() as Array<{
-      github_url: string | null;
-    }>;
-    console.log(`[projects] listing ${rows.length} projects`);
+    const rows = db
+      .query<
+        {
+          github_url: string | null;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT * FROM projects ORDER BY name")
+      .all();
+    writeLog(`[projects] listing ${rows.length} projects`);
     return Response.json(rows.map(presentProject));
   }
 
   if (req.method === "GET" && id) {
-    const row = db.query("SELECT * FROM projects WHERE id = ?").get(id) as {
-      github_url: string | null;
-    } | null;
+    const row = db
+      .query<
+        {
+          github_url: string | null;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT * FROM projects WHERE id = ?")
+      .get(id);
     if (!row) return errorResponse("Not found", 404);
     return Response.json(presentProject(row));
   }
 
   if (req.method === "POST" && !id) {
-    return await createProject((await req.json()) as Partial<CreateProjectRequest>);
+    const body = await readProjectRequest(req);
+    if (body instanceof Response) return body;
+    return await createProject(body);
   }
 
   if (req.method === "PUT" && id) {
-    return await updateProject(id, (await req.json()) as UpdateProjectRequest);
+    const body = await readProjectRequest(req);
+    if (body instanceof Response) return body;
+    return await updateProject(id, body);
   }
 
   if (req.method === "DELETE" && id) {
-    const projectIdentity = db.query("SELECT id, name FROM projects WHERE id = ?").get(id) as {
-      id: number;
-      name: string;
-    } | null;
+    const projectIdentity = db
+      .query<
+        {
+          id: number;
+          name: string;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT id, name FROM projects WHERE id = ?")
+      .get(id);
     const deleteProject = async () => {
-      // Stop and remove the container before deleting the project. The query
-      // happens inside the lifecycle lock so it sees the latest replacement.
       const project = db
-        .query("SELECT container_id, domain FROM projects WHERE id = ?")
-        .get(id) as {
-        container_id: string | null;
-        domain: string | null;
-      } | null;
+        .query<
+          {
+            container_id: string | null;
+            domain: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT container_id, domain FROM projects WHERE id = ?")
+        .get(id);
       if (project?.container_id) {
         try {
           await stopContainer(project.container_id);
           await removeContainer(project.container_id);
-        } catch {
-          // best effort — container may already be gone
-        }
+        } catch {}
       }
 
-      // #35: purge_volumes is an explicit destructive opt-in. By default the
-      // project's named Docker volumes are preserved (so a recreated project of
-      // the same name could remount them, and the operator never loses data to
-      // a misclick). Volume docker_names must be collected BEFORE the project
-      // row is deleted — the ON DELETE CASCADE wipes project_volumes too.
       const url2 = new URL(req.url);
       const purgeVolumes = url2.searchParams.get("purge_volumes") === "true";
       const volumeNames = purgeVolumes ? collectProjectVolumeDockerNames(id) : [];
@@ -132,11 +136,6 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
       ? await withProjectLifecycleLocks(projectIdentity, deleteProject)
       : await withProjectLifecycleLock(id, deleteProject);
 
-    // Both Caddy sync and volume purge attempt UNCONDITIONALLY. We must not
-    // return early on Caddy failure if a purge was requested: by this point
-    // project_volumes has been CASCADE-wiped, and `volumeNames` is the only
-    // remaining handle for the operator to act on. Skipping the purge would
-    // leak orphaned volumes that moor can no longer help clean up.
     let caddyFailure: Response | null = null;
     if (hadDomain) {
       caddyFailure = await applyCaddySync("Project deletion");
@@ -188,6 +187,77 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
   return null;
 }
 
+async function readProjectRequest(req: Request): Promise<UpdateProjectRequest | Response> {
+  const parsed = await readJsonObject(req);
+  if (!parsed.ok) return parsed.response;
+  const body = parseProjectRequest(parsed.value);
+  return typeof body === "string" ? errorResponse(body, 400) : body;
+}
+
+function parseProjectRequest(input: Record<string, unknown>): UpdateProjectRequest | string {
+  const output: UpdateProjectRequest = {};
+  if (input.name !== undefined) {
+    if (typeof input.name !== "string") return "name must be a string";
+    output.name = input.name;
+  }
+  if (
+    input.domain_port !== undefined &&
+    input.domain_port !== null &&
+    (typeof input.domain_port !== "number" ||
+      !Number.isInteger(input.domain_port) ||
+      input.domain_port <= 0)
+  ) {
+    return "domain_port must be a positive integer or null";
+  }
+  for (const key of ["github_url", "docker_image", "domain"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value !== null && typeof value !== "string") return `${key} must be a string or null`;
+    output[key] = value;
+  }
+  for (const key of ["branch", "dockerfile", "restart_policy"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string") return `${key} must be a string`;
+    output[key] = value;
+  }
+  const numberMessages = {
+    domain_port: "domain_port must be a positive integer or null",
+    memory_limit_mb: "memory_limit_mb must be an integer or null",
+    cpus: "cpus must be a number or null",
+    source_credential_id: "source_credential_id must be a positive integer or null",
+  } as const;
+  for (const key of ["domain_port", "memory_limit_mb", "cpus", "source_credential_id"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value !== null && typeof value !== "number") return numberMessages[key];
+    output[key] = value;
+  }
+  for (const key of ["command", "entrypoint"] as const) {
+    const value = input[key];
+    if (value === undefined) continue;
+    if (value === null) {
+      output[key] = null;
+      continue;
+    }
+    if (!Array.isArray(value)) return `${key} must be an array of strings`;
+    const items: string[] = [];
+    for (const item of value) {
+      if (typeof item !== "string") return `${key} entries must all be strings`;
+      items.push(item);
+    }
+    output[key] = items;
+  }
+  return output;
+}
+
+function validateProjectName(name: string): string | null {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
+    return "name must be alphanumeric (hyphens and underscores allowed)";
+  }
+  return null;
+}
+
 export async function createProject(body: Partial<CreateProjectRequest>): Promise<Response> {
   const {
     name,
@@ -204,13 +274,12 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
     command,
     entrypoint,
   } = body;
-  console.log(
+  writeLog(
     `[projects] create: name=${name} github_url=${redactCredentials(github_url) ?? ""} docker_image=${docker_image} branch=${branch || "main"} dockerfile=${dockerfile || "Dockerfile"} domain=${domain || ""} domain_port=${domain_port || ""} memory_limit_mb=${memory_limit_mb ?? ""} cpus=${cpus ?? ""} source_credential_id=${source_credential_id ?? ""}`,
   );
   if (!name) return errorResponse("name is required", 400);
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
-    return errorResponse("name must be alphanumeric (hyphens and underscores allowed)", 400);
-  }
+  const nameErr = validateProjectName(name);
+  if (nameErr) return errorResponse(nameErr, 400);
 
   const memErr = validateMemoryLimitMb(memory_limit_mb);
   if (memErr) return errorResponse(memErr, 400);
@@ -220,10 +289,7 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
   if (cmdErr) return errorResponse(cmdErr, 400);
   const epErr = validateStringArray(entrypoint, "entrypoint");
   if (epErr) return errorResponse(epErr, 400);
-  // docker_image projects cannot pin a source credential; the id is
-  // about to be force-nulled regardless of input. Skip validation so
-  // a caller mixing docker_image + a stale id doesn't get a 400 for
-  // a field that's being ignored anyway.
+
   if (!docker_image) {
     const credErr = validateSourceCredentialId(source_credential_id);
     if (credErr) return errorResponse(credErr, 400);
@@ -240,13 +306,10 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
       ? restart_policy
       : "unless-stopped";
 
-  // docker_image projects can't pin a source credential. Force null even
-  // if the caller sent one; build path only consumes it on the github_url
-  // route.
   const effectiveSourceCredentialId = docker_image ? null : (source_credential_id ?? null);
 
   const result = db
-    .query(
+    .query<ProjectRow, import("bun:sqlite").SQLQueryBindings[]>(
       "INSERT INTO projects (name, github_url, docker_image, branch, dockerfile, domain, domain_port, restart_policy, memory_limit_mb, cpus, source_credential_id, command, entrypoint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
     )
     .get(
@@ -264,14 +327,15 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
       serializeStringArray(command),
       serializeStringArray(entrypoint),
     );
+  if (!result) return errorResponse("Unable to create project", 500);
 
   if (domain?.trim()) {
     const failed = await applyCaddySync("Project");
     if (failed) return failed;
   }
 
-  const safe = presentProject(result as { github_url: string | null });
-  console.log("[projects] created:", JSON.stringify(safe));
+  const safe = presentProject(result);
+  writeLog("[projects] created:", JSON.stringify(safe));
   return Response.json(safe, { status: 201 });
 }
 
@@ -281,6 +345,10 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
 
   const validPolicies = ["no", "on-failure", "always", "unless-stopped"];
 
+  if (body.name !== undefined) {
+    const err = validateProjectName(body.name);
+    if (err) return errorResponse(err, 400);
+  }
   if ("memory_limit_mb" in body) {
     const err = validateMemoryLimitMb(body.memory_limit_mb);
     if (err) return errorResponse(err, 400);
@@ -297,24 +365,23 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
     const err = validateStringArray(body.entrypoint, "entrypoint");
     if (err) return errorResponse(err, 400);
   }
-  // Skip credential validation when the update switches to docker_image:
-  // source_credential_id is about to be force-cleared on this row, so a
-  // stale id in the body is irrelevant. Otherwise validate structurally.
+
   const switchingToDockerImage = "docker_image" in body && !!body.docker_image;
   if ("source_credential_id" in body && !switchingToDockerImage) {
     const err = validateSourceCredentialId(body.source_credential_id);
     if (err) return errorResponse(err, 400);
   }
 
-  // Reconciliation: if the incoming github_url matches the redacted form of the
-  // stored URL, the caller is round-tripping a previous read (the web UI's edit
-  // modal saving an unrelated field). Preserve the stored credentialed URL and
-  // skip both the write and the source-switching side effect for that case.
   let skipGithubUrl = false;
   if ("github_url" in body) {
-    const stored = db.query("SELECT github_url FROM projects WHERE id = ?").get(id) as {
-      github_url: string | null;
-    } | null;
+    const stored = db
+      .query<
+        {
+          github_url: string | null;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT github_url FROM projects WHERE id = ?")
+      .get(id);
     skipGithubUrl = reconcileGithubUrl(body.github_url, stored?.github_url ?? null).skip;
   }
 
@@ -334,12 +401,9 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
     "entrypoint",
   ] as const) {
     if (key === "github_url" && skipGithubUrl) continue;
-    // Skip any caller-supplied source_credential_id when switching to
-    // docker_image. The force-clear block below will set it to null.
-    // This drops invalid/stale ids on the floor instead of letting them
-    // hit the FK constraint mid-UPDATE.
+
     if (key === "source_credential_id" && switchingToDockerImage) continue;
-    if (key in body) {
+    if (key in body && body[key] !== undefined) {
       fields.push(`${key} = ?`);
       if (key === "domain") {
         values.push(body[key]?.trim() || null);
@@ -349,19 +413,14 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
           typeof policy === "string" && validPolicies.includes(policy) ? policy : "unless-stopped",
         );
       } else if (key === "command" || key === "entrypoint") {
-        // Stored as JSON text; an empty array or null clears the override.
         values.push(serializeStringArray(body[key]));
       } else {
-        // memory_limit_mb and cpus: null is the clear signal, numbers persist as-is.
-        values.push(body[key] as string | number | null);
+        const value = body[key];
+        if (value !== undefined) values.push(value);
       }
     }
   }
 
-  // When switching source type, clear the other. Reconciliation case is excluded:
-  // a round-tripped read should not clear docker_image.
-  // Switching to docker_image also force-clears source_credential_id so a stale
-  // credential id can't block the credential's deletion later via in_use.
   if ("docker_image" in body && body.docker_image) {
     if (!fields.some((f) => f.startsWith("github_url"))) {
       fields.push("github_url = ?");
@@ -378,7 +437,6 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
     }
   }
 
-  // Clear domain_port when domain is removed
   if ("domain" in body && !body.domain?.trim()) {
     if (!fields.some((f) => f.startsWith("domain_port"))) {
       fields.push("domain_port = ?");
@@ -386,14 +444,16 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
     }
   }
 
-  // A PUT whose only field is a round-tripped github_url is a no-op. Return the
-  // current row rather than failing with "no fields to update", so the UI's
-  // save-then-reload pattern keeps working.
   if (fields.length === 0) {
     if (skipGithubUrl) {
-      const current = db.query("SELECT * FROM projects WHERE id = ?").get(id) as {
-        github_url: string | null;
-      } | null;
+      const current = db
+        .query<
+          {
+            github_url: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT * FROM projects WHERE id = ?")
+        .get(id);
       if (!current) return errorResponse("Not found", 404);
       return Response.json(presentProject(current));
     }
@@ -411,16 +471,17 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
 
   values.push(id);
   const row = db
-    .query(`UPDATE projects SET ${fields.join(", ")} WHERE id = ? RETURNING *`)
+    .query<ProjectRow, import("bun:sqlite").SQLQueryBindings[]>(
+      `UPDATE projects SET ${fields.join(", ")} WHERE id = ? RETURNING *`,
+    )
     .get(...values);
 
   if (!row) return errorResponse("Not found", 404);
 
-  // Sync Caddy if domain-related fields changed
   if ("domain" in body || "domain_port" in body) {
     const failed = await applyCaddySync("Project");
     if (failed) return failed;
   }
 
-  return Response.json(presentProject(row as { github_url: string | null }));
+  return Response.json(presentProject(row));
 }

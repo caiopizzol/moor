@@ -1,15 +1,3 @@
-// HTTP routes for per-registry credentials. Server-level operator
-// configuration, lives under /api/server/ alongside drain/backup/update.
-//
-// Read shape is write-only: GET/list responses carry the metadata plus
-// `secret: { configured, kind }`; the raw secret never crosses the API
-// boundary. The pull path reads the secret directly from the DB layer.
-//
-// Hostname is rejected at the boundary if it would not match what
-// parseImageRef produces: no `/` (catches both `https://ghcr.io` and
-// `ghcr.io/owner/img`) and no whitespace. Without this, an operator
-// could store a credential that the pull-path lookup would never find.
-
 import { errorResponse, readJsonObject } from "../http";
 import {
   type CredentialMetadata,
@@ -98,20 +86,20 @@ type CreateOk = {
 type ParseErr = { ok: false; error: string };
 
 function parseCreateBody(body: Record<string, unknown>): CreateOk | ParseErr {
-  const hostErr = checkRequiredString(body.hostname, "hostname");
-  if (hostErr) return { ok: false, error: hostErr };
-  const userErr = checkRequiredString(body.username, "username");
-  if (userErr) return { ok: false, error: userErr };
-  const secErr = checkRequiredString(body.secret, "secret");
-  if (secErr) return { ok: false, error: secErr };
+  const hostnameValue = requiredString(body.hostname, "hostname");
+  if (!hostnameValue.ok) return hostnameValue;
+  const usernameValue = requiredString(body.username, "username");
+  if (!usernameValue.ok) return usernameValue;
+  const secretValue = requiredString(body.secret, "secret");
+  if (!secretValue.ok) return secretValue;
 
-  const hostname = body.hostname as string;
+  const hostname = hostnameValue.value;
   const hostShapeErr = checkHostnameShape(hostname);
   if (hostShapeErr) return { ok: false, error: hostShapeErr };
 
   return {
     ok: true,
-    value: { hostname, username: body.username as string, secret: body.secret as string },
+    value: { hostname, username: usernameValue.value, secret: secretValue.value },
   };
 }
 
@@ -126,22 +114,25 @@ function parseUpdateBody(body: Record<string, unknown>): UpdateOk | ParseErr {
   }
   const out: { username?: string; secret?: string } = {};
   if ("username" in body) {
-    const err = checkRequiredString(body.username, "username");
-    if (err) return { ok: false, error: err };
-    out.username = body.username as string;
+    const value = requiredString(body.username, "username");
+    if (!value.ok) return value;
+    out.username = value.value;
   }
   if ("secret" in body) {
-    const err = checkRequiredString(body.secret, "secret");
-    if (err) return { ok: false, error: err };
-    out.secret = body.secret as string;
+    const value = requiredString(body.secret, "secret");
+    if (!value.ok) return value;
+    out.secret = value.value;
   }
   return { ok: true, value: out };
 }
 
-function checkRequiredString(v: unknown, field: string): string | null {
-  if (typeof v !== "string") return `${field} must be a string`;
-  if (v.trim() === "") return `${field} must not be empty`;
-  return null;
+function requiredString(
+  value: unknown,
+  field: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof value !== "string") return { ok: false, error: `${field} must be a string` };
+  if (value.trim() === "") return { ok: false, error: `${field} must not be empty` };
+  return { ok: true, value };
 }
 
 function checkHostnameShape(host: string): string | null {
@@ -158,7 +149,6 @@ function mapDbError(e: unknown, hostname: string | null): Response {
     const label = hostname ? `for ${normalizeHostname(hostname)}` : "";
     return Response.json({ error: `credential ${label} already exists`.trim() }, { status: 409 });
   }
-  // Boundary already validates shape; reaching here means an unexpected
-  // DB-layer failure. Surface as 500 rather than swallow.
+
   return Response.json({ error: msg }, { status: 500 });
 }

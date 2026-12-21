@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ContainerStats } from "../lib/api";
 
-// #138: live per-project resource stats. Polls the single-snapshot
-// /container-stats endpoint while the tab is open. This is "right now" —
-// distinct from the History tab's retained trends + events. Network/block are
-// cumulative-since-container-start totals (same as `docker stats`).
-
 function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -18,9 +13,7 @@ export function ProjectStats({ projectId }: { projectId: number }) {
   const [stats, setStats] = useState<ContainerStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  // Single-flight: /container-stats can block up to 10s on the Docker daemon,
-  // longer than the 4s poll — without this, a slow call would stack multiple
-  // in-flight requests from one open tab.
+
   const inFlight = useRef(false);
 
   const load = useCallback(async () => {
@@ -38,7 +31,7 @@ export function ProjectStats({ projectId }: { projectId: number }) {
   }, [projectId]);
 
   useEffect(() => {
-    load();
+    void load();
     const t = setInterval(load, 4000);
     return () => clearInterval(t);
   }, [load]);

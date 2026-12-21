@@ -20,7 +20,7 @@ export async function restartCommand(
     return 1;
   }
   if (!json) output.stdout(`Restarting ${project.name}...\n`);
-  const result = await requestJson<unknown>(
+  const result = await requestJson(
     () => apiPost(`/api/projects/${project.id}/restart`),
     json,
     "Failed to restart",

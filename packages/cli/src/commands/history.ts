@@ -1,7 +1,13 @@
-import type { ProjectHistory } from "../../../contract/src/index";
 import { apiGet, findProject } from "../client";
 import { requestProjects } from "../project-response";
-import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
+import {
+  type CommandOutput,
+  defaultCommandOutput,
+  isFiniteNumber,
+  isRecord,
+  requestJson,
+  writeError,
+} from "../protocol";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -21,6 +27,7 @@ export function parseHistoryArgs(args: string[]): {
   let seenHours = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (a === undefined) continue;
     if (a === "--hours" || a.startsWith("--hours=")) {
       if (seenHours) return { hours, error: "--hours may be used only once" };
       seenHours = true;
@@ -68,25 +75,95 @@ export async function historyCommand(
   }
   const to = Date.now();
   const from = Math.max(0, to - parsed.hours * 3_600_000);
-  const result = await requestJson<ProjectHistory>(
+  const result = await requestJson(
     () => apiGet(`/api/projects/${project.id}/stats/history?from=${from}&to=${to}`),
     json,
     "Failed to get history",
     output,
   );
   if (!result.ok) return 1;
+  if (json) {
+    output.stdout(`${JSON.stringify(result.value)}\n`);
+    return 0;
+  }
+  const history = result.value;
+  let rendered: string | undefined;
   try {
-    output.stdout(
-      json ? `${JSON.stringify(result.value)}\n` : renderHistory(project.name, result.value),
-    );
+    rendered = isHistoryView(history) ? renderHistory(project.name, history) : undefined;
   } catch {
+    rendered = undefined;
+  }
+  if (rendered === undefined) {
     writeError(output, "Invalid history response", json);
     return 1;
   }
+  output.stdout(rendered);
   return 0;
 }
 
-function renderHistory(name: string, h: ProjectHistory): string {
+type HistoryEventView = { occurred_at_ms: number; action: string; source: string };
+
+type HistoryView = {
+  from_ms: number;
+  to_ms: number;
+  events: HistoryEventView[];
+  summary: {
+    sample_count: number;
+    running_sample_count: number;
+    cpu_percent_avg: number | null;
+    cpu_percent_max: number | null;
+    mem_bytes_max: number | null;
+    net_rx_bytes_total: number;
+    net_tx_bytes_total: number;
+    event_counts: Record<string, number>;
+    has_gap: boolean;
+  };
+};
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || isFiniteNumber(value);
+}
+
+function isHistoryEvent(value: unknown): value is HistoryEventView {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.occurred_at_ms) &&
+    typeof value.action === "string" &&
+    typeof value.source === "string"
+  );
+}
+
+function isNumberRecord(value: unknown): value is Record<string, number> {
+  return isRecord(value) && Object.values(value).every((count) => isFiniteNumber(count));
+}
+
+function isHistorySummary(value: unknown): value is HistoryView["summary"] {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.sample_count) &&
+    isFiniteNumber(value.running_sample_count) &&
+    isNullableNumber(value.cpu_percent_avg) &&
+    isNullableNumber(value.cpu_percent_max) &&
+    isNullableNumber(value.mem_bytes_max) &&
+    isFiniteNumber(value.net_rx_bytes_total) &&
+    isFiniteNumber(value.net_tx_bytes_total) &&
+    isNumberRecord(value.event_counts) &&
+    typeof value.has_gap === "boolean"
+  );
+}
+
+function isHistoryView(value: unknown): value is HistoryView {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.from_ms) &&
+    isFiniteNumber(value.to_ms) &&
+    Array.isArray(value.events) &&
+    value.events.every(isHistoryEvent) &&
+    isHistorySummary(value.summary)
+  );
+}
+
+function renderHistory(name: string, h: HistoryView): string {
   const lines: string[] = [];
   const s = h.summary;
   const windowH = Math.round(((h.to_ms - h.from_ms) / 3_600_000) * 10) / 10;

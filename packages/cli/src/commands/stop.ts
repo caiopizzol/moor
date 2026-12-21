@@ -19,7 +19,7 @@ export async function stopCommand(
     writeError(output, `Project "${selector}" not found`, json);
     return 1;
   }
-  const result = await requestJson<unknown>(
+  const result = await requestJson(
     () => apiPost(`/api/projects/${project.id}/stop`),
     json,
     "Failed to stop",

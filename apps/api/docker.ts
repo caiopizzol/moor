@@ -1,3 +1,4 @@
+import { writeError, writeLog, writeWarn } from "./log";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { ResolvedFile } from "./container-config";
@@ -8,11 +9,8 @@ import { redactCredentials, redactCredentialsInText, redactDockerBuildPath } fro
 import { buildPullAuthHeaders } from "./registry-auth";
 import { getCredentialByHostname } from "./registry-credentials-db";
 import { buildTar } from "./tar";
+import { isJsonObject, readJsonValue } from "./http";
 
-/** Injectable Docker fetcher. Production passes the module-local dockerFetch;
- *  tests pass a stub that records calls and returns synthetic Responses. Mirrors
- *  the LogsFetcher seam but carries method/body/headers for the create + start
- *  + archive flow. */
 export type DockerFetch = (
   path: string,
   opts?: RequestInit & { timeout?: number },
@@ -20,22 +18,17 @@ export type DockerFetch = (
 
 function findSocket(): string {
   if (process.env.DOCKER_HOST) return process.env.DOCKER_HOST.replace("unix://", "");
-  // Standard Linux path (Docker on VM / Linux host)
+
   if (existsSync("/var/run/docker.sock")) return "/var/run/docker.sock";
-  // macOS Docker Desktop path
+
   return `${homedir()}/.docker/run/docker.sock`;
 }
 
 export const SOCKET = findSocket();
 
-// #131: label keys stamped on every moor-created project container, used by
-// the observability event consumer to correlate Docker /events back to a
-// project. Namespaced under sh.moor to avoid clashing with image/compose
-// labels.
 export const LABEL_PROJECT_ID = "sh.moor.project_id";
 export const LABEL_PROJECT_NAME = "sh.moor.project_name";
 
-/** Build the moor container-label set for a project. */
 export function projectLabels(projectId: number, projectName: string): Record<string, string> {
   return {
     [LABEL_PROJECT_ID]: String(projectId),
@@ -43,19 +36,84 @@ export function projectLabels(projectId: number, projectName: string): Record<st
   };
 }
 
-const BUILD_TIMEOUT = 1_800_000; // 30 minutes
+const BUILD_TIMEOUT = 1_800_000;
+
+function requiredString(value: unknown, field: string): string {
+  if (!isJsonObject(value) || typeof value[field] !== "string") {
+    throw new Error(`Docker response missing string field ${field}`);
+  }
+  return value[field];
+}
+
+function requiredNumber(value: unknown, field: string): number {
+  if (!isJsonObject(value) || typeof value[field] !== "number") {
+    throw new Error(`Docker response missing numeric field ${field}`);
+  }
+  return value[field];
+}
+
+type DockerFrame = { streamType: number; payload: Uint8Array };
+
+function splitDockerFrames(raw: Uint8Array): DockerFrame[] {
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const frames: DockerFrame[] = [];
+  let offset = 0;
+  while (offset + 8 <= raw.length) {
+    const streamType = view.getUint8(offset);
+    const size = view.getUint32(offset + 4);
+    offset += 8;
+    frames.push({ streamType, payload: raw.slice(offset, offset + size) });
+    offset += size;
+  }
+  return frames;
+}
+
+function decodeExecFrames(raw: Uint8Array): { stdout: string; stderr: string } {
+  const decoder = new TextDecoder();
+  let stdout = "";
+  let stderr = "";
+  for (const frame of splitDockerFrames(raw)) {
+    const chunk = decoder.decode(frame.payload);
+    if (frame.streamType === 1) stdout += chunk;
+    else if (frame.streamType === 2) stderr += chunk;
+  }
+  return { stdout, stderr };
+}
+
+async function inspectExecExitCode(execId: string): Promise<number | null> {
+  const res = await dockerFetch(`/v1.44/exec/${execId}/json`);
+  if (!res.ok) {
+    throw new Error(`Exec inspect failed: ${res.status} ${await res.text()}`);
+  }
+  const inspect = await readJsonValue(res);
+  if (
+    !isJsonObject(inspect) ||
+    !(typeof inspect.ExitCode === "number" || inspect.ExitCode === null)
+  ) {
+    throw new Error("Exec inspect returned an invalid payload");
+  }
+  return inspect.ExitCode;
+}
+
+async function requiredExecExitCode(execId: string): Promise<number> {
+  const exitCode = await inspectExecExitCode(execId);
+  if (exitCode === null) throw new Error(`Exec ${execId} finished without an exit code`);
+  return exitCode;
+}
+
+function requiredBoolean(value: unknown, field: string): boolean {
+  if (!isJsonObject(value) || typeof value[field] !== "boolean") {
+    throw new Error(`Docker response missing boolean field ${field}`);
+  }
+  return value[field];
+}
 
 async function dockerFetch(
   path: string,
   opts?: RequestInit & { timeout?: number },
 ): Promise<Response> {
   const { timeout = 30000, signal, ...init } = opts ?? {};
-  // `timeout: 0` disables the internal safety timer. The caller's `signal` is
-  // then the only abort path. Used by execInContainer for /exec/start, where
-  // the exec may legitimately run for an operator-supplied timeout_ms greater
-  // than 30s — letting dockerFetch fire its own 30s timer would silently
-  // truncate long execs before the kill flow could run. Phase B (async exec)
-  // needs the same opt-out for jobs that can take hours.
+
   const timeoutSignal = timeout > 0 ? AbortSignal.timeout(timeout) : null;
   let combinedSignal: AbortSignal | undefined;
   if (signal && timeoutSignal) {
@@ -63,18 +121,16 @@ async function dockerFetch(
   } else {
     combinedSignal = signal ?? timeoutSignal ?? undefined;
   }
-  console.log(`[docker-api] ${init.method || "GET"} ${redactDockerBuildPath(path)}`);
+  writeLog(`[docker-api] ${init.method || "GET"} ${redactDockerBuildPath(path)}`);
   const res = await fetch(`http://localhost${path}`, {
     ...init,
     unix: SOCKET,
     signal: combinedSignal,
   });
-  console.log(`[docker-api] → ${res.status} ${res.statusText}`);
+  writeLog(`[docker-api] → ${res.status} ${res.statusText}`);
   return res;
 }
 
-/** Resolve the compose project name by inspecting moor's own container labels.
- *  Docker sets HOSTNAME to the container short ID by default. Cached lazily. */
 let cachedProject: string | null = null;
 export async function getComposeProject(fetchImpl: DockerFetch = dockerFetch): Promise<string> {
   if (fetchImpl === dockerFetch && cachedProject) return cachedProject;
@@ -84,8 +140,13 @@ export async function getComposeProject(fetchImpl: DockerFetch = dockerFetch): P
   if (!res.ok) {
     throw new Error(`Self-inspect failed (status ${res.status}); not running under compose?`);
   }
-  const data = (await res.json()) as { Config?: { Labels?: Record<string, string> } };
-  const project = data.Config?.Labels?.["com.docker.compose.project"];
+  const data = await readJsonValue(res);
+  const config = isJsonObject(data) && isJsonObject(data.Config) ? data.Config : undefined;
+  const labels = config && isJsonObject(config.Labels) ? config.Labels : undefined;
+  const project =
+    labels && typeof labels["com.docker.compose.project"] === "string"
+      ? labels["com.docker.compose.project"]
+      : undefined;
   if (!project) {
     throw new Error("com.docker.compose.project label missing on self");
   }
@@ -93,8 +154,6 @@ export async function getComposeProject(fetchImpl: DockerFetch = dockerFetch): P
   return project;
 }
 
-/** Find the Caddy container by compose labels for the current project.
- *  Returns the container ID. Throws if not found. */
 export async function findCaddyContainerId(fetchImpl: DockerFetch = dockerFetch): Promise<string> {
   const project = await getComposeProject(fetchImpl);
   const filters = JSON.stringify({
@@ -102,15 +161,13 @@ export async function findCaddyContainerId(fetchImpl: DockerFetch = dockerFetch)
   });
   const res = await fetchImpl(`/v1.44/containers/json?filters=${encodeURIComponent(filters)}`);
   if (!res.ok) throw new Error(`Container list failed: ${res.status}`);
-  const containers = (await res.json()) as Array<{ Id: string }>;
-  if (containers.length === 0) {
+  const value = await readJsonValue(res);
+  if (!Array.isArray(value) || value.length === 0 || !isJsonObject(value[0])) {
     throw new Error(`No caddy container found for compose project "${project}"`);
   }
-  return containers[0].Id;
+  return requiredString(value[0], "Id");
 }
 
-/** Find the default compose network for the current project.
- *  Returns the network name (suitable for /networks/{name}/connect). */
 export async function findDefaultNetworkName(
   fetchImpl: DockerFetch = dockerFetch,
 ): Promise<string> {
@@ -120,26 +177,28 @@ export async function findDefaultNetworkName(
   });
   const res = await fetchImpl(`/v1.44/networks?filters=${encodeURIComponent(filters)}`);
   if (!res.ok) throw new Error(`Network list failed: ${res.status}`);
-  const networks = (await res.json()) as Array<{ Name: string }>;
-  if (networks.length === 0) {
+  const value = await readJsonValue(res);
+  if (!Array.isArray(value) || value.length === 0 || !isJsonObject(value[0])) {
     throw new Error(`No default compose network found for project "${project}"`);
   }
-  return networks[0].Name;
+  return requiredString(value[0], "Name");
 }
 
-/** Parse a single Docker JSON build line into clean text. Returns null if nothing to display. */
 function parseBuildLine(line: string): { text: string; error?: boolean } | null {
   try {
-    const parsed = JSON.parse(line);
-    if (parsed.error) return { text: `ERROR: ${parsed.error}\n`, error: true };
-    if (parsed.stream) return { text: parsed.stream };
-    if (parsed.aux?.ID) return { text: `Built image: ${parsed.aux.ID.slice(0, 19)}\n` };
-    // Docker pull progress (e.g. "Pulling from library/golang", "Downloading", "Extracting")
+    const parsed: unknown = JSON.parse(line);
+    if (!isJsonObject(parsed)) return null;
+    if (typeof parsed.error === "string") return { text: `ERROR: ${parsed.error}\n`, error: true };
+    if (typeof parsed.stream === "string") return { text: parsed.stream };
+    if (isJsonObject(parsed.aux) && typeof parsed.aux.ID === "string") {
+      return { text: `Built image: ${parsed.aux.ID.slice(0, 19)}\n` };
+    }
+
     if (parsed.status) {
-      const id = parsed.id ? `${parsed.id}: ` : "";
-      // Skip noisy per-layer progress bars, show status changes only
+      const id = typeof parsed.id === "string" ? `${parsed.id}: ` : "";
+
       if (parsed.progress) return null;
-      return { text: `${id}${parsed.status}\n` };
+      return typeof parsed.status === "string" ? { text: `${id}${parsed.status}\n` } : null;
     }
   } catch {
     return { text: `${line}\n` };
@@ -147,18 +206,6 @@ function parseBuildLine(line: string): { text: string; error?: boolean } | null 
   return null;
 }
 
-/** Build a Docker image. Calls onLine for each parsed line as it arrives.
- *  Returns void: callers own persistence (see BuildRun in
- *  apps/api/build-runs.ts). An earlier full-string return value kept an
- *  unbounded copy of the build log alive in API memory, which defeated
- *  the 64 KiB tail cap on the durable side.
- *
- *  Credential redaction: cloneUrl may carry user:pass@ (resolved in the
- *  route layer from a source_credential_id, or a legacy embedded URL).
- *  Every emitted text — stream lines, the thrown error, and the non-OK
- *  response body — is run through redactCredentialsInText before
- *  leaving this function. Docker still sees the credentialed URL on
- *  the wire because that's what authenticates the clone. */
 export async function buildImageStreaming(
   cloneUrl: string,
   branch: string,
@@ -173,12 +220,10 @@ export async function buildImageStreaming(
   const remote = `${gitUrl}#${branch}`;
   const params = new URLSearchParams({ remote, t: tag, dockerfile });
   if (noCache) params.set("nocache", "true");
-  console.log(
+  writeLog(
     `[buildImageStreaming] remote=${redactCredentials(remote) ?? remote} tag=${tag} dockerfile=${dockerfile} nocache=${noCache}`,
   );
-  // BuildRun.cancel() aborts this request. Historical manual testing
-  // reported daemon-side cancellation with the classic builder; that
-  // observation does not establish BuildKit behavior or automated coverage.
+
   const res = await fetchImpl(`/v1.44/build?${params}`, {
     method: "POST",
     timeout: BUILD_TIMEOUT,
@@ -187,13 +232,10 @@ export async function buildImageStreaming(
 
   if (!res.ok) {
     const body = await res.text();
-    // Docker may echo the remote URL in the body; redact before throwing.
+
     throw new Error(redactCredentialsInText(`Docker build failed: ${res.status} ${body}`));
   }
 
-  // Every text crossing onLine and the final throw goes through this
-  // redactor: Docker daemon error frames frequently include the remote
-  // URL ("fatal: Authentication failed for 'https://x:tok@github.com/...'").
   const safeEmit = (text: string): void => onLine(redactCredentialsInText(text));
 
   let buildError: string | null = null;
@@ -229,14 +271,14 @@ export async function buildImageStreaming(
   if (buildError) throw new Error(redactCredentialsInText(buildError));
 }
 
-/** Parse a single Docker pull JSON line into display text. */
 function parsePullLine(line: string): { text: string; error?: boolean } | null {
   try {
-    const parsed = JSON.parse(line);
-    if (parsed.error) return { text: `ERROR: ${parsed.error}\n`, error: true };
-    if (parsed.status) {
-      const id = parsed.id ? `${parsed.id}: ` : "";
-      // Skip noisy per-layer progress bars, show status changes only
+    const parsed: unknown = JSON.parse(line);
+    if (!isJsonObject(parsed)) return null;
+    if (typeof parsed.error === "string") return { text: `ERROR: ${parsed.error}\n`, error: true };
+    if (typeof parsed.status === "string") {
+      const id = typeof parsed.id === "string" ? `${parsed.id}: ` : "";
+
       if (parsed.progress) return null;
       return { text: `${id}${parsed.status}\n` };
     }
@@ -246,8 +288,6 @@ function parsePullLine(line: string): { text: string; error?: boolean } | null {
   return null;
 }
 
-/** Pull a Docker image with streaming output. Returns void: callers own
- *  persistence (see BuildRun). Same rationale as buildImageStreaming. */
 export async function pullImageStreaming(
   imageRef: string,
   onLine: (text: string) => void,
@@ -259,24 +299,20 @@ export async function pullImageStreaming(
   params.set("fromImage", parsed.fromImage);
   if (parsed.tag !== null) params.set("tag", parsed.tag);
 
-  // Explicitly set platform to avoid manifest parsing failures on multi-arch images.
-  // /version is called anonymously: no registry credential involved.
   try {
     const versionRes = await fetchImpl("/v1.44/version");
     if (versionRes.ok) {
-      const version = (await versionRes.json()) as { Os: string; Arch: string };
-      params.set("platform", `${version.Os}/${version.Arch}`);
+      const version = await readJsonValue(versionRes);
+      const os = isJsonObject(version) && typeof version.Os === "string" ? version.Os : null;
+      const arch = isJsonObject(version) && typeof version.Arch === "string" ? version.Arch : null;
+      if (os && arch) params.set("platform", `${os}/${arch}`);
     }
-  } catch {
-    // Fall back to no platform — let Docker decide
-  }
+  } catch {}
 
-  // Look up a credential by the registry host extracted from the ref.
-  // No match → no header → anonymous pull (preserves today's public-image behavior).
   const credential = getCredentialByHostname(parsed.registryHost);
   const authHeaders = buildPullAuthHeaders(parsed, credential);
 
-  console.log(
+  writeLog(
     `[pullImageStreaming] fromImage=${parsed.fromImage} tag=${parsed.tag ?? "(digest)"} platform=${params.get("platform") ?? "auto"} auth=${credential ? `host=${parsed.registryHost}` : "anonymous"}`,
   );
 
@@ -325,15 +361,6 @@ export async function pullImageStreaming(
   if (pullError) throw new Error(pullError);
 }
 
-/** #134: run `start` for a just-created container, removing the container if it
- *  throws. createAndStartContainer creates the container before this runs but
- *  only persists container_id after it returns, so a network-attach or start
- *  failure here would otherwise orphan a `Created` container that project
- *  delete can't reap. Cleanup is best-effort and never masks the original
- *  error — the start/connect failure is always what propagates. `remove` is
- *  injectable for tests; production uses removeContainer (force DELETE, treats
- *  404 as already-gone, throws on other failures so the cleanup log is
- *  truthful about whether the orphan was actually removed). */
 export async function startOrCleanup(
   id: string,
   start: () => Promise<void>,
@@ -344,12 +371,12 @@ export async function startOrCleanup(
   } catch (startErr) {
     try {
       await remove(id);
-      console.warn(
+      writeWarn(
         `[createContainer] removed orphaned container ${id.slice(0, 12)} after start/connect failure`,
       );
     } catch (cleanupErr) {
       const m = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
-      console.warn(
+      writeWarn(
         `[createContainer] could not remove container ${id.slice(0, 12)} after start/connect failure: ${m} (original error preserved)`,
       );
     }
@@ -357,18 +384,12 @@ export async function startOrCleanup(
   }
 }
 
-/** Optional declarative container config beyond env/ports/volumes: command +
- *  entrypoint overrides (omitted → image default) and files written into the
- *  container before start. */
 export type ContainerExtras = {
   command?: string[] | null;
   entrypoint?: string[] | null;
   files?: ResolvedFile[];
 };
 
-/** Build the Docker container-create body. Pure (no I/O) so the create-body
- *  contract — including the rule that Cmd/Entrypoint appear ONLY when set — is
- *  unit-testable without a Docker socket. */
 export function buildContainerCreateBody(opts: {
   imageTag: string;
   envVars: { key: string; value: string }[];
@@ -384,10 +405,6 @@ export function buildContainerCreateBody(opts: {
   const limits = opts.limits ?? {};
   const volumes = opts.volumes ?? [];
 
-  // Build port bindings for Docker API. Bind to loopback so project containers
-  // are reachable from inside the VM for local debugging but not from the public
-  // internet. Caddy reaches them over the internal compose default network using
-  // Docker DNS, not via host ports, so this does not affect domain routing.
   const exposedPorts: Record<string, object> = {};
   const portBindings: Record<string, { HostIp: string; HostPort: string }[]> = {};
   for (const { host_port, container_port } of ports) {
@@ -396,11 +413,6 @@ export function buildContainerCreateBody(opts: {
     portBindings[key] = [{ HostIp: "127.0.0.1", HostPort: String(host_port) }];
   }
 
-  // #36: per-project memory and CPU limits. Setting Memory and MemorySwap to
-  // the same value gives the container a hard memory cap with no swap headroom
-  // — without this, a memory-limited container could still page heavily into
-  // host swap. NanoCpus is Docker's cgroup CPU quota (cpus * 1e9 = nanoseconds
-  // of CPU time per second).
   const hostConfig: Record<string, unknown> = {
     RestartPolicy: { Name: opts.restartPolicy ?? "unless-stopped" },
     PortBindings: portBindings,
@@ -414,10 +426,6 @@ export function buildContainerCreateBody(opts: {
     hostConfig.NanoCpus = Math.round(limits.cpus * 1e9);
   }
 
-  // #35: named-volume mounts. Type "volume" means Docker manages the volume
-  // lifecycle (auto-creates on first reference if missing) and stores data
-  // under /var/lib/docker/volumes/<name>. docker_name is what we stored at
-  // config-creation time so renaming the project doesn't lose the data.
   if (volumes.length > 0) {
     hostConfig.Mounts = volumes.map((v) => ({
       Type: "volume",
@@ -426,11 +434,6 @@ export function buildContainerCreateBody(opts: {
     }));
   }
 
-  // #131: container labels for observability event correlation. Top-level
-  // sibling of HostConfig (Docker's create body puts Labels at the config
-  // level, not under HostConfig). The Docker /events consumer reads these from
-  // each event's Actor.Attributes to map a container back to its project
-  // without a timing-sensitive container_id round-trip.
   const body: Record<string, unknown> = {
     Image: opts.imageTag,
     Env: opts.envVars.map((e) => `${e.key}=${e.value}`),
@@ -439,23 +442,11 @@ export function buildContainerCreateBody(opts: {
     HostConfig: hostConfig,
   };
 
-  // Command/entrypoint override: only set the fields when present so the image
-  // default is preserved otherwise. An empty array would tell Docker to CLEAR
-  // the image default — the storage layer maps "unset" to null/undefined, so an
-  // empty array never reaches here from absence of input.
   if (opts.command && opts.command.length > 0) body.Cmd = opts.command;
   if (opts.entrypoint && opts.entrypoint.length > 0) body.Entrypoint = opts.entrypoint;
   return body;
 }
 
-/** Write declarative project files into a container via Docker's archive
- *  endpoint. Runs on every (re)create, right before start, so the files always
- *  match the stored specs. We PUT to path=/ with each entry's absolute path
- *  (leading slash stripped) as the tar member name; Docker creates intermediate
- *  directories during extraction. The mode in each tar header is honored, so a
- *  TLS key can land as 0600, and copyUIDGID gives each file to the container's
- *  user, so an image that runs as non-root can read it. fetchImpl is
- *  injectable for tests. */
 export async function putContainerArchive(
   containerId: string,
   files: ResolvedFile[],
@@ -467,17 +458,14 @@ export async function putContainerArchive(
   const res = await fetchImpl(`/v1.44/containers/${containerId}/archive?path=/&copyUIDGID=1`, {
     method: "PUT",
     headers: { "Content-Type": "application/x-tar" },
-    // Uint8Array is a valid fetch body at runtime (Bun/Node); the TS lib's
-    // BodyInit is narrower, so cast through unknown like the docker tests do.
-    body: tar as unknown as BodyInit,
+
+    body: Buffer.from(tar),
   });
   if (!res.ok) {
     const err = await res.text();
     throw new Error(`Container file injection failed (${res.status}): ${err}`);
   }
-  console.log(
-    `[createContainer] injected ${files.length} file(s) into ${containerId.slice(0, 12)}`,
-  );
+  writeLog(`[createContainer] injected ${files.length} file(s) into ${containerId.slice(0, 12)}`);
 }
 
 export async function createAndStartContainer(
@@ -490,19 +478,19 @@ export async function createAndStartContainer(
   volumes: Array<{ docker_name: string; target: string }> = [],
   labels: Record<string, string> = {},
   extras: ContainerExtras = {},
-  // Injectable for tests; production uses the module dockerFetch.
+
   fetchImpl: DockerFetch = dockerFetch,
 ): Promise<string> {
   const files = extras.files ?? [];
-  console.log(
+  writeLog(
     `[createContainer] image=${imageTag} name=${name} envVars=${envVars.length} ports=${ports.length} mem_mb=${limits.memoryLimitMb ?? ""} cpus=${limits.cpus ?? ""} volumes=${volumes.length} cmd=${extras.command ? extras.command.length : ""} entrypoint=${extras.entrypoint ? extras.entrypoint.length : ""} files=${files.length}`,
   );
-  // Remove existing container with this name if it exists
+
   try {
-    console.log(`[createContainer] removing existing container ${name}...`);
+    writeLog(`[createContainer] removing existing container ${name}...`);
     await fetchImpl(`/v1.44/containers/${name}?force=true`, { method: "DELETE" });
   } catch {
-    console.log("[createContainer] no existing container to remove");
+    writeLog("[createContainer] no existing container to remove");
   }
 
   const body = buildContainerCreateBody({
@@ -528,29 +516,17 @@ export async function createAndStartContainer(
     throw new Error(`Container create failed: ${err}`);
   }
 
-  const { Id } = (await createRes.json()) as { Id: string };
+  const Id = requiredString(await readJsonValue(createRes), "Id");
 
-  // Connect to the compose default network so Caddy can reach the container.
-  // Resolved by compose labels (not hardcoded).
-  //
-  // We only soft-skip the dev-mode case (moor running outside compose, so
-  // self-inspect fails). Once we know moor IS under compose, any failure in
-  // the network list or the attach itself is a real production error and
-  // propagates - otherwise we'd be starting a container Caddy cannot reach.
   let underCompose = false;
   try {
     await getComposeProject(fetchImpl);
     underCompose = true;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.warn(`[createContainer] not running under compose; skipping network attach: ${msg}`);
+    writeWarn(`[createContainer] not running under compose; skipping network attach: ${msg}`);
   }
-  // #134: the container now EXISTS in Docker, but container_id is only
-  // persisted on the project row AFTER this function returns. So any failure
-  // attaching the network, injecting files, or starting it must remove the
-  // orphan here — otherwise it lingers in `Created` state and project delete
-  // can't reap it (the row has container_id = NULL). Cleanup is best-effort and
-  // never masks the original failure.
+
   await startOrCleanup(
     Id,
     async () => {
@@ -566,20 +542,16 @@ export async function createAndStartContainer(
         );
         if (!connectRes.ok) {
           const detail = await connectRes.text();
-          // Docker returns 403 with "endpoint with name X already exists" or
-          // "Container already attached" when the container is already on this
-          // network. Treat that case as success; everything else is a real error.
+
           const alreadyConnected =
             connectRes.status === 403 && /already|endpoint .* exists/i.test(detail);
           if (!alreadyConnected) {
             throw new Error(`Network connect failed (${connectRes.status}): ${detail}`);
           }
         }
-        console.log(`[createContainer] connected ${name} to ${networkName}`);
+        writeLog(`[createContainer] connected ${name} to ${networkName}`);
       }
 
-      // Inject declarative files BEFORE start so the process sees them on boot.
-      // Runs on every (re)create, same lifecycle point as env.
       if (files.length > 0) {
         await putContainerArchive(Id, files, fetchImpl);
       }
@@ -597,16 +569,16 @@ export async function createAndStartContainer(
 }
 
 export async function stopContainer(containerId: string): Promise<void> {
-  console.log(`[stopContainer] stopping ${containerId.slice(0, 12)}...`);
+  writeLog(`[stopContainer] stopping ${containerId.slice(0, 12)}...`);
   const res = await dockerFetch(`/v1.44/containers/${containerId}/stop?t=10`, {
     method: "POST",
     timeout: 30000,
   });
-  console.log(`[stopContainer] response: ${res.status} ${res.statusText}`);
-  // 304 = already stopped, 404 = container gone — both are fine
+  writeLog(`[stopContainer] response: ${res.status} ${res.statusText}`);
+
   if (!res.ok && res.status !== 304 && res.status !== 404) {
     const err = await res.text();
-    console.error(`[stopContainer] error body: ${err}`);
+    writeError(`[stopContainer] error body: ${err}`);
     throw new Error(`Container stop failed (${res.status}): ${err}`);
   }
 }
@@ -619,61 +591,37 @@ async function removeContainerWithFetch(
   containerId: string,
   fetchImpl: DockerFetch,
 ): Promise<void> {
-  console.log(`[removeContainer] removing ${containerId.slice(0, 12)}...`);
+  writeLog(`[removeContainer] removing ${containerId.slice(0, 12)}...`);
   const res = await fetchImpl(`/v1.44/containers/${containerId}?force=true`, {
     method: "DELETE",
   });
-  // 404 = already gone, which is success for a force-remove. Any other non-2xx
-  // is a real failure and must throw: callers wrap this in try/catch and treat
-  // removal as best-effort, but they need to TELL failure from success — e.g.
-  // startOrCleanup (#134) must not log "removed orphaned container" when Docker
-  // actually refused the delete. (Previously this logged and returned, which
-  // silently reported success.)
+
   if (!res.ok && res.status !== 404) {
     const err = await res.text();
     throw new Error(`removeContainer failed (${res.status}): ${err}`);
   }
 }
 
-/** #35: delete a Docker volume by name. Returns whether the volume was removed
- *  (or didn't exist), or an error string on failure. Used only by the explicit
- *  purge path on project delete — never by moor_volume_remove. */
 export async function removeVolume(
   name: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  console.log(`[removeVolume] removing ${name}`);
+  writeLog(`[removeVolume] removing ${name}`);
   const del = await dockerFetch(`/v1.44/volumes/${encodeURIComponent(name)}?force=true`, {
     method: "DELETE",
   });
   if (del.ok || del.status === 404) return { ok: true };
   const text = await del.text();
-  console.error(`[removeVolume] failed name=${name} status=${del.status} body=${text}`);
+  writeError(`[removeVolume] failed name=${name} status=${del.status} body=${text}`);
   return { ok: false, error: text };
 }
 
-// #34 Phase A: callers can set a per-exec timeout instead of the previous
-// hardcoded 10-minute ceiling. Cron and Caddy paths keep the default; only the
-// /exec route and moor_exec MCP tool forward operator-supplied values.
 export const EXEC_TIMEOUT_DEFAULT_MS = 600_000;
 export const EXEC_TIMEOUT_MIN_MS = 1_000;
 export const EXEC_TIMEOUT_MAX_MS = 3_600_000;
 
-// #34 Phase A.5: on timeout we must actually terminate the in-container process,
-// not just close the HTTP connection. The wrapper writes the container-local PID
-// to a tmp file so a sidecar exec can walk the descendant tree from that PID
-// and send signals to each. The map keeps containerId + pidFile available to
-// killExec, which is what cron's stopCronRun also relies on so both paths
-// benefit. Note: the descendant scan is a snapshot — children forked AFTER the
-// initial scan but during the grace window can escape. The post-kill /proc
-// re-read covers the scanned tree, not arbitrary later orphans.
 type ExecTracking = { containerId: string; pidFile: string };
 const trackedExecs = new Map<string, ExecTracking>();
 
-/** Custom error thrown by execInContainer on timeout. Surfaces the kill outcome
- *  so callers (HTTP route, MCP tool) can tell the operator whether the workload
- *  was actually stopped or just disconnected from. `live` is the count of
- *  descendants still in a non-zombie state after the kill attempt — anything
- *  greater than zero means the kill did not fully take effect. */
 export class ExecTimeoutError extends Error {
   readonly timeout_ms: number;
   readonly killSentTo: string | null;
@@ -696,9 +644,6 @@ export class ExecTimeoutError extends Error {
   }
 }
 
-/** Run an unwrapped exec for internal housekeeping (kill, pidfile cleanup).
- *  Bypasses execInContainer to avoid recursion through the wrapper and the
- *  tracking map. Short timeout, no signal. */
 async function execRaw(
   containerId: string,
   command: string,
@@ -714,7 +659,7 @@ async function execRaw(
     }),
   });
   if (!create.ok) throw new Error(`Exec create failed: ${await create.text()}`);
-  const { Id } = (await create.json()) as { Id: string };
+  const Id = requiredString(await readJsonValue(create), "Id");
 
   const start = await dockerFetch(`/v1.44/exec/${Id}/start`, {
     method: "POST",
@@ -724,26 +669,8 @@ async function execRaw(
   });
   if (!start.ok) throw new Error(`Exec start failed: ${await start.text()}`);
 
-  const raw = new Uint8Array(await start.arrayBuffer());
-  let stdout = "";
-  let stderr = "";
-  const decoder = new TextDecoder();
-  let offset = 0;
-  while (offset + 8 <= raw.length) {
-    const streamType = raw[offset];
-    const size =
-      (raw[offset + 4] << 24) | (raw[offset + 5] << 16) | (raw[offset + 6] << 8) | raw[offset + 7];
-    offset += 8;
-    const chunk = decoder.decode(raw.slice(offset, offset + size));
-    if (streamType === 1) stdout += chunk;
-    else if (streamType === 2) stderr += chunk;
-    offset += size;
-  }
-
-  const inspect = (await (await dockerFetch(`/v1.44/exec/${Id}/json`)).json()) as {
-    ExitCode: number;
-  };
-  return { stdout, stderr, exitCode: inspect.ExitCode };
+  const { stdout, stderr } = decodeExecFrames(new Uint8Array(await start.arrayBuffer()));
+  return { stdout, stderr, exitCode: await requiredExecExitCode(Id) };
 }
 
 export async function execInContainer(
@@ -754,11 +681,10 @@ export async function execInContainer(
   const timeout = opts?.timeout_ms ?? EXEC_TIMEOUT_DEFAULT_MS;
   const killToken = crypto.randomUUID();
   const pidFile = `/tmp/.moor-exec-${killToken}.pid`;
-  console.log(
+  writeLog(
     `[execInContainer] container=${containerId.slice(0, 12)} cmd="${command}" timeout_ms=${timeout} kill_token=${killToken}`,
   );
 
-  // Create exec with the PID-capturing wrapper
   const createRes = await dockerFetch(`/v1.44/containers/${containerId}/exec`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -770,24 +696,18 @@ export async function execInContainer(
   });
 
   if (!createRes.ok) throw new Error(`Exec create failed: ${await createRes.text()}`);
-  const { Id } = (await createRes.json()) as { Id: string };
+  const Id = requiredString(await readJsonValue(createRes), "Id");
 
   trackedExecs.set(Id, { containerId, pidFile });
   opts?.onExecId?.(Id);
 
-  // Manage timeout ourselves so we can kill the in-container process BEFORE
-  // tearing down the HTTP connection. The user's AbortSignal still works.
   const ac = new AbortController();
   const userAbort = () => ac.abort();
   opts?.signal?.addEventListener("abort", userAbort, { once: true });
 
   let timedOut = false;
   let killResult: { sentTo: string | null; live: number } = { sentTo: null, live: 0 };
-  // Track when the timeout callback has finished computing the kill result.
-  // SIGTERM from the kill often closes the user's dockerFetch before
-  // `await runKill` resolves, so the main flow can reach `if (timedOut)`
-  // with killResult still at its initial value — that's the bug that caused
-  // "could not locate process" reports while the kill had actually worked.
+
   let killDoneResolve: () => void = () => {};
   const killDone = new Promise<void>((r) => {
     killDoneResolve = r;
@@ -797,7 +717,7 @@ export async function execInContainer(
     try {
       killResult = await runKill(containerId, pidFile);
     } catch (e) {
-      console.warn("[execInContainer] kill on timeout failed:", e);
+      writeWarn("[execInContainer] kill on timeout failed:", e);
     } finally {
       killDoneResolve();
       ac.abort();
@@ -810,10 +730,6 @@ export async function execInContainer(
   }
 
   try {
-    // timeout: 0 — we manage the abort ourselves via ac.signal (driven by our
-    // own timer at `timeout` ms, which also fires the in-container kill before
-    // tearing down the connection). dockerFetch's default 30s would otherwise
-    // truncate any exec with timeout_ms > 30000 before the kill flow ran.
     const startRes = await dockerFetch(`/v1.44/exec/${Id}/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -830,27 +746,8 @@ export async function execInContainer(
     const raw = new Uint8Array(await startRes.arrayBuffer());
     if (timedOut) throw await timeoutError();
 
-    let stdout = "";
-    let stderr = "";
-    const decoder = new TextDecoder();
-    let offset = 0;
-    while (offset + 8 <= raw.length) {
-      const streamType = raw[offset]; // 1=stdout, 2=stderr
-      const size =
-        (raw[offset + 4] << 24) |
-        (raw[offset + 5] << 16) |
-        (raw[offset + 6] << 8) |
-        raw[offset + 7];
-      offset += 8;
-      const chunk = decoder.decode(raw.slice(offset, offset + size));
-      if (streamType === 1) stdout += chunk;
-      else if (streamType === 2) stderr += chunk;
-      offset += size;
-    }
-
-    const inspectRes = await dockerFetch(`/v1.44/exec/${Id}/json`);
-    const inspect = (await inspectRes.json()) as { ExitCode: number };
-    return { exitCode: inspect.ExitCode, stdout, stderr };
+    const { stdout, stderr } = decodeExecFrames(raw);
+    return { exitCode: await requiredExecExitCode(Id), stdout, stderr };
   } catch (e) {
     if (timedOut) throw await timeoutError();
     throw e;
@@ -858,8 +755,7 @@ export async function execInContainer(
     clearTimeout(timeoutHandle);
     opts?.signal?.removeEventListener("abort", userAbort);
     trackedExecs.delete(Id);
-    // Fire-and-forget cleanup of the pidfile so /tmp doesn't accumulate after
-    // normal completions. The kill path already does this on the cancel side.
+
     if (!timedOut) {
       execRaw(containerId, `rm -f ${pidFile}`, 5_000).catch(() => {});
     }
@@ -870,26 +766,10 @@ async function runKill(
   containerId: string,
   pidFile: string,
 ): Promise<{ sentTo: string | null; live: number }> {
-  // The kill script can take a few seconds (grace + verify). Give it room.
   const { stdout } = await execRaw(containerId, buildKillScript(pidFile), 15_000);
   return parseKillResult(stdout);
 }
 
-/** Streaming variant of execInContainer for #34 Phase B async exec.
- *
- *  Differences from execInContainer:
- *  - No internal timeout. Caller controls duration via opts.signal (typically
- *    a long safety timer from exec-async.ts).
- *  - Output is delivered as raw byte chunks to the supplied callbacks rather
- *    than buffered. A multi-GB job can run without accumulating in memory.
- *  - On abort/kill, returns with exitCode=null and the caller decides how to
- *    finalize the run record (timed_out, stopped, error).
- *
- *  Same as execInContainer:
- *  - Wraps the command with the PID-capturing wrapper so killExec works.
- *  - Registers in the trackedExecs map keyed by the Docker exec ID.
- *  - Cleans up the pidfile on successful completion.
- */
 export async function execInContainerStreaming(
   containerId: string,
   command: string,
@@ -901,7 +781,7 @@ export async function execInContainerStreaming(
 ): Promise<{ exitCode: number | null }> {
   const killToken = crypto.randomUUID();
   const pidFile = `/tmp/.moor-exec-${killToken}.pid`;
-  console.log(
+  writeLog(
     `[execInContainerStreaming] container=${containerId.slice(0, 12)} cmd="${command}" kill_token=${killToken}`,
   );
 
@@ -915,7 +795,7 @@ export async function execInContainerStreaming(
     }),
   });
   if (!createRes.ok) throw new Error(`Exec create failed: ${await createRes.text()}`);
-  const { Id } = (await createRes.json()) as { Id: string };
+  const Id = requiredString(await readJsonValue(createRes), "Id");
 
   trackedExecs.set(Id, { containerId, pidFile });
   opts?.onExecId?.(Id);
@@ -927,18 +807,15 @@ export async function execInContainerStreaming(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ Detach: false }),
       signal: opts?.signal,
-      timeout: 0, // caller manages duration
+      timeout: 0,
     });
     if (!startRes.ok) throw new Error(`Exec start failed: ${await startRes.text()}`);
 
     const parser = createFrameParser(callbacks);
     const reader = startRes.body?.getReader();
     if (!reader) {
-      // No body — short-circuit to inspect
-      const inspectRes = await dockerFetch(`/v1.44/exec/${Id}/json`);
-      const inspect = (await inspectRes.json()) as { ExitCode: number | null };
       cleanCompletion = true;
-      return { exitCode: inspect.ExitCode };
+      return { exitCode: await inspectExecExitCode(Id) };
     }
 
     try {
@@ -948,21 +825,17 @@ export async function execInContainerStreaming(
         parser(value);
       }
     } catch (e) {
-      // Abort propagates here; finalize as no-exit-code.
       if (opts?.signal?.aborted) return { exitCode: null };
       throw e;
     }
 
-    const inspectRes = await dockerFetch(`/v1.44/exec/${Id}/json`);
-    const inspect = (await inspectRes.json()) as { ExitCode: number | null };
     cleanCompletion = true;
-    return { exitCode: inspect.ExitCode };
+    return { exitCode: await inspectExecExitCode(Id) };
   } finally {
     trackedExecs.delete(Id);
     if (cleanCompletion) {
       execRaw(containerId, `rm -f ${pidFile}`, 5_000).catch(() => {});
     }
-    // On abort/kill, the killExec script already removed the pidfile.
   }
 }
 
@@ -970,10 +843,9 @@ export async function getImageExposedPorts(imageTag: string): Promise<number[]> 
   try {
     const res = await dockerFetch(`/v1.44/images/${encodeURIComponent(imageTag)}/json`);
     if (!res.ok) return [];
-    const data = (await res.json()) as {
-      Config?: { ExposedPorts?: Record<string, object> };
-    };
-    const exposed = data.Config?.ExposedPorts;
+    const data = await readJsonValue(res);
+    const config = isJsonObject(data) && isJsonObject(data.Config) ? data.Config : undefined;
+    const exposed = config && isJsonObject(config.ExposedPorts) ? config.ExposedPorts : undefined;
     if (!exposed) return [];
     return Object.keys(exposed)
       .map((k) => Number.parseInt(k, 10))
@@ -983,52 +855,37 @@ export async function getImageExposedPorts(imageTag: string): Promise<number[]> 
   }
 }
 
-/** #74: discriminated union so callers can distinguish 404 (container
- *  missing) from other Docker failures (socket unreachable, 5xx, parse
- *  errors). The route used to collapse all of these into an empty-logs
- *  response, which made "why am I seeing nothing?" debugging
- *  impossible. */
 export type LogsFetchResult =
   | { ok: true; logs: string; lastTimestamp: number }
   | { ok: false; kind: "missing" }
   | { ok: false; kind: "error"; message: string };
 
-/** Pure: turn the Docker `/logs` framed body into clean text +
- *  lastTimestamp. Extracted so tests can hit the parser with
- *  synthesized buffers without dragging in dockerFetch. */
 export function parseDockerLogsBody(
   raw: Uint8Array,
   sinceParam: number,
 ): { logs: string; lastTimestamp: number } {
   const decoder = new TextDecoder();
   let output = "";
-  let offset = 0;
-  // Docker returns a multiplexed stream — strip 8-byte frame headers.
-  while (offset + 8 <= raw.length) {
-    const size =
-      (raw[offset + 4] << 24) | (raw[offset + 5] << 16) | (raw[offset + 6] << 8) | raw[offset + 7];
-    offset += 8;
-    output += decoder.decode(raw.slice(offset, offset + size));
-    offset += size;
+  for (const frame of splitDockerFrames(raw)) {
+    output += decoder.decode(frame.payload);
   }
 
   let lastTimestamp = sinceParam || 0;
   const lines = output.split("\n");
   const cleaned = lines.map((line) => {
-    // Docker timestamp format: 2024-01-01T00:00:00.000000000Z <log>
     const match = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z)\s(.*)/);
-    if (match) {
-      const ts = Math.ceil(new Date(match[1]).getTime() / 1000);
+    const stamp = match?.[1];
+    const message = match?.[2];
+    if (stamp !== undefined && message !== undefined) {
+      const ts = Math.ceil(new Date(stamp).getTime() / 1000);
       if (ts > lastTimestamp) lastTimestamp = ts;
-      return match[2];
+      return message;
     }
     return line;
   });
   return { logs: cleaned.join("\n"), lastTimestamp };
 }
 
-/** Injectable fetcher for tests. Default is dockerFetch; tests pass a
- *  function that returns synthetic Response objects for each branch. */
 export type LogsFetcher = (path: string) => Promise<Response>;
 
 export async function getContainerLogs(
@@ -1072,8 +929,9 @@ export async function getContainerLogs(
 export async function inspectContainer(containerId: string): Promise<{ running: boolean }> {
   const res = await dockerFetch(`/v1.44/containers/${containerId}/json`);
   if (!res.ok) return { running: false };
-  const data = (await res.json()) as { State: { Running: boolean } };
-  return { running: data.State.Running };
+  const data = await readJsonValue(res);
+  const state = isJsonObject(data) ? data.State : undefined;
+  return { running: requiredBoolean(state, "Running") };
 }
 
 export async function inspectExec(
@@ -1082,16 +940,16 @@ export async function inspectExec(
   try {
     const res = await dockerFetch(`/v1.44/exec/${execId}/json`);
     if (!res.ok) return null;
-    return (await res.json()) as { Running: boolean; Pid: number };
+    const value = await readJsonValue(res);
+    return {
+      Running: requiredBoolean(value, "Running"),
+      Pid: requiredNumber(value, "Pid"),
+    };
   } catch {
     return null;
   }
 }
 
-/** Best-effort terminate of a running exec via a sidecar exec into the same
- *  container. Replaces the old process.kill-on-host-PID approach, which never
- *  worked from inside moor's container (no shared PID namespace) and silently
- *  no-op'd. Returns whether a kill signal was actually delivered. */
 export async function killExec(
   execId: string,
 ): Promise<{ ok: boolean; sentTo: string | null; live: number }> {
@@ -1099,8 +957,7 @@ export async function killExec(
   if (!tracking) {
     const data = await inspectExec(execId);
     if (!data?.Running) return { ok: true, sentTo: null, live: 0 };
-    // Pre-A.5 exec or one started before this moor restart: we don't know the
-    // pidfile, so we can't kill cleanly. Report honestly.
+
     return { ok: false, sentTo: null, live: 0 };
   }
   try {

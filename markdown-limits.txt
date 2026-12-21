@@ -1,0 +1,11 @@
+41 PRODUCT.md
+92 README.md
+274 brand.md
+103 docs/agent-workflow.md
+59 docs/architecture.md
+52 docs/releases.md
+592 docs/self-hosting.md
+17 fixtures/pickled/mcp-client-config/README.md
+395 packages/cli/README.md
+193 packages/mcp/README.md
+18 skills/use-moor/SKILL.md

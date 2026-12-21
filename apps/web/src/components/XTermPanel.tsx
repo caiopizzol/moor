@@ -88,12 +88,11 @@ export function XTermPanel({ handle, interactive, onData, onResize }: Props) {
       const line = buf.getLine(i);
       if (line) lines.push(line.translateToString(true));
     }
-    while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+    while (lines.at(-1)?.trim() === "") lines.pop();
     const text = lines.join("\n");
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // Fallback for non-secure contexts (HTTP)
       const ta = document.createElement("textarea");
       ta.value = text;
       ta.style.position = "fixed";

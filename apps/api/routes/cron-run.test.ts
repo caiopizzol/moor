@@ -1,9 +1,10 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { activeRuns, startCron, stopCronRun, interruptActiveRuns } = await import("../cron");
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { handleCrons } = await import("./crons");
 const { handleRuns } = await import("./runs");
 
@@ -14,14 +15,20 @@ beforeEach(() => {
 });
 
 function fixture() {
-  const project = db
-    .query("INSERT INTO projects (name, container_id) VALUES ('worker', 'container') RETURNING id")
-    .get() as { id: number };
-  return db
-    .query(
-      "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'task', '* * * * *', 'echo task') RETURNING *",
-    )
-    .get(project.id) as Parameters<typeof startCron>[0];
+  const project = requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, container_id) VALUES ('worker', 'container') RETURNING id",
+      )
+      .get(),
+  );
+  return requireRow(
+    db
+      .query<Parameters<typeof startCron>[0], import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO crons (project_id, name, schedule, command) VALUES (?, 'task', '* * * * *', 'echo task') RETURNING *",
+      )
+      .get(project.id),
+  );
 }
 
 test("cron completion preserves the shutdown terminal record", async () => {
@@ -85,23 +92,29 @@ test("cron cancellation preserves kill outcomes and shares concurrent stop attem
     const [response, duplicate] = await Promise.all([first, second]);
     await handle.completion;
     expect(response?.status).toBe(scenario === "clean" ? 200 : 409);
-    const body = await response?.json();
+    if (!response) throw new Error("expected stop response");
+    const body = await response.json();
     expect(await duplicate?.json()).toEqual(body);
     expect(body).toMatchObject({
       ok: scenario === "clean",
       result: scenario === "clean" ? "cancelled_cron" : "cron_kill_incomplete",
     });
     expect(calls).toBe(scenario === "pre-exec" ? 0 : 1);
-    const row = db
-      .query("SELECT exit_code, stderr, finished_at FROM runs WHERE id = ?")
-      .get(handle.runId) as { exit_code: number; stderr: string; finished_at: string };
+    const row = requireRow(
+      db
+        .query<
+          { exit_code: number; stderr: string; finished_at: string },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT exit_code, stderr, finished_at FROM runs WHERE id = ?")
+        .get(handle.runId),
+    );
     expect(row.exit_code).toBe(-1);
     expect(row.finished_at).toBeString();
     expect(row.stderr).toContain(
       scenario === "clean" ? "Stopped by user" : "process state unknown",
     );
     if (scenario.includes("survivors")) {
-      expect(body.live_remaining).toBe(2);
+      expect(body).toMatchObject({ live_remaining: 2 });
       expect(row.stderr).toContain("2 known survivor(s)");
     }
     expect(activeRuns.has(handle.runId)).toBe(false);
@@ -139,15 +152,20 @@ test("manual cron acceptance returns distinct tracked IDs before execution compl
         },
       });
       expect(response?.status).toBe(200);
-      const body = await response?.json();
-      expect(body).toEqual({ ok: true, run_id: pending[index].id });
+      if (!response) throw new Error("expected cron response");
+      const raw = await response.json();
+      const body = z.object({ ok: z.boolean(), run_id: z.number() }).parse(raw);
+      const tracked = pending[index];
+      if (!tracked) throw new Error(`startCron was not called for request ${index}`);
+      expect(raw).toEqual({ ok: true, run_id: tracked.id });
       expect(body.run_id).toBeGreaterThan(0);
       expect(activeRuns.has(body.run_id)).toBe(true);
       expect(
         db.query("SELECT cron_id, project_id, finished_at FROM runs WHERE id = ?").get(body.run_id),
       ).toEqual({ cron_id: cron.id, project_id: cron.project_id, finished_at: null });
     }
-    expect(pending[0].id).not.toBe(pending[1].id);
+    expect(pending).toHaveLength(2);
+    expect(new Set(pending.map((item) => item.id)).size).toBe(2);
   } finally {
     for (const item of pending) item.finish();
     await Promise.all(pending.map((item) => item.completion));
@@ -155,10 +173,15 @@ test("manual cron acceptance returns distinct tracked IDs before execution compl
   for (const item of pending) {
     expect(activeRuns.has(item.id)).toBe(false);
     expect(
-      (
-        db.query("SELECT finished_at FROM runs WHERE id = ?").get(item.id) as {
-          finished_at: string;
-        }
+      requireRow(
+        db
+          .query<
+            {
+              finished_at: string;
+            },
+            import("bun:sqlite").SQLQueryBindings[]
+          >("SELECT finished_at FROM runs WHERE id = ?")
+          .get(item.id),
       ).finished_at,
     ).toBeString();
     expect(
@@ -178,10 +201,15 @@ test("accepted cron execution errors finalize the returned run and clear active 
     stderr: "execution unavailable",
   });
   expect(
-    (
-      db.query("SELECT finished_at FROM runs WHERE id = ?").get(handle.runId) as {
-        finished_at: string;
-      }
+    requireRow(
+      db
+        .query<
+          {
+            finished_at: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT finished_at FROM runs WHERE id = ?")
+        .get(handle.runId),
     ).finished_at,
   ).toBeString();
 });

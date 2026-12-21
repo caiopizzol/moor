@@ -1,6 +1,3 @@
-// Tests for the build-time credential resolver. Pure DB calls; no
-// network, no git, no Docker.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -23,8 +20,6 @@ describe("resolveCredentialForBuild", () => {
     });
 
     test("legacy embedded-credentials URL without id → returns URL as-is (compat)", () => {
-      // Pre-#115 projects stored creds in github_url. Build path must
-      // keep working until operator migrates to a credentials-table row.
       const legacy = "https://x-access-token:ghp_legacy@github.com/owner/repo";
       const r = resolveCredentialForBuild(legacy, undefined);
       expect(r.ok).toBe(true);
@@ -35,8 +30,6 @@ describe("resolveCredentialForBuild", () => {
     });
 
     test("legacy embedded-credentials URL with id → embedded_credentials_conflict", () => {
-      // Don't let operators mix new typed creds with old embedded ones.
-      // Force a clean URL before pinning a source_credential_id.
       const r = resolveCredentialForBuild(
         "https://x-access-token:ghp_legacy@github.com/owner/repo",
         7,
@@ -78,17 +71,13 @@ describe("resolveCredentialForBuild", () => {
       const r = resolveCredentialForBuild("https://github.com/owner/repo", cred.id);
       expect(r.ok).toBe(true);
       if (r.ok) {
-        // The exact encoding string is implementation-defined (WHATWG URL
-        // has its own delimiter table). The contract that matters: the
-        // URL parses cleanly, the daemon sees one URL with one host/path,
-        // and the decoded password equals the original secret.
         const u = new URL(r.value.cloneUrl);
         expect(u.host).toBe("github.com");
         expect(u.pathname).toBe("/owner/repo");
         expect(decodeURIComponent(u.password)).toBe("p@ss/word:with?chars");
-        // Raw chars must not leak unencoded into the URL string.
+
         expect(r.value.cloneUrl.includes("/word:with?chars")).toBe(false);
-        // The path's "?" delimiter is not corrupted by the secret's "?".
+
         expect(u.search).toBe("");
       }
     });
@@ -133,12 +122,6 @@ describe("resolveCredentialForBuild", () => {
   });
 
   describe("null source_credential_id (anonymous clone, no DB inspection)", () => {
-    // #120: when the project's source_credential_id is null, the resolver
-    // never reads the source_credentials table. It always returns the
-    // clean URL with used_credential_id: null, regardless of how many
-    // credentials exist for the host. Operators pin a credential
-    // explicitly (via project row or deploy call) after running /check.
-
     test("no credentials in DB → clean URL", () => {
       const r = resolveCredentialForBuild("https://github.com/owner/repo", undefined);
       expect(r.ok).toBe(true);

@@ -1,12 +1,68 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import type { UpdateStatus } from "../../../contract/src/index";
+import { ActiveWorkSchema, readJsonResponse } from "../api-schemas";
 import {
   MAX_LOG_TAIL_BYTES,
   renderAuditList,
   type UpdateAuditApiRow,
 } from "../update-audit-render";
-import type { ToolContext } from "./context";
-export function registerUpdateTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+
+const STATUS_PATH = "/api/server/update-status";
+const APPLY_PATH = "/api/server/update/apply";
+
+const UpdateStatusSchema: z.ZodType<UpdateStatus> = z.object({
+  current: z.object({
+    version: z.string(),
+    image_id: z.string().nullable(),
+    repo_digest: z.string().nullable(),
+    started_at: z.string(),
+  }),
+  available: z.object({
+    latest_tag: z.string(),
+    latest_digest: z.string().nullable(),
+    update_available: z.boolean().nullable(),
+    registry_error: z.string().nullable(),
+  }),
+  active_work: ActiveWorkSchema,
+  db_backup: z.object({
+    last_backup_at: z.string().nullable(),
+    age_seconds: z.number().nullable(),
+    location: z.string().nullable(),
+  }),
+  safe_to_update: z.boolean(),
+  unsafe_reasons: z.array(z.string()),
+  recommended_command: z.string(),
+});
+
+const UpdateApplyResponseSchema = z.object({ audit_id: z.number().int() });
+
+const UpdateApplyRefusalSchema = z.object({
+  error: z.union([
+    z.object({
+      code: z.string(),
+      reason: z.string().optional(),
+      unsafe_reasons: z.array(z.string()).optional(),
+    }),
+    z.string(),
+  ]),
+});
+
+const UpdateAuditRowSchema: z.ZodType<UpdateAuditApiRow> = z.object({
+  id: z.number(),
+  state: z.string(),
+  started_at: z.string(),
+  duration_ms: z.number().nullable(),
+  from_digest: z.string().nullable(),
+  to_digest: z.string().nullable(),
+  prev_image_id: z.string().nullable(),
+  backup_path: z.string().nullable(),
+  error_log: z.string().nullable(),
+  rollback_error: z.string().nullable(),
+});
+
+const UpdateAuditListSchema = z.object({ rows: z.array(UpdateAuditRowSchema) });
+export function registerUpdateTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, readErrorMessage } = client;
 
   server.registerTool(
@@ -17,36 +73,9 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
         "Report moor's current version + image digest, the latest available digest on GHCR, active in-flight work counts, DB backup recency, and a safe_to_update boolean. update_available is null (not false) when either the local repo_digest or the registry digest is unknown — never lies by comparing across identifier spaces. unsafe_reasons is a human-readable array; render inline rather than re-deriving from booleans. Read-only diagnostic — does NOT perform any update.",
     },
     async () => {
-      const res = await apiResponse.get("/api/server/update-status");
+      const res = await apiResponse.get(STATUS_PATH);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as {
-        current: {
-          version: string;
-          image_id: string | null;
-          repo_digest: string | null;
-          started_at: string;
-        };
-        available: {
-          latest_tag: string;
-          latest_digest: string | null;
-          update_available: boolean | null;
-          registry_error: string | null;
-        };
-        active_work: {
-          builds_in_flight: number;
-          execs_in_flight: number;
-          crons_in_flight: number;
-          terminals_open: number;
-        };
-        db_backup: {
-          last_backup_at: string | null;
-          age_seconds: number | null;
-          location: string | null;
-        };
-        safe_to_update: boolean;
-        unsafe_reasons: string[];
-        recommended_command: string;
-      };
+      const s = await readJsonResponse(res, STATUS_PATH, UpdateStatusSchema);
       const lines: string[] = [];
       lines.push(`moor ${s.current.version} (image_id: ${s.current.image_id ?? "unknown"})`);
       lines.push(
@@ -58,7 +87,6 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
       } else if (s.available.update_available === false) {
         lines.push(`up to date (latest: ${s.available.latest_digest})`);
       } else {
-        // null — explain WHICH side is unknown.
         const why = s.available.registry_error
           ? `registry unreachable: ${s.available.registry_error}`
           : s.current.repo_digest === null
@@ -105,9 +133,9 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
       }),
     },
     async (input) => {
-      const res = await apiResponse.post("/api/server/update/apply", input ?? {});
+      const res = await apiResponse.post(APPLY_PATH, input ?? {});
       if (res.status === 202) {
-        const { audit_id } = (await res.json()) as { audit_id: number };
+        const { audit_id } = await readJsonResponse(res, APPLY_PATH, UpdateApplyResponseSchema);
         return {
           content: [
             {
@@ -123,15 +151,13 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
           ],
         };
       }
-      // Error: surface the structured reason so callers can act on it.
-      const body = (await res.json().catch(() => ({}))) as {
-        error?: { code: string; reason?: string; unsafe_reasons?: string[] };
-      };
-      const code = body.error?.code ?? `HTTP ${res.status}`;
-      const reason = body.error?.reason ?? "no detail";
-      const extra = body.error?.unsafe_reasons
-        ? `\nunsafe_reasons:\n  - ${body.error.unsafe_reasons.join("\n  - ")}`
-        : "";
+
+      const refusal = UpdateApplyRefusalSchema.safeParse(await res.json().catch(() => undefined));
+      const error = refusal.success ? refusal.data.error : undefined;
+      const code = typeof error === "object" ? error.code : `HTTP ${res.status}`;
+      const reason = (typeof error === "object" ? error.reason : error) ?? "no detail";
+      const unsafeReasons = typeof error === "object" ? error.unsafe_reasons : undefined;
+      const extra = unsafeReasons ? `\nunsafe_reasons:\n  - ${unsafeReasons.join("\n  - ")}` : "";
       throw new Error(`moor_update_apply refused [${code}]: ${reason}${extra}`);
     },
   );
@@ -170,7 +196,7 @@ export function registerUpdateTools(server: McpServer, client: ToolContext): voi
       const res = await apiResponse.get(path);
       if (!res.ok)
         throw new Error(`update audit failed: ${res.status} ${await readErrorMessage(res)}`);
-      const { rows } = (await res.json()) as { rows: UpdateAuditApiRow[] };
+      const { rows } = await readJsonResponse(res, path, UpdateAuditListSchema);
       return {
         content: [{ type: "text", text: renderAuditList(rows, { tail_bytes }) }],
       };

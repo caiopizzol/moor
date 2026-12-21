@@ -72,7 +72,7 @@ export function clearLogin(): void {
 export function resolveConfig(): LoginConfig & { saved: boolean } {
   const baseUrl = process.env.MOOR_URL;
   const apiKey = process.env.MOOR_API_KEY;
-  // Environment credentials are a pair: never send a saved token to an overridden URL.
+
   if (baseUrl || apiKey) {
     if (!baseUrl) throw new Error("MOOR_URL is not set");
     if (!apiKey) throw new Error("MOOR_API_KEY is not set");

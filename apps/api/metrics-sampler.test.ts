@@ -1,28 +1,30 @@
-// Tests for #131 subsystem 4: the resource sampler. Docker fetch is injected;
-// these exercise the write paths (raw counters for running, status-only for
-// not-running) and the sample loop over projects.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { DockerStatsPayload } from "./container-stats";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const { sampleOnce, writeProjectSample, writeHostSample } = await import("./metrics-sampler");
 
 import type { StatsFetcher } from "./metrics-sampler";
 
 function makeProject(name: string, containerId: string | null): number {
-  const row = db
-    .query("INSERT INTO projects (name, container_id) VALUES (?, ?) RETURNING id")
-    .get(name, containerId) as { id: number };
+  const row = requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, container_id) VALUES (?, ?) RETURNING id",
+      )
+      .get(name, containerId),
+  );
   return row.id;
 }
 
 function samples(projectId: number) {
   return db
-    .query("SELECT * FROM project_resource_samples WHERE project_id = ? ORDER BY id")
-    .all(projectId) as Array<Record<string, number | string | null>>;
+    .query<Record<string, number | string | null>, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT * FROM project_resource_samples WHERE project_id = ? ORDER BY id",
+    )
+    .all(projectId);
 }
 
 const RUNNING_PAYLOAD: DockerStatsPayload = {
@@ -55,11 +57,12 @@ describe("writeProjectSample", () => {
     const id = makeProject("p1", "cid-1");
     writeProjectSample(id, "cid-1", { ok: true, payload: RUNNING_PAYLOAD });
     const [s] = samples(id);
+    if (!s) throw new Error("expected a running sample");
     expect(s.status).toBe("running");
-    expect(s.cpu_total_ns).toBe(1_000_000); // raw cumulative, not the precpu delta
+    expect(s.cpu_total_ns).toBe(1_000_000);
     expect(s.cpu_system_ns).toBe(50_000_000);
     expect(s.online_cpus).toBe(4);
-    expect(s.mem_bytes).toBe(150); // 200 usage - 50 inactive_file
+    expect(s.mem_bytes).toBe(150);
     expect(s.net_rx_bytes).toBe(111);
     expect(s.net_tx_bytes).toBe(222);
     expect(s.blk_read_bytes).toBe(10);
@@ -71,6 +74,7 @@ describe("writeProjectSample", () => {
     const id = makeProject("p1", "cid-1");
     writeProjectSample(id, "cid-1", { ok: false, status: "stopped" });
     const [s] = samples(id);
+    if (!s) throw new Error("expected a stopped sample");
     expect(s.status).toBe("stopped");
     expect(s.cpu_total_ns).toBeNull();
     expect(s.mem_bytes).toBeNull();
@@ -83,7 +87,7 @@ describe("sampleOnce", () => {
   test("walks every project with a container_id and records one sample each", async () => {
     const a = makeProject("a", "cid-a");
     const b = makeProject("b", "cid-b");
-    makeProject("c", null); // no container -> skipped
+    makeProject("c", null);
 
     const fetcher: StatsFetcher = async (cid) =>
       cid === "cid-a" ? { ok: true, payload: RUNNING_PAYLOAD } : { ok: false, status: "missing" };
@@ -91,9 +95,9 @@ describe("sampleOnce", () => {
     await sampleOnce(fetcher);
 
     expect(samples(a)).toHaveLength(1);
-    expect(samples(a)[0].status).toBe("running");
+    expect(samples(a)[0]).toMatchObject({ status: "running" });
     expect(samples(b)).toHaveLength(1);
-    expect(samples(b)[0].status).toBe("missing");
+    expect(samples(b)[0]).toMatchObject({ status: "missing" });
   });
 });
 
@@ -107,7 +111,13 @@ describe("writeHostSample", () => {
       containers_running: 2,
       containers_total: 3,
     });
-    const row = db.query("SELECT * FROM host_metric_samples").get() as Record<string, number>;
+    const row = requireRow(
+      db
+        .query<Record<string, number>, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT * FROM host_metric_samples",
+        )
+        .get(),
+    );
     expect(row.cpu_percent).toBe(12.5);
     expect(row.mem_percent).toBe(60);
     expect(row.containers_running).toBe(2);

@@ -16,13 +16,15 @@ for (const [name, command] of [
       test(`${name} rejects ${error} in ${json ? "JSON" : "human"} mode without requests`, async () => {
         const originalFetch = globalThis.fetch;
         let requests = 0;
-        globalThis.fetch = Object.assign(
-          async () => {
-            requests++;
-            throw new Error("Unexpected request");
-          },
-          { preconnect: originalFetch.preconnect },
-        );
+        Object.assign(globalThis, {
+          fetch: Object.assign(
+            async () => {
+              requests++;
+              throw new Error("Unexpected request");
+            },
+            { preconnect: originalFetch.preconnect },
+          ),
+        });
         const stdout: string[] = [];
         const stderr: string[] = [];
         try {
@@ -38,7 +40,7 @@ for (const [name, command] of [
           expect(stderr.length).toBe(json ? 1 : 2);
           if (!json) expect(stderr[1]).toStartWith(`Usage: moor ${name}`);
         } finally {
-          globalThis.fetch = originalFetch;
+          Object.assign(globalThis, { fetch: originalFetch });
         }
       });
     }

@@ -1,7 +1,3 @@
-// Parser tests use synthetic result shapes, without spawning git.
-// source-check.test.ts tests orchestration with a replacement runner;
-// neither suite exercises the real runGitLsRemote subprocess path.
-
 import { describe, expect, test } from "bun:test";
 import { type LsRemoteRunResult, parseLsRemoteOutput } from "./git-ls-remote";
 
@@ -45,7 +41,6 @@ describe("parseLsRemoteOutput - success", () => {
   });
 
   test("requested ref absent → branch_not_found", () => {
-    // Empty stdout, exit 0: ref simply doesn't exist on remote.
     const out = parseLsRemoteOutput(run({ stdout: "" }), {
       ref: "refs/heads/missing-branch",
       hasCredential: true,

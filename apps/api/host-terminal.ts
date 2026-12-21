@@ -1,5 +1,8 @@
+import { writeLog } from "./log";
 import type { ServerWebSocket } from "bun";
 import { type Subprocess, spawn } from "bun";
+import { isJsonObject } from "./http";
+import type { UpgradeServer } from "./terminal";
 
 type WsData = {
   type: "host";
@@ -11,31 +14,27 @@ type PtyState = {
   rows: number;
 };
 
-/** Upgrade an HTTP request to a host terminal WebSocket */
-export function upgradeHostTerminal(
-  req: Request,
-  server: ReturnType<typeof Bun.serve>,
-): Response | true {
+const ptyStates = new WeakMap<ServerWebSocket<unknown>, PtyState>();
+
+export function upgradeHostTerminal(req: Request, server: UpgradeServer): Response | true {
   const upgraded = server.upgrade(req, {
-    data: { type: "host" } as WsData,
+    data: { type: "host" },
   });
   if (upgraded) return true;
   return new Response("WebSocket upgrade failed", { status: 500 });
 }
 
-/** Check if WsData is a host terminal */
 export function isHostTerminal(data: unknown): data is WsData {
-  return (data as WsData)?.type === "host";
+  return isJsonObject(data) && data.type === "host";
 }
 
 export const hostTerminalHandlers = {
-  open(ws: ServerWebSocket<WsData>) {
-    console.log("[host-terminal] WebSocket opened");
+  open(ws: ServerWebSocket<unknown>) {
+    if (!isHostTerminal(ws.data)) return;
+    writeLog("[host-terminal] WebSocket opened");
 
     const shell = process.env.SHELL || "/bin/bash";
 
-    // Use `script` to allocate a PTY on Linux without native deps.
-    // Omit the one-time admin password reset value from the shell environment.
     const safeEnv = { ...process.env };
     delete safeEnv.MOOR_RESET_PASSWORD;
 
@@ -52,13 +51,12 @@ export const hostTerminalHandlers = {
     });
 
     const state: PtyState = { proc, cols: 80, rows: 24 };
-    (ws as unknown as { _pty: PtyState })._pty = state;
+    ptyStates.set(ws, state);
 
-    // Stream stdout to WebSocket
     if (proc.stdout) {
       const reader = proc.stdout.getReader();
       const decoder = new TextDecoder();
-      (async () => {
+      void (async () => {
         try {
           while (true) {
             const { done, value } = await reader.read();
@@ -69,20 +67,17 @@ export const hostTerminalHandlers = {
               break;
             }
           }
-        } catch {
-          // stream closed
-        }
+        } catch {}
         try {
           ws.close(1000, "Shell exited");
         } catch {}
       })();
     }
 
-    // Stream stderr to WebSocket too
     if (proc.stderr) {
       const reader = proc.stderr.getReader();
       const decoder = new TextDecoder();
-      (async () => {
+      void (async () => {
         try {
           while (true) {
             const { done, value } = await reader.read();
@@ -93,44 +88,49 @@ export const hostTerminalHandlers = {
               break;
             }
           }
-        } catch {
-          // stream closed
-        }
+        } catch {}
       })();
     }
 
-    proc.exited.then((code) => {
-      console.log(`[host-terminal] process exited with code ${code}`);
+    void proc.exited.then((code) => {
+      writeLog(`[host-terminal] process exited with code ${code}`);
       try {
         ws.close(1000, "Shell exited");
       } catch {}
     });
   },
 
-  message(ws: ServerWebSocket<WsData>, message: string | Buffer) {
-    const state = (ws as unknown as { _pty: PtyState })._pty;
+  message(ws: ServerWebSocket<unknown>, message: string | Buffer) {
+    const state = ptyStates.get(ws);
     const stdin = state?.proc.stdin;
     if (!stdin || typeof stdin === "number") return;
 
     if (typeof message === "string" && message.startsWith('{"type":"resize"')) {
       try {
-        const { cols, rows } = JSON.parse(message);
-        state.cols = cols;
-        state.rows = rows;
-        stdin.write(new TextEncoder().encode(`\x1b[8;${rows};${cols}t`));
+        const parsed: unknown = JSON.parse(message);
+        if (
+          !isJsonObject(parsed) ||
+          typeof parsed.cols !== "number" ||
+          typeof parsed.rows !== "number"
+        )
+          return;
+        state.cols = parsed.cols;
+        state.rows = parsed.rows;
+        void stdin.write(new TextEncoder().encode(`\x1b[8;${parsed.rows};${parsed.cols}t`));
       } catch {}
       return;
     }
 
     const data = typeof message === "string" ? new TextEncoder().encode(message) : message;
-    stdin.write(data);
+    void stdin.write(data);
   },
 
-  close(ws: ServerWebSocket<WsData>) {
-    console.log("[host-terminal] WebSocket closed");
-    const state = (ws as unknown as { _pty: PtyState })._pty;
+  close(ws: ServerWebSocket<unknown>) {
+    writeLog("[host-terminal] WebSocket closed");
+    const state = ptyStates.get(ws);
     if (state?.proc) {
       state.proc.kill();
+      ptyStates.delete(ws);
     }
   },
 };

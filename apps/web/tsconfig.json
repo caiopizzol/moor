@@ -4,5 +4,5 @@
     "types": ["bun"],
     "skipLibCheck": true
   },
-  "include": ["api.test.ts", "vite.config.ts"]
+  "include": ["api.test.ts", "vite.config.ts", "global.d.ts"]
 }

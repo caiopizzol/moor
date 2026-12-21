@@ -1,13 +1,9 @@
-// Integration test for the credential round-trip behavior described in #30.
-// Runs against an in-memory SQLite DB so the dev/prod file is never touched.
-
-// MOOR_DB_PATH must be set before ../db.ts evaluates. Static `import` is hoisted
-// above this assignment, so we dynamically import after the env var is set.
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
 const { handleProjects } = await import("./projects");
 
@@ -25,22 +21,33 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
   return res;
 }
 
+const IdBody = z.object({ id: z.number() });
+const GithubUrlBody = z.object({ github_url: z.string().nullable() });
+const SourceCredBody = z.object({ id: z.number(), source_credential_id: z.number().nullable() });
+
 async function errorMessage(res: Response): Promise<string> {
-  return ((await res.json()) as { error: string }).error;
+  return z.object({ error: z.string() }).parse(await res.json()).error;
 }
 
 function insertProject(name: string, github_url: string | null): { id: number } {
-  return db
-    .query(
-      "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy) VALUES (?, ?, 'main', 'Dockerfile', 'unless-stopped') RETURNING id",
-    )
-    .get(name, github_url) as { id: number };
+  return requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, github_url, branch, dockerfile, restart_policy) VALUES (?, ?, 'main', 'Dockerfile', 'unless-stopped') RETURNING id",
+      )
+      .get(name, github_url),
+  );
 }
 
 function storedUrl(id: number): string | null {
-  const row = db.query("SELECT github_url FROM projects WHERE id = ?").get(id) as {
-    github_url: string | null;
-  } | null;
+  const row = db
+    .query<
+      {
+        github_url: string | null;
+      },
+      import("bun:sqlite").SQLQueryBindings[]
+    >("SELECT github_url FROM projects WHERE id = ?")
+    .get(id);
   return row?.github_url ?? null;
 }
 
@@ -108,15 +115,16 @@ describe("#30 project URL credential redaction", () => {
   test("GET /api/projects redacts credentials in the list", async () => {
     insertProject("a", CREDENTIALED);
     const res = await call("GET", "/api/projects");
-    const body = (await res.json()) as Array<{ github_url: string | null }>;
+    const body = z.array(GithubUrlBody).parse(await res.json());
     expect(body).toHaveLength(1);
-    expect(body[0].github_url).toBe(REDACTED);
+    const [first] = body;
+    expect(first?.github_url).toBe(REDACTED);
   });
 
   test("GET /api/projects/:id redacts the single record", async () => {
     const p = insertProject("a", CREDENTIALED);
     const res = await call("GET", `/api/projects/${p.id}`);
-    const body = (await res.json()) as { github_url: string | null };
+    const body = GithubUrlBody.parse(await res.json());
     expect(body.github_url).toBe(REDACTED);
   });
 
@@ -128,18 +136,23 @@ describe("#30 project URL credential redaction", () => {
 
   test("PUT echoing the redacted URL back preserves stored credentials", async () => {
     const p = insertProject("a", CREDENTIALED);
-    // Simulates the UI loading the project (GET returns redacted URL) and the
-    // user changing an unrelated field (branch), then saving. The PUT body
-    // therefore contains the redacted URL it read.
+
     const res = await call("PUT", `/api/projects/${p.id}`, {
       github_url: REDACTED,
       branch: "develop",
     });
     expect(res.status).toBeLessThan(400);
     expect(storedUrl(p.id)).toBe(CREDENTIALED);
-    const row = db.query("SELECT branch FROM projects WHERE id = ?").get(p.id) as {
-      branch: string;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            branch: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT branch FROM projects WHERE id = ?")
+        .get(p.id),
+    );
     expect(row.branch).toBe("develop");
   });
 
@@ -169,7 +182,7 @@ describe("#30 project URL credential redaction", () => {
   test("PUT response carries the redacted URL", async () => {
     const p = insertProject("a", CREDENTIALED);
     const res = await call("PUT", `/api/projects/${p.id}`, { branch: "develop" });
-    const body = (await res.json()) as { github_url: string | null };
+    const body = GithubUrlBody.parse(await res.json());
     expect(body.github_url).toBe(REDACTED);
     expect(storedUrl(p.id)).toBe(CREDENTIALED);
   });
@@ -180,19 +193,14 @@ describe("#30 project URL credential redaction", () => {
       github_url: CREDENTIALED,
     });
     expect(res.status).toBe(201);
-    const body = (await res.json()) as { id: number; github_url: string | null };
+    const body = GithubUrlBody.extend({ id: z.number() }).parse(await res.json());
     expect(body.github_url).toBe(REDACTED);
     expect(storedUrl(body.id)).toBe(CREDENTIALED);
   });
 
   test("source-switching is suppressed when github_url is round-tripped", async () => {
-    // If the caller sends docker_image AND a round-tripped github_url, the
-    // round-trip should not trigger the alternative-source clearing logic.
-    // Otherwise the unchanged github_url save would null out docker_image
-    // every time the modal is reopened on a docker-image project.
     const p = insertProject("a", CREDENTIALED);
-    // Simulate caller sending the redacted URL plus a domain change; no
-    // docker_image involved. The github_url should remain stored as-is.
+
     const res = await call("PUT", `/api/projects/${p.id}`, {
       github_url: REDACTED,
       branch: "main",
@@ -201,7 +209,6 @@ describe("#30 project URL credential redaction", () => {
     expect(storedUrl(p.id)).toBe(CREDENTIALED);
   });
 
-  // #36: resource-limits validation on POST/PUT
   test("POST rejects memory_limit_mb below the Docker floor", async () => {
     const res = await call("POST", "/api/projects", {
       name: "mem-low",
@@ -230,48 +237,92 @@ describe("#30 project URL credential redaction", () => {
       cpus: 0.5,
     });
     expect(res.status).toBe(201);
-    const body = (await res.json()) as { id: number; memory_limit_mb: number; cpus: number };
+    const body = z
+      .object({ id: z.number(), memory_limit_mb: z.number(), cpus: z.number() })
+      .parse(await res.json());
     expect(body.memory_limit_mb).toBe(256);
     expect(body.cpus).toBe(0.5);
   });
 
   test("PUT with memory_limit_mb=null clears a previously-set limit", async () => {
     insertProject("clear-test", null);
-    const row = db.query("SELECT id FROM projects WHERE name = 'clear-test'").get() as {
-      id: number;
-    };
-    // First set a limit
+    const row = requireRow(
+      db
+        .query<
+          {
+            id: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT id FROM projects WHERE name = 'clear-test'")
+        .get(),
+    );
+
     await call("PUT", `/api/projects/${row.id}`, { memory_limit_mb: 512 });
-    let stored = db.query("SELECT memory_limit_mb FROM projects WHERE id = ?").get(row.id) as {
-      memory_limit_mb: number | null;
-    };
+    let stored = requireRow(
+      db
+        .query<
+          {
+            memory_limit_mb: number | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT memory_limit_mb FROM projects WHERE id = ?")
+        .get(row.id),
+    );
     expect(stored.memory_limit_mb).toBe(512);
-    // Now clear it via null
+
     const res = await call("PUT", `/api/projects/${row.id}`, { memory_limit_mb: null });
     expect(res.status).toBeLessThan(400);
-    stored = db.query("SELECT memory_limit_mb FROM projects WHERE id = ?").get(row.id) as {
-      memory_limit_mb: number | null;
-    };
+    stored = requireRow(
+      db
+        .query<
+          {
+            memory_limit_mb: number | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT memory_limit_mb FROM projects WHERE id = ?")
+        .get(row.id),
+    );
     expect(stored.memory_limit_mb).toBeNull();
   });
 
   test("PUT with cpus=null clears the limit; PUT without the field leaves it alone", async () => {
     insertProject("cpus-test", null);
-    const row = db.query("SELECT id FROM projects WHERE name = 'cpus-test'").get() as {
-      id: number;
-    };
+    const row = requireRow(
+      db
+        .query<
+          {
+            id: number;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT id FROM projects WHERE name = 'cpus-test'")
+        .get(),
+    );
     await call("PUT", `/api/projects/${row.id}`, { cpus: 1.5 });
-    // Updating an unrelated field doesn't touch cpus
+
     await call("PUT", `/api/projects/${row.id}`, { branch: "develop" });
-    let stored = db.query("SELECT cpus FROM projects WHERE id = ?").get(row.id) as {
-      cpus: number | null;
-    };
+    let stored = requireRow(
+      db
+        .query<
+          {
+            cpus: number | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT cpus FROM projects WHERE id = ?")
+        .get(row.id),
+    );
     expect(stored.cpus).toBe(1.5);
-    // Explicit null clears
+
     await call("PUT", `/api/projects/${row.id}`, { cpus: null });
-    stored = db.query("SELECT cpus FROM projects WHERE id = ?").get(row.id) as {
-      cpus: number | null;
-    };
+    stored = requireRow(
+      db
+        .query<
+          {
+            cpus: number | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT cpus FROM projects WHERE id = ?")
+        .get(row.id),
+    );
     expect(stored.cpus).toBeNull();
   });
 });
@@ -283,18 +334,25 @@ describe("#112 source_credential_id on projects", () => {
   });
 
   function makeCred(label: string): number {
-    const row = db
-      .query(
-        "INSERT INTO source_credentials (hostname, label, username, secret) VALUES ('github.com', ?, 'x-access-token', 'ghp_a') RETURNING id",
-      )
-      .get(label) as { id: number };
+    const row = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO source_credentials (hostname, label, username, secret) VALUES ('github.com', ?, 'x-access-token', 'ghp_a') RETURNING id",
+        )
+        .get(label),
+    );
     return row.id;
   }
 
   function storedSourceCredId(id: number): number | null {
-    const row = db.query("SELECT source_credential_id FROM projects WHERE id = ?").get(id) as {
-      source_credential_id: number | null;
-    } | null;
+    const row = db
+      .query<
+        {
+          source_credential_id: number | null;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT source_credential_id FROM projects WHERE id = ?")
+      .get(id);
     return row?.source_credential_id ?? null;
   }
 
@@ -307,7 +365,7 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: credId,
       });
       expect(res.status).toBe(201);
-      const body = (await res.json()) as { id: number; source_credential_id: number | null };
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBe(credId);
       expect(storedSourceCredId(body.id)).toBe(credId);
     });
@@ -337,7 +395,7 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: null,
       });
       expect(res.status).toBe(201);
-      const body = (await res.json()) as { id: number; source_credential_id: number | null };
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBeNull();
     });
 
@@ -349,38 +407,36 @@ describe("#112 source_credential_id on projects", () => {
         source_credential_id: credId,
       });
       expect(res.status).toBe(201);
-      const body = (await res.json()) as { id: number; source_credential_id: number | null };
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBeNull();
     });
 
     test("create with docker_image skips source_credential_id validation (stale/missing id is irrelevant)", async () => {
-      // The id is about to be force-nulled; validating it would be a
-      // 400 on a field that's being ignored.
       const res = await call("POST", "/api/projects", {
         name: "p1",
         docker_image: "nginx:alpine",
-        source_credential_id: 99999, // does not exist
+        source_credential_id: 99999,
       });
       expect(res.status).toBe(201);
-      const body = (await res.json()) as { id: number; source_credential_id: number | null };
+      const body = SourceCredBody.parse(await res.json());
       expect(body.source_credential_id).toBeNull();
     });
 
     test("save-time validation does NOT enforce host-mismatch or active state", async () => {
-      // gitlab.com credential against a github_url is fine at save time;
-      // build-time resolution catches it. Operator intent is captured.
-      const cred = db
-        .query(
-          "INSERT INTO source_credentials (hostname, label, username, secret) VALUES ('gitlab.com', 'mismatch', 'oauth2', 'glpat_x') RETURNING id",
-        )
-        .get() as { id: number };
+      const cred = requireRow(
+        db
+          .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+            "INSERT INTO source_credentials (hostname, label, username, secret) VALUES ('gitlab.com', 'mismatch', 'oauth2', 'glpat_x') RETURNING id",
+          )
+          .get(),
+      );
       const res = await call("POST", "/api/projects", {
         name: "p1",
         github_url: "https://github.com/owner/repo",
         source_credential_id: cred.id,
       });
       expect(res.status).toBe(201);
-      expect(storedSourceCredId((await res.json()).id)).toBe(cred.id);
+      expect(storedSourceCredId(IdBody.parse(await res.json()).id)).toBe(cred.id);
     });
   });
 
@@ -392,7 +448,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
       const res = await call("PUT", `/api/projects/${id}`, { source_credential_id: null });
       expect(res.status).toBe(200);
@@ -407,7 +463,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: a,
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
       await call("PUT", `/api/projects/${id}`, { source_credential_id: b });
       expect(storedSourceCredId(id)).toBe(b);
     });
@@ -419,16 +475,21 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, { docker_image: "nginx:alpine" });
-      const row = db
-        .query("SELECT github_url, docker_image, source_credential_id FROM projects WHERE id = ?")
-        .get(id) as {
-        github_url: string | null;
-        docker_image: string | null;
-        source_credential_id: number | null;
-      };
+      const row = requireRow(
+        db
+          .query<
+            {
+              github_url: string | null;
+              docker_image: string | null;
+              source_credential_id: number | null;
+            },
+            import("bun:sqlite").SQLQueryBindings[]
+          >("SELECT github_url, docker_image, source_credential_id FROM projects WHERE id = ?")
+          .get(id),
+      );
       expect(row.github_url).toBeNull();
       expect(row.docker_image).toBe("nginx:alpine");
       expect(row.source_credential_id).toBeNull();
@@ -439,7 +500,7 @@ describe("#112 source_credential_id on projects", () => {
         name: "p1",
         docker_image: "nginx:alpine",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, {
         github_url: "https://github.com/owner/repo",
@@ -453,7 +514,7 @@ describe("#112 source_credential_id on projects", () => {
         name: "p1",
         docker_image: "nginx:alpine",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, {
         github_url: "https://github.com/owner/repo",
@@ -467,7 +528,7 @@ describe("#112 source_credential_id on projects", () => {
         name: "p1",
         github_url: "https://github.com/owner/repo",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
       const res = await call("PUT", `/api/projects/${id}`, { source_credential_id: 99999 });
       expect(res.status).toBe(400);
@@ -480,10 +541,8 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
-      // Switching to docker_image with a stale/invalid source_credential_id
-      // in the body should succeed; the id is about to be force-cleared.
       const res = await call("PUT", `/api/projects/${id}`, {
         docker_image: "nginx:alpine",
         source_credential_id: 99999,
@@ -499,7 +558,7 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
       await call("PUT", `/api/projects/${id}`, { branch: "develop" });
       expect(storedSourceCredId(id)).toBe(credId);
@@ -514,10 +573,12 @@ describe("#112 source_credential_id on projects", () => {
         github_url: "https://github.com/owner/repo",
         source_credential_id: credId,
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
 
       const res = await call("GET", `/api/projects/${id}`);
-      const body = (await res.json()) as { source_credential_id: number | null };
+      const body = z
+        .object({ source_credential_id: z.number().nullable() })
+        .parse(await res.json());
       expect(body.source_credential_id).toBe(credId);
     });
 
@@ -530,8 +591,11 @@ describe("#112 source_credential_id on projects", () => {
       });
 
       const res = await call("GET", "/api/projects");
-      const body = (await res.json()) as Array<{ source_credential_id: number | null }>;
-      expect(body[0].source_credential_id).toBe(credId);
+      const body = z
+        .array(z.object({ source_credential_id: z.number().nullable() }))
+        .parse(await res.json());
+      const [first] = body;
+      expect(first?.source_credential_id).toBe(credId);
     });
   });
 });
@@ -542,10 +606,17 @@ describe("command/entrypoint override on projects", () => {
   });
 
   function storedRaw(id: number): { command: string | null; entrypoint: string | null } {
-    return db.query("SELECT command, entrypoint FROM projects WHERE id = ?").get(id) as {
-      command: string | null;
-      entrypoint: string | null;
-    };
+    return requireRow(
+      db
+        .query<
+          {
+            command: string | null;
+            entrypoint: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT command, entrypoint FROM projects WHERE id = ?")
+        .get(id),
+    );
   }
 
   test("POST persists command/entrypoint as JSON; response presents them as arrays", async () => {
@@ -556,14 +627,16 @@ describe("command/entrypoint override on projects", () => {
       entrypoint: ["/bin/tini", "--"],
     });
     expect(res.status).toBe(201);
-    const body = (await res.json()) as {
-      id: number;
-      command: string[] | null;
-      entrypoint: string[] | null;
-    };
+    const body = z
+      .object({
+        id: z.number(),
+        command: z.array(z.string()).nullable(),
+        entrypoint: z.array(z.string()).nullable(),
+      })
+      .parse(await res.json());
     expect(body.command).toEqual(["tunnel", "run"]);
     expect(body.entrypoint).toEqual(["/bin/tini", "--"]);
-    // Stored as JSON text, not the array.
+
     expect(storedRaw(body.id).command).toBe('["tunnel","run"]');
   });
 
@@ -572,7 +645,9 @@ describe("command/entrypoint override on projects", () => {
       name: "plain",
       docker_image: "nginx:alpine",
     });
-    const body = (await res.json()) as { id: number; command: unknown; entrypoint: unknown };
+    const body = z
+      .object({ id: z.number(), command: z.unknown(), entrypoint: z.unknown() })
+      .parse(await res.json());
     expect(body.command).toBeNull();
     expect(body.entrypoint).toBeNull();
     expect(storedRaw(body.id).command).toBeNull();
@@ -593,16 +668,14 @@ describe("command/entrypoint override on projects", () => {
       name: "p",
       docker_image: "nginx:alpine",
     });
-    const { id } = (await created.json()) as { id: number };
+    const { id } = IdBody.parse(await created.json());
 
     await call("PUT", `/api/projects/${id}`, { command: ["serve", "--port", "8080"] });
     expect(storedRaw(id).command).toBe('["serve","--port","8080"]');
 
-    // Empty array clears (Docker reads Cmd:[] as "clear default"; we map clear → NULL).
     await call("PUT", `/api/projects/${id}`, { command: [] });
     expect(storedRaw(id).command).toBeNull();
 
-    // null also clears.
     await call("PUT", `/api/projects/${id}`, { command: ["x"] });
     await call("PUT", `/api/projects/${id}`, { command: null });
     expect(storedRaw(id).command).toBeNull();
@@ -614,8 +687,106 @@ describe("command/entrypoint override on projects", () => {
       docker_image: "nginx:alpine",
       command: ["keep", "me"],
     });
-    const { id } = (await created.json()) as { id: number };
+    const { id } = IdBody.parse(await created.json());
     await call("PUT", `/api/projects/${id}`, { branch: "develop" });
     expect(storedRaw(id).command).toBe('["keep","me"]');
+  });
+});
+
+describe("project request body validation", () => {
+  beforeEach(() => {
+    db.query("DELETE FROM projects").run();
+  });
+
+  async function rawCall(method: string, path: string, body: string): Promise<Response> {
+    const req = new Request(`http://localhost${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    const res = await handleProjects(req, new URL(req.url));
+    if (!res) throw new Error(`handleProjects returned null for ${method} ${path}`);
+    return res;
+  }
+
+  function projectCount(): number {
+    return db.query("SELECT id FROM projects").all().length;
+  }
+
+  test("POST rejects a body that is not a JSON object", async () => {
+    const res = await call("POST", "/api/projects", null);
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("request body must be a JSON object");
+    expect(projectCount()).toBe(0);
+  });
+
+  test("POST rejects malformed JSON", async () => {
+    const res = await rawCall("POST", "/api/projects", "{bad");
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("invalid JSON body");
+    expect(projectCount()).toBe(0);
+  });
+
+  test("POST rejects a non-string name", async () => {
+    const res = await call("POST", "/api/projects", { name: 123, docker_image: "nginx:alpine" });
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("name must be a string");
+    expect(projectCount()).toBe(0);
+  });
+
+  test("PUT rejects a non-numeric memory_limit_mb without changing the project", async () => {
+    const p = insertProject("validated", null);
+    const res = await call("PUT", `/api/projects/${p.id}`, { memory_limit_mb: "x" });
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("memory_limit_mb must be an integer or null");
+    const row = db
+      .query<{ memory_limit_mb: number | null }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT memory_limit_mb FROM projects WHERE id = ?",
+      )
+      .get(p.id);
+    expect(row).toEqual({ memory_limit_mb: null });
+  });
+
+  test("PUT rejects names POST would reject without renaming the project", async () => {
+    const p = insertProject("keep-name", null);
+    for (const name of ["", "has space", "line\nbreak", "{brace}", "-leading"]) {
+      const res = await call("PUT", `/api/projects/${p.id}`, { name });
+      expect(res.status).toBe(400);
+      expect(await errorMessage(res)).toBe(
+        "name must be alphanumeric (hyphens and underscores allowed)",
+      );
+    }
+    const row = db
+      .query<{ name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT name FROM projects WHERE id = ?",
+      )
+      .get(p.id);
+    expect(row).toEqual({ name: "keep-name" });
+  });
+
+  test("PUT rejects a domain_port that is not a positive integer", async () => {
+    const p = insertProject("port-check", null);
+    for (const domain_port of [0, -3, 8080.5, "8080"]) {
+      const res = await call("PUT", `/api/projects/${p.id}`, { domain_port });
+      expect(res.status).toBe(400);
+      expect(await errorMessage(res)).toBe("domain_port must be a positive integer or null");
+    }
+    const row = db
+      .query<{ domain_port: number | null }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT domain_port FROM projects WHERE id = ?",
+      )
+      .get(p.id);
+    expect(row).toEqual({ domain_port: null });
+  });
+
+  test("POST rejects a non-integer domain_port", async () => {
+    const res = await call("POST", "/api/projects", {
+      name: "port-post",
+      docker_image: "nginx:alpine",
+      domain_port: 8080.5,
+    });
+    expect(res.status).toBe(400);
+    expect(await errorMessage(res)).toBe("domain_port must be a positive integer or null");
+    expect(projectCount()).toBe(0);
   });
 });

@@ -1,8 +1,3 @@
-// #54 routes for guarded cleanup. Server-level on purpose — orphan-volume
-// cleanup (v2) belongs here too because it isn't a property of any single
-// project, and overloading /api/projects/:id/volumes/* would muddle the
-// "DELETE there preserves Docker data" contract introduced in #35.
-
 import { executeCleanup, planCleanup, validateExecuteCandidates, validateScope } from "../cleanup";
 import { errorResponse, readJsonObject } from "../http";
 

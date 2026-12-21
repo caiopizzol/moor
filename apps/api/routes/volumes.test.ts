@@ -1,13 +1,9 @@
-// Integration test for the #35 volumes route. Runs against an in-memory
-// SQLite DB so the dev/prod file is never touched. The handler reaches
-// the schema (validations, uniqueness, cascade) but never touches Docker —
-// the dockerized purge path lives in projects route and is verified live.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { handleVolumes, getProjectVolumes, collectProjectVolumeDockerNames } =
   await import("./volumes");
 
@@ -23,13 +19,20 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 async function errorMessage(res: Response): Promise<string> {
-  return ((await res.json()) as { error: string }).error;
+  return z.object({ error: z.string() }).parse(await res.json()).error;
 }
 
 function makeProject(name: string): number {
-  const row = db.query("INSERT INTO projects (name) VALUES (?) RETURNING id").get(name) as {
-    id: number;
-  };
+  const row = requireRow(
+    db
+      .query<
+        {
+          id: number;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("INSERT INTO projects (name) VALUES (?) RETURNING id")
+      .get(name),
+  );
   return row.id;
 }
 
@@ -46,12 +49,9 @@ describe("#35 volume routes", () => {
       target: "/var/lib/postgresql/data",
     });
     expect(res.status).toBe(201);
-    const body = (await res.json()) as {
-      id: number;
-      name: string;
-      target: string;
-      docker_name: string;
-    };
+    const body = z
+      .object({ id: z.number(), name: z.string(), target: z.string(), docker_name: z.string() })
+      .parse(await res.json());
     expect(body.name).toBe("data");
     expect(body.target).toBe("/var/lib/postgresql/data");
     expect(body.docker_name).toBe("moor-app-data");
@@ -62,7 +62,7 @@ describe("#35 volume routes", () => {
     await call("POST", `/api/projects/${pid}/volumes`, { name: "z-data", target: "/data2" });
     await call("POST", `/api/projects/${pid}/volumes`, { name: "a-data", target: "/data1" });
     const res = await call("GET", `/api/projects/${pid}/volumes`);
-    const rows = (await res.json()) as Array<{ name: string }>;
+    const rows = z.array(z.object({ name: z.string() })).parse(await res.json());
     expect(rows.map((r) => r.name)).toEqual(["a-data", "z-data"]);
   });
 
@@ -105,21 +105,27 @@ describe("#35 volume routes", () => {
     const r2 = await call("POST", `/api/projects/${p2}/volumes`, { name: "data", target: "/d" });
     expect(r1.status).toBe(201);
     expect(r2.status).toBe(201);
-    expect(((await r1.json()) as { docker_name: string }).docker_name).toBe("moor-app1-data");
-    expect(((await r2.json()) as { docker_name: string }).docker_name).toBe("moor-app2-data");
+    expect(await r1.json()).toMatchObject({ docker_name: "moor-app1-data" });
+    expect(await r2.json()).toMatchObject({ docker_name: "moor-app2-data" });
   });
 
   test("DELETE removes the mount config only (preserves docker_name in response)", async () => {
     const pid = makeProject("app");
-    const created = (await (
-      await call("POST", `/api/projects/${pid}/volumes`, { name: "data", target: "/d" })
-    ).json()) as { id: number; docker_name: string };
+    const createdResponse = await call("POST", `/api/projects/${pid}/volumes`, {
+      name: "data",
+      target: "/d",
+    });
+    const created = z
+      .object({ id: z.number(), docker_name: z.string() })
+      .parse(await createdResponse.json());
     const res = await call("DELETE", `/api/projects/${pid}/volumes/${created.id}`);
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; docker_name: string; message: string };
+    const body = z
+      .object({ ok: z.boolean(), docker_name: z.string(), message: z.string() })
+      .parse(await res.json());
     expect(body.docker_name).toBe(created.docker_name);
     expect(body.message).toContain("preserved");
-    // Row is gone from the DB
+
     const after = db.query("SELECT id FROM project_volumes WHERE id = ?").get(created.id);
     expect(after).toBeNull();
   });
@@ -127,10 +133,12 @@ describe("#35 volume routes", () => {
   test("DELETE 404 when volume is not on this project", async () => {
     const p1 = makeProject("app1");
     const p2 = makeProject("app2");
-    const created = (await (
-      await call("POST", `/api/projects/${p1}/volumes`, { name: "data", target: "/d" })
-    ).json()) as { id: number };
-    // Try deleting via the wrong project
+    const createdResponse = await call("POST", `/api/projects/${p1}/volumes`, {
+      name: "data",
+      target: "/d",
+    });
+    const created = z.object({ id: z.number() }).parse(await createdResponse.json());
+
     const res = await call("DELETE", `/api/projects/${p2}/volumes/${created.id}`);
     expect(res.status).toBe(404);
   });
@@ -150,7 +158,7 @@ describe("#35 volume routes", () => {
     await call("POST", `/api/projects/${pid}/volumes`, { name: "v2", target: "/b" });
     const names = collectProjectVolumeDockerNames(pid);
     expect(names.sort()).toEqual(["moor-app-v1", "moor-app-v2"]);
-    // Deleting the project cascades; collecting after returns empty
+
     db.query("DELETE FROM projects WHERE id = ?").run(pid);
     expect(collectProjectVolumeDockerNames(pid)).toEqual([]);
   });

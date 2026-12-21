@@ -1,3 +1,4 @@
+import { DeploySummarySchema, StructuredErrorSchema } from "./api-schemas";
 import type { SseReadResult } from "./tools/context";
 
 export async function readSSE(res: Response): Promise<SseReadResult> {
@@ -24,11 +25,16 @@ export async function readSSE(res: Response): Promise<SseReadResult> {
       if (line.startsWith("event: ")) {
         currentEvent = line.slice(7).trim();
       } else if (line.startsWith("data: ")) {
-        const data = JSON.parse(line.slice(6));
-        if (currentEvent === "log") logs += data;
-        else if (currentEvent === "error") error = data;
-        else if (currentEvent === "structured-error") structuredError = data;
-        else if (currentEvent === "deploy") deploy = data;
+        const data: unknown = JSON.parse(line.slice(6));
+        if (currentEvent === "log" && typeof data === "string") logs += data;
+        else if (currentEvent === "error" && typeof data === "string") error = data;
+        else if (currentEvent === "structured-error") {
+          const parsed = StructuredErrorSchema.safeParse(data);
+          if (parsed.success) structuredError = parsed.data;
+        } else if (currentEvent === "deploy") {
+          const parsed = DeploySummarySchema.safeParse(data);
+          if (parsed.success) deploy = parsed.data;
+        }
         currentEvent = "";
       }
     }

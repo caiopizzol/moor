@@ -1,11 +1,22 @@
-import type { LogsResponse } from "../../../contract/src/index";
 import { apiGet, findProject } from "../client";
 import { requestProjects } from "../project-response";
-import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
+import {
+  type CommandOutput,
+  defaultCommandOutput,
+  formatResponseError,
+  isRecord,
+  requestJson,
+  writeError,
+} from "../protocol";
 
 const USAGE = "Usage: moor logs <project> [-f] [-n <lines>] [--json]";
+const FOLLOW_INTERVAL_MS = 2000;
 
-type LogsOutput = CommandOutput;
+type LogsOutput = CommandOutput & {
+  wait?: (ms: number) => Promise<void>;
+};
+
+type LogsPayload = { logs: string; lastTimestamp?: number };
 
 type ParsedLogsArgs = {
   project?: string;
@@ -15,7 +26,21 @@ type ParsedLogsArgs = {
   error?: string;
 };
 
-const defaultOutput: LogsOutput = defaultCommandOutput;
+async function defaultWait(ms: number): Promise<void> {
+  await Bun.sleep(ms);
+}
+
+const defaultOutput: LogsOutput = { ...defaultCommandOutput, wait: defaultWait };
+
+function readLogsPayload(value: unknown): LogsPayload | undefined {
+  if (!isRecord(value) || typeof value.logs !== "string") return undefined;
+  const lastTimestamp = value.lastTimestamp;
+  if (lastTimestamp === undefined) return { logs: value.logs };
+  if (typeof lastTimestamp !== "number" || !Number.isFinite(lastTimestamp) || lastTimestamp < 0) {
+    return undefined;
+  }
+  return { logs: value.logs, lastTimestamp };
+}
 
 export function parseLogsArgs(args: string[]): ParsedLogsArgs {
   let project: string | undefined;
@@ -85,7 +110,7 @@ export async function logsCommand(
     return 1;
   }
 
-  const initial = await requestJson<LogsResponse>(
+  const initial = await requestJson(
     () => apiGet(`/api/projects/${project.id}/logs?tail=${parsed.tail}`),
     parsed.json,
     "Failed to get logs",
@@ -97,29 +122,46 @@ export async function logsCommand(
     output.stdout(`${JSON.stringify(initial.value)}\n`);
     return 0;
   }
-  if (initial.value.logs) output.stdout(initial.value.logs);
+  const first = readLogsPayload(initial.value);
+  if (!first || (parsed.follow && first.lastTimestamp === undefined)) {
+    writeError(output, "Invalid logs response", parsed.json);
+    return 1;
+  }
+  if (first.logs) output.stdout(first.logs);
   if (!parsed.follow) return 0;
 
-  let since = initial.value.lastTimestamp ?? 0;
-  const poll = async () => {
+  const wait = output.wait ?? defaultWait;
+  process.on("SIGINT", () => process.exit(0));
+
+  let since = first.lastTimestamp ?? 0;
+  for (;;) {
+    await wait(FOLLOW_INTERVAL_MS);
+    let res: Response;
     try {
-      const res = await apiGet(`/api/projects/${project.id}/logs?since=${since}`);
-      if (!res.ok) return;
-      const data = (await res.json()) as LogsResponse;
-      if (data.logs?.trim()) {
-        output.stdout(data.logs);
-        since = data.lastTimestamp ?? since;
-      }
+      res = await apiGet(`/api/projects/${project.id}/logs?since=${since}`);
     } catch {
-      // Preserve the existing follow behavior: transient poll failures retry silently.
+      continue;
     }
-  };
-
-  const interval = setInterval(poll, 2000);
-  process.on("SIGINT", () => {
-    clearInterval(interval);
-    process.exit(0);
-  });
-
-  return await new Promise<number>(() => {});
+    if (!res.ok) {
+      if (res.status >= 500) continue;
+      output.stderr(`${await formatResponseError(res, parsed.json, "Failed to get logs")}\n`);
+      return 1;
+    }
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      writeError(output, "Invalid logs response: body is not JSON", parsed.json);
+      return 1;
+    }
+    const data = readLogsPayload(body);
+    if (!data || data.lastTimestamp === undefined) {
+      writeError(output, "Invalid logs response", parsed.json);
+      return 1;
+    }
+    if (data.logs.trim()) {
+      output.stdout(data.logs);
+      since = data.lastTimestamp;
+    }
+  }
 }

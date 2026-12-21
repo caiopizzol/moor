@@ -31,7 +31,8 @@ export type {
   TerminalSession,
 } from "@moor-sh/contract";
 
-async function request<T>(path: string, opts?: RequestInit): Promise<T> {
+async function request<T>(path: string, opts?: RequestInit): Promise<T>;
+async function request(path: string, opts?: RequestInit): Promise<unknown> {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
     ...opts,
@@ -43,15 +44,19 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   if (!res.ok) {
     throw new Error(`${res.status}: ${await readErrorMessage(res)}`);
   }
-  if (res.status === 204) return undefined as T;
-  return res.json();
+  if (res.status === 204) return undefined;
+  return await res.json();
 }
 
 export const api = {
   auth: {
     status: async (): Promise<{ authenticated: boolean; needsSetup?: true }> => {
       try {
-        return await request<{ authenticated: boolean }>("/api/auth/status");
+        return (
+          (await request<{ authenticated: boolean }>("/api/auth/status")) ?? {
+            authenticated: false,
+          }
+        );
       } catch (err) {
         if (err instanceof Error && err.message.startsWith("503:")) {
           return { authenticated: false, needsSetup: true };
@@ -120,7 +125,9 @@ export const api = {
           const eventMatch = part.match(/^event: (\w+)\ndata: (.+)$/s);
           if (!eventMatch) continue;
           const [, event, raw] = eventMatch;
-          const data = JSON.parse(raw) as string;
+          if (raw === undefined) continue;
+          const data: unknown = JSON.parse(raw);
+          if (typeof data !== "string") continue;
           if (event === "log") onLog(data);
           else if (event === "done") onDone();
           else if (event === "error") onError(data);

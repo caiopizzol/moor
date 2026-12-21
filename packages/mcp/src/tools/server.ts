@@ -1,8 +1,91 @@
-import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { ActiveWorkSchema, readJsonResponse } from "../api-schemas";
 import { type DrainState, formatBytes, renderDrainState } from "../format";
-import type { ToolContext } from "./context";
-export function registerServerTools(server: McpServer, client: ToolContext): void {
+import type { ToolContext, ToolServer } from "./context";
+
+const STATS_PATH = "/api/server/stats";
+const DRAIN_PATH = "/api/server/drain";
+const DRAIN_ENABLE_PATH = "/api/server/drain/enable";
+const DRAIN_DISABLE_PATH = "/api/server/drain/disable";
+const BACKUP_PATH = "/api/server/backup";
+
+const UsageSchema = z.object({ total: z.string(), used: z.string(), percent: z.number() });
+
+const DockerDiskCategorySchema = z.object({
+  bytes: z.number(),
+  reclaimable_bytes: z.number(),
+  count: z.number(),
+});
+
+const ServerStatsSchema = z.object({
+  hostname: z.string(),
+  os: z.string(),
+  uptime: z.string(),
+  cpu: z.object({ percent: z.number(), cores: z.number() }),
+  load: z
+    .object({ one_min: z.number(), cores: z.number(), normalized_percent: z.number() })
+    .optional(),
+  memory: UsageSchema,
+  disk: UsageSchema,
+  disks: z
+    .array(UsageSchema.extend({ mount: z.string(), label: z.string().optional() }))
+    .optional(),
+  containers: z.object({ running: z.number(), total: z.number() }),
+  docker: z
+    .object({
+      images: DockerDiskCategorySchema.extend({ unused_count: z.number() }),
+      containers: DockerDiskCategorySchema.extend({ stopped_count: z.number() }),
+      volumes: DockerDiskCategorySchema.extend({ unused_count: z.number() }),
+      build_cache: DockerDiskCategorySchema,
+    })
+    .nullable()
+    .optional(),
+});
+
+const DrainStateSchema: z.ZodType<DrainState> = z.object({
+  enabled: z.boolean(),
+  reason: z.string().nullable(),
+  started_at: z.string().nullable(),
+  expires_at: z.string().nullable(),
+  clear_after_version: z.string().nullable(),
+});
+
+const DrainMutationSchema = z.object({ state: DrainStateSchema });
+
+const DrainStatusSchema = z.object({ state: DrainStateSchema, active_work: ActiveWorkSchema });
+
+const BackupSchema = z.object({ path: z.string(), sizeBytes: z.number(), durationMs: z.number() });
+
+const ContainerStatsSchema = z.object({
+  running: z.boolean(),
+  cpu_percent: z.number(),
+  memory_bytes: z.number(),
+  memory_limit_bytes: z.number(),
+  memory_percent: z.number(),
+  network_rx_bytes: z.number(),
+  network_tx_bytes: z.number(),
+  block_read_bytes: z.number(),
+  block_write_bytes: z.number(),
+  pids: z.number(),
+});
+
+const ProjectHistorySchema = z.object({
+  from_ms: z.number(),
+  to_ms: z.number(),
+  events: z.array(z.object({ occurred_at_ms: z.number(), source: z.string(), action: z.string() })),
+  summary: z.object({
+    sample_count: z.number(),
+    running_sample_count: z.number(),
+    cpu_percent_avg: z.number().nullable(),
+    cpu_percent_max: z.number().nullable(),
+    mem_bytes_max: z.number().nullable(),
+    net_rx_bytes_total: z.number(),
+    net_tx_bytes_total: z.number(),
+    event_counts: z.record(z.string(), z.number()),
+    has_gap: z.boolean(),
+  }),
+});
+export function registerServerTools(this: void, server: ToolServer, client: ToolContext): void {
   const { apiResponse, resolveProject, readErrorMessage } = client;
 
   server.registerTool(
@@ -13,35 +96,9 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
         "Get server resource usage: load, memory, per-filesystem disk usage (the filesystems the moor container can see, plus any operator-configured monitored host disks via MOOR_MONITORED_DISKS), Docker disk by category (images/containers/volumes/build cache) with reclaimable bytes, and container counts. Note: cpu.percent is load-derived (load avg ÷ cores), not instantaneous CPU; use the `load` field for the same signal with explicit naming.",
     },
     async () => {
-      const res = await apiResponse.get("/api/server/stats");
+      const res = await apiResponse.get(STATS_PATH);
       if (!res.ok) throw new Error(`Failed: ${res.status}`);
-      const s = (await res.json()) as {
-        hostname: string;
-        os: string;
-        uptime: string;
-        cpu: { percent: number; cores: number };
-        load?: { one_min: number; cores: number; normalized_percent: number };
-        memory: { total: string; used: string; percent: number };
-        disk: { total: string; used: string; percent: number };
-        disks?: { mount: string; total: string; used: string; percent: number; label?: string }[];
-        containers: { running: number; total: number };
-        docker?: {
-          images: { bytes: number; reclaimable_bytes: number; count: number; unused_count: number };
-          containers: {
-            bytes: number;
-            reclaimable_bytes: number;
-            count: number;
-            stopped_count: number;
-          };
-          volumes: {
-            bytes: number;
-            reclaimable_bytes: number;
-            count: number;
-            unused_count: number;
-          };
-          build_cache: { bytes: number; reclaimable_bytes: number; count: number };
-        } | null;
-      };
+      const s = await readJsonResponse(res, STATS_PATH, ServerStatsSchema);
       const lines = [
         `Host: ${s.hostname}`,
         `OS: ${s.os}`,
@@ -74,19 +131,6 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
     },
   );
 
-  type DrainStateResponse = {
-    state: DrainState;
-  };
-
-  type DrainStatusResponse = DrainStateResponse & {
-    active_work: {
-      builds_in_flight: number;
-      execs_in_flight: number;
-      crons_in_flight: number;
-      terminals_open: number;
-    };
-  };
-
   server.registerTool(
     "moor_drain_status",
     {
@@ -95,10 +139,10 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
         "Read-only: current drain state (enabled, reason, expires_at, clear_after_version) plus counts of active work the operator should wait on before an update. active_work uses the same counter as moor_update_status so the two never disagree.",
     },
     async () => {
-      const res = await apiResponse.get("/api/server/drain");
+      const res = await apiResponse.get(DRAIN_PATH);
       if (!res.ok)
         throw new Error(`drain status failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as DrainStatusResponse;
+      const s = await readJsonResponse(res, DRAIN_PATH, DrainStatusSchema);
       const lines = renderDrainState(s.state);
       lines.push(
         `active: builds=${s.active_work.builds_in_flight} execs=${s.active_work.execs_in_flight} crons=${s.active_work.crons_in_flight} terminals=${s.active_work.terminals_open}`,
@@ -135,14 +179,14 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
       }),
     },
     async ({ reason, ttl_minutes, clear_after_version }) => {
-      const res = await apiResponse.post("/api/server/drain/enable", {
+      const res = await apiResponse.post(DRAIN_ENABLE_PATH, {
         reason,
         ttl_minutes,
         clear_after_version,
       });
       if (!res.ok)
         throw new Error(`drain enable failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as DrainStateResponse;
+      const s = await readJsonResponse(res, DRAIN_ENABLE_PATH, DrainMutationSchema);
       return { content: [{ type: "text", text: renderDrainState(s.state).join("\n") }] };
     },
   );
@@ -155,10 +199,10 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
         "Explicit operator action to clear drain immediately. Does not kill or restart anything — just removes the gate so new builds/deploys/execs/cron triggers/terminal upgrades succeed again.",
     },
     async () => {
-      const res = await apiResponse.post("/api/server/drain/disable", {});
+      const res = await apiResponse.post(DRAIN_DISABLE_PATH, {});
       if (!res.ok)
         throw new Error(`drain disable failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as DrainStateResponse;
+      const s = await readJsonResponse(res, DRAIN_DISABLE_PATH, DrainMutationSchema);
       return { content: [{ type: "text", text: renderDrainState(s.state).join("\n") }] };
     },
   );
@@ -171,10 +215,10 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
         "Take a SQLite snapshot of moor.db via VACUUM INTO. The file lands next to the main DB as moor.db.backup-<epoch-ms>. Retention is enforced after each snapshot (keeps the 7 most recent by default; older ones are pruned). After this returns, moor_update_status' db_backup.age_seconds will read close to 0. Use before a manual `docker compose pull moor && up -d` if you don't have MOOR_DB_BACKUP_INTERVAL_HOURS scheduled.",
     },
     async () => {
-      const res = await apiResponse.post("/api/server/backup", {});
+      const res = await apiResponse.post(BACKUP_PATH, {});
       if (!res.ok)
         throw new Error(`db backup failed: ${res.status} ${await readErrorMessage(res)}`);
-      const r = (await res.json()) as { path: string; sizeBytes: number; durationMs: number };
+      const r = await readJsonResponse(res, BACKUP_PATH, BackupSchema);
       const mb = (r.sizeBytes / (1024 * 1024)).toFixed(2);
       return {
         content: [
@@ -199,20 +243,10 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
     },
     async ({ project }) => {
       const p = await resolveProject(project);
-      const res = await apiResponse.get(`/api/projects/${p.id}/container-stats`);
+      const path = `/api/projects/${p.id}/container-stats`;
+      const res = await apiResponse.get(path);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const s = (await res.json()) as {
-        running: boolean;
-        cpu_percent: number;
-        memory_bytes: number;
-        memory_limit_bytes: number;
-        memory_percent: number;
-        network_rx_bytes: number;
-        network_tx_bytes: number;
-        block_read_bytes: number;
-        block_write_bytes: number;
-        pids: number;
-      };
+      const s = await readJsonResponse(res, path, ContainerStatsSchema);
       if (!s.running) {
         return {
           content: [{ type: "text", text: `${p.name}: not running (zeroed counters returned).` }],
@@ -248,26 +282,10 @@ export function registerServerTools(server: McpServer, client: ToolContext): voi
       const p = await resolveProject(project);
       const to = to_ms ?? Date.now();
       const from = from_ms ?? to - (hours ?? 24) * 3_600_000;
-      const res = await apiResponse.get(
-        `/api/projects/${p.id}/stats/history?from=${from}&to=${to}`,
-      );
+      const path = `/api/projects/${p.id}/stats/history?from=${from}&to=${to}`;
+      const res = await apiResponse.get(path);
       if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const h = (await res.json()) as {
-        from_ms: number;
-        to_ms: number;
-        events: Array<{ occurred_at_ms: number; source: string; action: string }>;
-        summary: {
-          sample_count: number;
-          running_sample_count: number;
-          cpu_percent_avg: number | null;
-          cpu_percent_max: number | null;
-          mem_bytes_max: number | null;
-          net_rx_bytes_total: number;
-          net_tx_bytes_total: number;
-          event_counts: Record<string, number>;
-          has_gap: boolean;
-        };
-      };
+      const h = await readJsonResponse(res, path, ProjectHistorySchema);
       const s = h.summary;
       const windowH = Math.round(((h.to_ms - h.from_ms) / 3_600_000) * 10) / 10;
       const lines = [

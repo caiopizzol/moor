@@ -1,9 +1,3 @@
-// Tests for performCheck via an injected LsRemoteRunner fake. No real
-// git invocation, no network. Tests the resolution matrix (explicit
-// id, anonymous, single candidate auto-select, ambiguous), the URL
-// parser, the credential-host guard, and side effects on
-// recordCheckResult.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -122,7 +116,9 @@ describe("performCheck - anonymous path", () => {
       expect(r.head_sha).toBe("0123456789abcdef0123456789abcdef01234567");
     }
     expect(calls).toHaveLength(1);
-    expect(calls[0].credential).toBeNull();
+    const [call] = calls;
+    if (!call) throw new Error("expected one ls-remote call");
+    expect(call.credential).toBeNull();
   });
 
   test("anonymous fails, zero candidates → source_credential_required", async () => {
@@ -169,7 +165,9 @@ describe("performCheck - anonymous path", () => {
     const r = await performCheck({ github_url: "https://github.com/owner/repo" }, runner);
     expect(r.ok).toBe(false);
     if (!r.ok && r.code === "source_credential_ambiguous") {
-      expect(r.candidates.map((c) => c.id).sort()).toEqual([a.id, b.id].sort());
+      expect(
+        r.candidates.map((c) => c.id).sort((a, b) => String(a).localeCompare(String(b))),
+      ).toEqual([a.id, b.id].sort((a, b) => String(a).localeCompare(String(b))));
       expect(r.candidates.find((c) => c.id === a.id)?.label).toBe("personal");
     } else {
       throw new Error("expected ambiguous");
@@ -209,7 +207,9 @@ describe("performCheck - explicit credential id", () => {
       runner,
     );
     expect(r.ok).toBe(true);
-    expect(calls[0].credential).toEqual({ username: "x-access-token", secret: "ghp_x" });
+    const [call] = calls;
+    if (!call) throw new Error("expected an ls-remote call");
+    expect(call.credential).toEqual({ username: "x-access-token", secret: "ghp_x" });
   });
 
   test("missing id → credential_not_found", async () => {
@@ -283,8 +283,6 @@ describe("performCheck - explicit credential id", () => {
   });
 
   test("credential in failed state can be retested; success flips it back to active", async () => {
-    // Recovery flow: rotation alone doesn't restore a failed credential.
-    // The operator runs _check; if it passes, the row is active again.
     const cred = createCredential({
       hostname: "github.com",
       label: "x",
@@ -348,7 +346,9 @@ describe("performCheck - branch handling", () => {
     );
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.ref_sha).toBe("abcdef1234567890abcdef1234567890abcdef12");
-    expect(calls[0].ref).toBe("refs/heads/feature");
+    const [call] = calls;
+    if (!call) throw new Error("expected an ls-remote call");
+    expect(call.ref).toBe("refs/heads/feature");
   });
 
   test("missing branch with successful auth → branch_not_found", async () => {

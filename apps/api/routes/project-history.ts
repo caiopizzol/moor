@@ -1,9 +1,3 @@
-// #131 GET /api/projects/:id/stats/history?from=&to= — stored resource
-// samples + lifecycle events for one project over a time window, with CPU
-// averages and network/block rates derived at query time. Distinct from
-// /container-stats, which is a single live snapshot. from/to are epoch ms;
-// default window is the last 24h.
-
 import { errorResponse } from "../http";
 import { getProjectHistory } from "../project-history";
 

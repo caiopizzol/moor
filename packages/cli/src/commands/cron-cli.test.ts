@@ -1,3 +1,4 @@
+import { parseJsonRecord, parseJsonUnknown } from "../test-json";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -85,7 +86,7 @@ test("cron run rejects invalid IDs and extra arguments before any request", asyn
     const result = await run(["run", ...args, "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   expect(requests).toEqual([]);
 });
@@ -114,7 +115,7 @@ test("cron run rejects unusable acceptance without guessing an ID or retrying", 
     const result = await run(["run", "12", "--json"]);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(JSON.parse(result.stderr).error).toContain(
+    expect(parseJsonRecord(result.stderr).error).toContain(
       "request may have started a run, do not retry blindly",
     );
     expect(requests).toHaveLength(1);
@@ -185,7 +186,7 @@ test("cron invalid syntax makes no requests and invalid files never mutate", asy
     const result = await run([...args, "--json"], "{}");
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
   }
   expect(requests).toEqual([]);
   for (const input of ['{"private":"do-not-echo"', "null", "[]", "42"]) {
@@ -208,7 +209,7 @@ test("cron create resolves the project before reading its input file", async () 
   const result = await run(["create", "missing", "--file", join(directory, "absent"), "--json"]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout).toBe("");
-  expect(JSON.parse(result.stderr)).toEqual({ error: 'Project "missing" not found' });
+  expect(parseJsonUnknown(result.stderr)).toEqual({ error: 'Project "missing" not found' });
   expect(requests).toEqual([lookup]);
 });
 test("cron create and update check configuration before reading input", async () => {
@@ -219,7 +220,7 @@ test("cron create and update check configuration before reading input", async ()
       });
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
-      expect(JSON.parse(result.stderr)).toEqual({ error: `${key} is not set` });
+      expect(parseJsonUnknown(result.stderr)).toEqual({ error: `${key} is not set` });
     }
   }
   expect(requests).toEqual([]);
@@ -231,7 +232,7 @@ test("cron missing or malformed projects cannot reach a mutation", async () => {
     const result = await run(["create", "7", "--file", "-", "--json"], "{}");
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
-    expect(typeof JSON.parse(result.stderr).error).toBe("string");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
     expect(requests).toEqual([lookup]);
   }
 });

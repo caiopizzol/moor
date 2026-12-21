@@ -1,18 +1,19 @@
-// Tests for #131 container -> project correlation. Label path is preferred;
-// container_id is the fallback for pre-label containers.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, expect, test } from "bun:test";
 
-const { default: db } = await import("./db");
+const { default: db, requireRow } = await import("./db");
 const { resolveProjectId } = await import("./project-correlation");
 const { LABEL_PROJECT_ID } = await import("./docker");
 
 function makeProject(name: string, containerId: string | null = null): number {
-  const row = db
-    .query("INSERT INTO projects (name, container_id) VALUES (?, ?) RETURNING id")
-    .get(name, containerId) as { id: number };
+  const row = requireRow(
+    db
+      .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+        "INSERT INTO projects (name, container_id) VALUES (?, ?) RETURNING id",
+      )
+      .get(name, containerId),
+  );
   return row.id;
 }
 
@@ -28,7 +29,7 @@ test("label path: resolves to the labeled project when it exists", () => {
 test("label preferred over container_id when both point at different rows", () => {
   const a = makeProject("a", "cid-a");
   const b = makeProject("b", "cid-b");
-  // event carries container cid-b but label says project a — label wins
+
   expect(resolveProjectId("cid-b", { [LABEL_PROJECT_ID]: String(a) })).toBe(a);
   expect(b).not.toBe(a);
 });

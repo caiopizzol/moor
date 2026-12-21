@@ -39,21 +39,6 @@ const defaultDeps: DeployRouteDeps = {
   runProject: deployProject,
 };
 
-const METADATA_KEYS = [
-  "github_url",
-  "docker_image",
-  "branch",
-  "dockerfile",
-  "domain",
-  "domain_port",
-  "restart_policy",
-  "memory_limit_mb",
-  "cpus",
-  "source_credential_id",
-  "command",
-  "entrypoint",
-] as const;
-
 export async function handleDeploy(
   req: Request,
   url: URL,
@@ -64,9 +49,10 @@ export async function handleDeploy(
 
   const parsed = await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
-  const validationError = validateDeployInput(parsed.value);
-  if (validationError) return errorResponse(validationError, 400);
-  const input = parsed.value as DeployRequest;
+  if (!isDeployRequest(parsed.value)) {
+    return errorResponse(validateDeployInput(parsed.value) ?? "Invalid deploy request", 400);
+  }
+  const input = parsed.value;
   const shouldRun = input.run !== false;
 
   if (shouldRun) {
@@ -84,8 +70,10 @@ export async function handleDeploy(
 
   try {
     const existing = db
-      .query("SELECT * FROM projects WHERE name = ?")
-      .get(input.name) as Project | null;
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT * FROM projects WHERE name = ?",
+      )
+      .get(input.name);
     if (existing && !input.update_existing) {
       return errorResponse(
         `Project "${input.name}" already exists. Pass update_existing: true to update it.`,
@@ -109,8 +97,10 @@ export async function handleDeploy(
       input.domain === undefined ? undefined : input.domain?.trim().toLowerCase() || null;
     if (normalizedDomain) {
       const conflict = db
-        .query("SELECT id, name FROM projects WHERE lower(trim(domain)) = ? AND id != ? LIMIT 1")
-        .get(normalizedDomain, existing?.id ?? -1) as { id: number; name: string } | null;
+        .query<{ id: number; name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id, name FROM projects WHERE lower(trim(domain)) = ? AND id != ? LIMIT 1",
+        )
+        .get(normalizedDomain, existing?.id ?? -1);
       if (conflict) {
         return errorResponse(
           `Domain "${normalizedDomain}" is already used by project "${conflict.name}" (id=${conflict.id}). Refusing before Caddy reload.`,
@@ -123,27 +113,28 @@ export async function handleDeploy(
     let projectName: string;
     let action: DeploySummary["action"];
     if (existing) {
-      const updateBody: Record<string, unknown> = {};
-      for (const key of METADATA_KEYS) {
-        if (key in input) updateBody[key] = input[key];
-      }
+      const updateBody: UpdateProjectRequest = projectMetadata(input);
       if (normalizedDomain !== undefined) updateBody.domain = normalizedDomain;
       if (Object.keys(updateBody).length > 0) {
-        const response = await updateProject(existing.id, updateBody as UpdateProjectRequest);
+        const response = await updateProject(existing.id, updateBody);
         if (!response.ok) return await stepError("update", response);
       }
       projectId = existing.id;
       projectName = existing.name;
       action = "updated";
     } else {
-      const createBody: Record<string, unknown> = { name: input.name };
-      for (const key of METADATA_KEYS) {
-        if (key in input) createBody[key] = input[key];
-      }
+      const createBody: CreateProjectRequest = { name: input.name, ...projectMetadata(input) };
       if (normalizedDomain !== undefined) createBody.domain = normalizedDomain;
-      const response = await createProject(createBody as CreateProjectRequest);
+      const response = await createProject(createBody);
       if (!response.ok) return await stepError("create", response);
-      const created = (await response.json()) as { id: number; name: string };
+      const created = await response.json();
+      if (
+        !isObject(created) ||
+        typeof created.id !== "number" ||
+        typeof created.name !== "string"
+      ) {
+        return errorResponse("[create] project response is missing id or name", 500);
+      }
       projectId = created.id;
       projectName = created.name;
       action = "created";
@@ -158,8 +149,10 @@ export async function handleDeploy(
         return errorResponse(`[volumes] failed to add ${volume.name}: ${message}`, response.status);
       }
       const match = db
-        .query("SELECT target FROM project_volumes WHERE project_id = ? AND name = ?")
-        .get(projectId, volume.name) as { target: string } | null;
+        .query<{ target: string }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT target FROM project_volumes WHERE project_id = ? AND name = ?",
+        )
+        .get(projectId, volume.name);
       if (!match) {
         return errorResponse(
           `[volumes] conflict adding ${volume.name}: ${message} (no existing volume by that name; check for target collision)`,
@@ -184,7 +177,10 @@ export async function handleDeploy(
       }
     }
 
-    const envEntries = Object.entries(input.env ?? {});
+    const envEntries = Object.entries(input.env ?? {}).map(([key, value]): [string, string] => [
+      key.trim(),
+      value,
+    ]);
     if (envEntries.length > 0) {
       const merged = new Map(listProjectEnvs(projectId).map(({ key, value }) => [key, value]));
       for (const [key, value] of envEntries) merged.set(key, value);
@@ -207,8 +203,10 @@ export async function handleDeploy(
     if (!shouldRun) return deployStreamResponse(summary);
 
     const project = db
-      .query("SELECT * FROM projects WHERE id = ?")
-      .get(projectId) as Project | null;
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT * FROM projects WHERE id = ?",
+      )
+      .get(projectId);
     if (!project) return errorResponse("[run] Project not found after configuration", 500);
     const result = await deps.runProject(project, { noCache: false, lifecycleLockHeld: true });
     if (result.kind === "response") return await stepError("run", result.response);
@@ -287,8 +285,13 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
   }
   if (input.env !== undefined) {
     if (!isObject(input.env)) return "env must be an object of string values";
-    if (Object.values(input.env).some((value) => typeof value !== "string")) {
-      return "env must be an object of string values";
+    const seen = new Set<string>();
+    for (const [key, value] of Object.entries(input.env)) {
+      if (typeof value !== "string") return "env must be an object of string values";
+      const trimmed = key.trim();
+      if (trimmed === "") return "env keys must be non-empty";
+      if (seen.has(trimmed)) return `env must not contain duplicate key "${trimmed}"`;
+      seen.add(trimmed);
     }
   }
   if (input.volumes !== undefined && !Array.isArray(input.volumes)) {
@@ -303,8 +306,11 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
       if (nameError) return nameError;
       const targetError = validateVolumeTarget(volume.target);
       if (targetError) return targetError;
-      const name = volume.name as string;
-      const target = volume.target as string;
+      if (typeof volume.name !== "string" || typeof volume.target !== "string") {
+        return "each volume name and target must be strings";
+      }
+      const name = volume.name;
+      const target = volume.target;
       const previousTarget = targetsByName.get(name);
       if (previousTarget !== undefined && previousTarget !== target) {
         return `volume "${name}" has conflicting targets "${previousTarget}" and "${target}"`;
@@ -332,6 +338,29 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
     }
   }
   return null;
+}
+
+function isDeployRequest(input: Record<string, unknown>): input is DeployRequest {
+  return validateDeployInput(input) === null;
+}
+
+function projectMetadata(input: DeployRequest): UpdateProjectRequest {
+  const output: UpdateProjectRequest = {};
+  if (input.github_url !== undefined) output.github_url = input.github_url;
+  if (input.docker_image !== undefined) output.docker_image = input.docker_image;
+  if (input.branch !== undefined) output.branch = input.branch;
+  if (input.dockerfile !== undefined) output.dockerfile = input.dockerfile;
+  if (input.domain !== undefined) output.domain = input.domain;
+  if (input.domain_port !== undefined) output.domain_port = input.domain_port;
+  if (input.restart_policy !== undefined) output.restart_policy = input.restart_policy;
+  if (input.memory_limit_mb !== undefined) output.memory_limit_mb = input.memory_limit_mb;
+  if (input.cpus !== undefined) output.cpus = input.cpus;
+  if (input.source_credential_id !== undefined) {
+    output.source_credential_id = input.source_credential_id;
+  }
+  if (input.command !== undefined) output.command = input.command;
+  if (input.entrypoint !== undefined) output.entrypoint = input.entrypoint;
+  return output;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

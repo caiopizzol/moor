@@ -3,7 +3,7 @@ process.env.MOOR_DB_PATH = ":memory:";
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { Project, ProjectActionResult } from "../deploy";
 
-const { default: db } = await import("../db");
+const { default: db, requireRow } = await import("../db");
 const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
 const { handleDeploy } = await import("./deploy");
 
@@ -75,19 +75,29 @@ describe("POST /api/deploy", () => {
 
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/event-stream");
-    const body = await responseText(response as Response);
+    if (!response) throw new Error("missing response");
+    const body = await responseText(response);
+    expect(runCalls).toHaveLength(1);
+    const [runCall] = runCalls;
+    if (!runCall) throw new Error("expected one runProject call");
     expect(body).toContain(
-      `event: deploy\ndata: {"action":"created","project_id":${runCalls[0].project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
+      `event: deploy\ndata: {"action":"created","project_id":${runCall.project.id},"project_name":"app","env_keys":["NODE_ENV"],"run":true,"env_changes_pending_restart":false}`,
     );
     expect(body).toContain('event: log\ndata: "pull complete\\n"');
-    expect(runCalls).toHaveLength(1);
-    expect(runCalls[0].noCache).toBe(false);
-    expect(runCalls[0].project.docker_image).toBe("nginx:alpine");
+    expect(runCall.noCache).toBe(false);
+    expect(runCall.project.docker_image).toBe("nginx:alpine");
 
-    const env = db.query("SELECT key, value FROM env_vars").get() as {
-      key: string;
-      value: string;
-    };
+    const env = requireRow(
+      db
+        .query<
+          {
+            key: string;
+            value: string;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT key, value FROM env_vars")
+        .get(),
+    );
     expect(env).toEqual({ key: "NODE_ENV", value: "production" });
     expect(db.query("SELECT name, target FROM project_volumes").get()).toEqual({
       name: "data",
@@ -124,7 +134,7 @@ describe("POST /api/deploy", () => {
       run: false,
     });
     expect(badSource.status).toBe(400);
-    expect((await badSource.json()) as { error: string }).toEqual({
+    expect(await badSource.json()).toEqual({
       error:
         'github_url must point to /owner/repo (with optional .git); got "/owner/repo/tree/main"',
     });
@@ -183,6 +193,35 @@ describe("POST /api/deploy", () => {
     }
   });
 
+  test("rejects blank or colliding env keys before creating a project", async () => {
+    const cases = [
+      { env: { "  ": "x" }, error: "env keys must be non-empty" },
+      { env: { A: "1", " A ": "2" }, error: 'env must not contain duplicate key "A"' },
+    ];
+
+    for (const { env, error } of cases) {
+      const response = await call({ name: "app", docker_image: "nginx:alpine", env, run: false });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error });
+      expect(db.query("SELECT id FROM projects").get()).toBeNull();
+    }
+  });
+
+  test("stores and reports trimmed deploy env keys", async () => {
+    const response = await call({
+      name: "app",
+      docker_image: "nginx:alpine",
+      env: { " PADDED ": "v" },
+      run: false,
+    });
+
+    expect(response.status).toBe(200);
+    expect(await responseText(response)).toContain('"env_keys":["PADDED"]');
+    expect(db.query("SELECT key, value FROM env_vars").all()).toEqual([
+      { key: "PADDED", value: "v" },
+    ]);
+  });
+
   test("requires update_existing before changing an existing project", async () => {
     db.query(
       "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
@@ -219,7 +258,13 @@ describe("POST /api/deploy", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const body = await response.text();
-    const project = db.query("SELECT id FROM projects WHERE name = 'app'").get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id FROM projects WHERE name = 'app'",
+        )
+        .get(),
+    );
     expect(body).toContain(
       `event: deploy\ndata: {"action":"updated","project_id":${project.id},"project_name":"app","env_keys":["FEATURE"],"run":false,"env_changes_pending_restart":true}`,
     );
@@ -230,11 +275,13 @@ describe("POST /api/deploy", () => {
   });
 
   test("merges deploy env values into an existing project", async () => {
-    const project = db
-      .query(
-        "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:alpine', 'main') RETURNING id",
-      )
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:alpine', 'main') RETURNING id",
+        )
+        .get(),
+    );
     db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'KEEP', 'existing')").run(
       project.id,
     );
@@ -302,9 +349,13 @@ describe("POST /api/deploy", () => {
 
     const responses = await Promise.all([first, second]);
     expect(responses.map(({ status }) => status)).toEqual([200, 200]);
-    const project = db
-      .query("SELECT id, docker_image FROM projects WHERE name = 'same-name'")
-      .get() as { id: number; docker_image: string };
+    const project = requireRow(
+      db
+        .query<{ id: number; docker_image: string }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id, docker_image FROM projects WHERE name = 'same-name'",
+        )
+        .get(),
+    );
     expect(projectBeforeRelease).toBeNull();
     expect(project.docker_image).toBe("nginx:second");
     expect(
@@ -369,7 +420,13 @@ describe("POST /api/deploy", () => {
     expect(new TextDecoder().decode(first.value)).toStartWith("event: deploy\n");
     const cancellation = reader.cancel("client disconnected");
 
-    const project = db.query("SELECT id FROM projects WHERE name = 'app'").get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "SELECT id FROM projects WHERE name = 'app'",
+        )
+        .get(),
+    );
     let competingLifecycleRan = false;
     const competing = withProjectLifecycleLock(project.id, () => {
       competingLifecycleRan = true;
@@ -386,11 +443,13 @@ describe("POST /api/deploy", () => {
   });
 
   test("rechecks drain after waiting for an active project lifecycle", async () => {
-    const project = db
-      .query(
-        "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
-      )
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
+        )
+        .get(),
+    );
     let releaseActive: () => void = () => {};
     let markActive: () => void = () => {};
     const activeGate = new Promise<void>((resolve) => {
@@ -440,11 +499,13 @@ describe("POST /api/deploy", () => {
   });
 
   test("holds the project lifecycle lock until the deploy stream finishes", async () => {
-    const project = db
-      .query(
-        "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
-      )
-      .get() as { id: number };
+    const project = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main') RETURNING id",
+        )
+        .get(),
+    );
     let closeRunStream: () => void = () => {};
     let markRunStarted: () => void = () => {};
     const runStarted = new Promise<void>((resolve) => {
@@ -507,7 +568,7 @@ describe("POST /api/deploy", () => {
       update_existing: true,
     });
     expect(conflict.status).toBe(409);
-    expect((await conflict.json()) as { error: string }).toEqual({
+    expect(await conflict.json()).toEqual({
       error:
         '[volumes] conflict adding data: existing target "/data" differs from requested "/other". moor_deploy does not change mount targets; use moor_volume_remove + moor_volume_add explicitly.',
     });

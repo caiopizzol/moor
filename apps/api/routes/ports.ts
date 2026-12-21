@@ -10,17 +10,19 @@ export async function handlePorts(req: Request, url: URL): Promise<Response | nu
   if (req.method === "GET") {
     let rows = getProjectPorts(projectId);
 
-    // Auto-detect ports from image if none stored yet
     if (rows.length === 0) {
-      const project = db.query("SELECT image_tag FROM projects WHERE id = ?").get(projectId) as {
-        image_tag: string | null;
-      } | null;
+      const project = db
+        .query<
+          {
+            image_tag: string | null;
+          },
+          import("bun:sqlite").SQLQueryBindings[]
+        >("SELECT image_tag FROM projects WHERE id = ?")
+        .get(projectId);
       if (project?.image_tag) {
         try {
           rows = await autoDetectPorts(projectId, project.image_tag);
-        } catch {
-          // Race condition or no available ports — return empty
-        }
+        } catch {}
       }
     }
 

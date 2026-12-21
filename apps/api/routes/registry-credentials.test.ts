@@ -1,11 +1,7 @@
-// Integration tests for /api/server/registry-credentials. In-memory
-// SQLite; no Docker. Covers happy CRUD paths, write-only read shape,
-// duplicate hostname conflict, malformed JSON, type validation, and
-// URL/image-ref-shaped hostname rejection.
-
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
 
 const { default: db } = await import("../db");
 const { handleRegistryCredentials } = await import("./registry-credentials");
@@ -22,6 +18,10 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
   return res;
 }
 
+const IdBody = z.object({ id: z.number() });
+const ErrorBody = z.object({ error: z.string() });
+const HostnameBody = z.object({ hostname: z.string() });
+
 describe("/api/server/registry-credentials", () => {
   beforeEach(() => {
     db.query("DELETE FROM registry_credentials").run();
@@ -35,17 +35,20 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_classic",
       });
       expect(res.status).toBe(201);
-      const body = (await res.json()) as {
-        id: number;
-        hostname: string;
-        username: string;
-        secret: { configured: true; kind: string };
-      };
+      const raw = await res.json();
+      const body = z
+        .object({
+          id: z.number(),
+          hostname: z.string(),
+          username: z.string(),
+          secret: z.unknown(),
+        })
+        .parse(raw);
       expect(body.hostname).toBe("ghcr.io");
       expect(body.username).toBe("alice");
       expect(body.secret).toEqual({ configured: true, kind: "github_classic_pat" });
-      // Raw secret material never crosses the API boundary.
-      expect(JSON.stringify(body).includes("ghp_classic")).toBe(false);
+
+      expect(JSON.stringify(raw).includes("ghp_classic")).toBe(false);
     });
 
     test("normalizes hostname casing", async () => {
@@ -54,7 +57,7 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const body = (await res.json()) as { hostname: string };
+      const body = HostnameBody.parse(await res.json());
       expect(body.hostname).toBe("ghcr.io");
     });
 
@@ -89,7 +92,7 @@ describe("/api/server/registry-credentials", () => {
     test("malformed JSON → 400", async () => {
       const res = await call("POST", "/api/server/registry-credentials", "{not json");
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = ErrorBody.parse(await res.json());
       expect(body.error).toMatch(/invalid JSON/i);
     });
 
@@ -112,7 +115,7 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_x",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = ErrorBody.parse(await res.json());
       expect(body.error).toMatch(/hostname must be a string/);
     });
 
@@ -150,7 +153,7 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_x",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = ErrorBody.parse(await res.json());
       expect(body.error).toMatch(/hostname/);
     });
 
@@ -177,7 +180,7 @@ describe("/api/server/registry-credentials", () => {
     test("empty list returns 200 with rows:[]", async () => {
       const res = await call("GET", "/api/server/registry-credentials");
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { rows: unknown[] };
+      const body = z.object({ rows: z.array(z.unknown()) }).parse(await res.json());
       expect(body.rows).toEqual([]);
     });
 
@@ -188,12 +191,14 @@ describe("/api/server/registry-credentials", () => {
         secret: "ghp_classic",
       });
       const res = await call("GET", "/api/server/registry-credentials");
-      const body = (await res.json()) as {
-        rows: Array<{ hostname: string; secret: unknown }>;
-      };
+      const raw = await res.json();
+      const body = z
+        .object({ rows: z.array(z.object({ hostname: z.string(), secret: z.unknown() })) })
+        .parse(raw);
       expect(body.rows).toHaveLength(1);
-      expect(body.rows[0].secret).toEqual({ configured: true, kind: "github_classic_pat" });
-      expect(JSON.stringify(body).includes("ghp_classic")).toBe(false);
+      const [first] = body.rows;
+      expect(first?.secret).toEqual({ configured: true, kind: "github_classic_pat" });
+      expect(JSON.stringify(raw).includes("ghp_classic")).toBe(false);
     });
 
     test("get by id returns metadata", async () => {
@@ -202,10 +207,10 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_classic",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
       const res = await call("GET", `/api/server/registry-credentials/${id}`);
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { hostname: string };
+      const body = HostnameBody.parse(await res.json());
       expect(body.hostname).toBe("ghcr.io");
     });
 
@@ -222,12 +227,12 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_old",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, {
         secret: "github_pat_11NEW",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { secret: { kind: string } };
+      const body = z.object({ secret: z.object({ kind: z.string() }) }).parse(await res.json());
       expect(body.secret.kind).toBe("github_fine_grained_pat");
     });
 
@@ -237,12 +242,12 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, {
         username: "bob",
       });
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { username: string };
+      const body = z.object({ username: z.string() }).parse(await res.json());
       expect(body.username).toBe("bob");
     });
 
@@ -252,12 +257,12 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, {
         hostname: "docker.io",
       });
       expect(res.status).toBe(400);
-      const body = (await res.json()) as { error: string };
+      const body = ErrorBody.parse(await res.json());
       expect(body.error).toMatch(/hostname is not patchable/);
     });
 
@@ -267,7 +272,7 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, { secret: "" });
       expect(res.status).toBe(400);
     });
@@ -287,7 +292,7 @@ describe("/api/server/registry-credentials", () => {
         username: "alice",
         secret: "ghp_x",
       });
-      const { id } = (await created.json()) as { id: number };
+      const { id } = IdBody.parse(await created.json());
       const res = await call("DELETE", `/api/server/registry-credentials/${id}`);
       expect(res.status).toBe(204);
       const after = await call("GET", `/api/server/registry-credentials/${id}`);

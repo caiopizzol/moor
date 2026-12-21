@@ -15,7 +15,6 @@ export async function handleCrons(
   url: URL,
   dependencies = { requireLiveContainer, startCron },
 ): Promise<Response | null> {
-  // Project-scoped: /api/projects/:id/crons
   const projectMatch = url.pathname.match(/^\/api\/projects\/(\d+)\/crons$/);
   if (projectMatch) {
     const projectId = Number(projectMatch[1]);
@@ -32,7 +31,6 @@ export async function handleCrons(
     }
   }
 
-  // Cron-scoped: /api/crons/:id
   const cronMatch = url.pathname.match(/^\/api\/crons\/(\d+)$/);
   if (cronMatch) {
     const id = Number(cronMatch[1]);
@@ -44,39 +42,42 @@ export async function handleCrons(
     }
   }
 
-  // Trigger: /api/crons/:id/run
   const runMatch = url.pathname.match(/^\/api\/crons\/(\d+)\/run$/);
   if (runMatch && req.method === "POST") {
-    // #79: drain-mode gate. Manual cron triggers are explicitly in
-    // the drain refusal scope; scheduled-tick drain handling is in
-    // cron.ts (writes a "skipped due to drain" run row instead).
     const drained = requireNotDraining();
     if (drained) return drained;
 
     const id = Number(runMatch[1]);
-    const cron = db.query("SELECT * FROM crons WHERE id = ?").get(id) as {
-      id: number;
-      project_id: number;
-      name: string;
-      schedule: string;
-      command: string;
-      timeout_ms: number;
-      enabled: number;
-    } | null;
+    const cron = db
+      .query<
+        {
+          id: number;
+          project_id: number;
+          name: string;
+          schedule: string;
+          command: string;
+          timeout_ms: number;
+          enabled: number;
+        },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT * FROM crons WHERE id = ?")
+      .get(id);
     if (!cron) return errorResponse("Cron not found", 404);
 
     const project = db
-      .query("SELECT id, container_id, status FROM projects WHERE id = ?")
-      .get(cron.project_id) as { id: number; container_id: string | null; status: string } | null;
+      .query<
+        { id: number; container_id: string | null; status: string },
+        import("bun:sqlite").SQLQueryBindings[]
+      >("SELECT id, container_id, status FROM projects WHERE id = ?")
+      .get(cron.project_id);
     if (!project) return errorResponse("Project not found", 404);
 
-    // #73: fresh inspect, not cached project.status — a manual cron
-    // trigger is about to exec into the container.
     const live = await dependencies.requireLiveContainer(project);
     const errorRes = liveRequireErrorResponse(live);
     if (errorRes) return errorRes;
 
-    const { runId } = dependencies.startCron(cron, project.container_id as string);
+    if (!project.container_id) return errorResponse("Container is not available", 409);
+    const { runId } = dependencies.startCron(cron, project.container_id);
     return Response.json({ ok: true, run_id: runId });
   }
 
@@ -104,7 +105,8 @@ async function handleCreate(req: Request, projectId: number): Promise<Response> 
   const requestedTimeout = body.timeout_ms ?? CRON_TIMEOUT_DEFAULT_MS;
   const timeoutError = validateCronTimeoutMs(requestedTimeout);
   if (timeoutError) return errorResponse(timeoutError, 400);
-  const timeoutMs = requestedTimeout as number;
+  const timeoutMs =
+    typeof requestedTimeout === "number" ? requestedTimeout : CRON_TIMEOUT_DEFAULT_MS;
   if ("enabled" in body && !isEnabledValue(body.enabled)) {
     return errorResponse("enabled must be a boolean or 0 or 1", 400);
   }
