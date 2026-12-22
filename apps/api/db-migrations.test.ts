@@ -259,6 +259,33 @@ describe("schema migrations", () => {
     });
   });
 
+  test("a database from 0.59.0 drops the host metric samples nothing reads", () => {
+    withBaselineDatabase((db) => {
+      addLegacyMigrationColumns(db);
+      db.exec(`
+        CREATE TABLE host_metric_samples (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          sampled_at_ms INTEGER NOT NULL,
+          cpu_percent REAL
+        );
+        CREATE INDEX idx_hms_sampled ON host_metric_samples(sampled_at_ms);
+        INSERT INTO host_metric_samples (sampled_at_ms, cpu_percent) VALUES (1, 12.5);
+        PRAGMA user_version = 20;
+      `);
+
+      runMigrations(db);
+
+      expect(userVersion(db)).toBe(finalSchemaVersion);
+      expect(
+        db
+          .query(
+            "SELECT name FROM sqlite_master WHERE name IN ('host_metric_samples', 'idx_hms_sampled')",
+          )
+          .all(),
+      ).toEqual([]);
+    });
+  });
+
   test("failing migration throws and rolls back its version", () => {
     withEmptyDatabase((db) => {
       const failingMigration: Migration = {

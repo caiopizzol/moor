@@ -274,6 +274,13 @@ export const schemaMigrations: readonly Migration[] = [
       );
     },
   },
+  {
+    version: 21,
+    up(db) {
+      db.exec("DROP INDEX IF EXISTS idx_hms_sampled");
+      db.exec("DROP TABLE IF EXISTS host_metric_samples");
+    },
+  },
 ];
 
 export const finalSchemaVersion = schemaMigrations[schemaMigrations.length - 1]?.version ?? 0;

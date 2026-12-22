@@ -312,20 +312,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_prs_project_sampled
     ON project_resource_samples(project_id, sampled_at_ms);
 
-  CREATE TABLE IF NOT EXISTS host_metric_samples (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    sampled_at_ms INTEGER NOT NULL,
-    cpu_percent REAL,
-    cpu_cores INTEGER,
-    mem_percent REAL,
-    disk_percent REAL,
-    containers_running INTEGER,
-    containers_total INTEGER
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_hms_sampled
-    ON host_metric_samples(sampled_at_ms);
-
   CREATE TABLE IF NOT EXISTS project_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
