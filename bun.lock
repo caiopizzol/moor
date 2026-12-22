@@ -5,8 +5,6 @@
     "": {
       "name": "moor",
       "devDependencies": {
-        "@cfworker/json-schema": "^4.1.1",
-        "@modelcontextprotocol/server": "2.0.0-alpha.2",
         "@types/bun": "latest",
         "typescript": "7.0.2",
         "vite": "catalog:",
@@ -57,21 +55,6 @@
     "packages/contract": {
       "name": "@moor-sh/contract",
       "version": "0.5.0",
-    },
-    "packages/mcp": {
-      "name": "@moor-sh/mcp",
-      "version": "0.35.0",
-      "bin": {
-        "moor-mcp": "bin/moor-mcp.js",
-      },
-      "dependencies": {
-        "@cfworker/json-schema": "^4.1.1",
-        "@modelcontextprotocol/server": "2.0.0-alpha.2",
-        "zod": "^4.3.6",
-      },
-      "devDependencies": {
-        "@moor-sh/contract": "workspace:*",
-      },
     },
   },
   "overrides": {
@@ -124,8 +107,6 @@
 
     "@blazediff/core": ["@blazediff/core@1.9.1", "", {}, "sha512-ehg3jIkYKulZh+8om/O25vkvSsXXwC+skXmyA87FFx6A/45eqOkZsBltMw/TVteb0mloiGT8oGRTcjRAz66zaA=="],
 
-    "@cfworker/json-schema": ["@cfworker/json-schema@4.1.1", "", {}, "sha512-gAmrUZSGtKc3AiBL71iNWxDsyUC5uMaKKGdvzYsBoTW/xi42JQHl7eKV2OYzCUqvc+D2RCcf7EXY2iCyFIk6og=="],
-
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 
     "@jridgewell/remapping": ["@jridgewell/remapping@2.3.5", "", { "dependencies": { "@jridgewell/gen-mapping": "^0.3.5", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-LI9u/+laYG4Ds1TDKSJW2YPrIlcVYOwi2fUC6xB43lueCjgxV4lffOCZCtYFiH6TNOX+tQKXx97T4IKHbhyHEQ=="],
@@ -136,13 +117,9 @@
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
-    "@modelcontextprotocol/server": ["@modelcontextprotocol/server@2.0.0-alpha.2", "", { "dependencies": { "zod": "^4.0" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-gmLgdHzlYM8L7Aw/+VE0kxjT25WKamtUSLNhdOgrJq5CrESvqVSoAfWSJJeNPUXNTluQ+dYDGFbKVitdsJtbPA=="],
-
     "@moor-sh/cli": ["@moor-sh/cli@workspace:packages/cli"],
 
     "@moor-sh/contract": ["@moor-sh/contract@workspace:packages/contract"],
-
-    "@moor-sh/mcp": ["@moor-sh/mcp@workspace:packages/mcp"],
 
     "@moor/api": ["@moor/api@workspace:apps/api"],
 

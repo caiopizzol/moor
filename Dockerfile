@@ -8,7 +8,6 @@ COPY apps/respawner/package.json apps/respawner/
 COPY apps/web/package.json apps/web/
 COPY apps/site/package.json apps/site/
 COPY packages/cli/package.json packages/cli/
-COPY packages/mcp/package.json packages/mcp/
 COPY packages/contract/package.json packages/contract/
 RUN bun install --frozen-lockfile --ignore-scripts
 
@@ -43,7 +42,6 @@ COPY apps/respawner/package.json apps/respawner/
 COPY apps/web/package.json apps/web/
 COPY apps/site/package.json apps/site/
 COPY packages/cli/package.json packages/cli/
-COPY packages/mcp/package.json packages/mcp/
 COPY packages/contract/package.json packages/contract/
 RUN bun install --frozen-lockfile --ignore-scripts --production
 

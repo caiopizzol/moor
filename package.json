@@ -21,8 +21,6 @@
     "prepare": "test ! -d node_modules/vite-plus || vp config --no-agent"
   },
   "devDependencies": {
-    "@cfworker/json-schema": "^4.1.1",
-    "@modelcontextprotocol/server": "2.0.0-alpha.2",
     "@types/bun": "latest",
     "typescript": "7.0.2",
     "vite": "catalog:",

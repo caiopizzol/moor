@@ -3,7 +3,7 @@ name: Release
 # GITHUB_TOKEN opens release PRs, so after each update approve the CI run, then add or remove an
 # unrelated label to start Test integrity. Pullfrog needs "Include PRs opened by bots" turned on.
 # If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
-# npm trusts this filename for publishing. Update both packages' settings on npm before renaming it.
+# npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
 # Keep the empty package-name in release-please-config.json, or server-only releases are skipped.
 on:
   push:
@@ -27,8 +27,6 @@ jobs:
       moor_sha: ${{ steps.release.outputs.sha }}
       cli_released: ${{ steps.release.outputs['packages/cli--release_created'] }}
       cli_sha: ${{ steps.release.outputs['packages/cli--sha'] }}
-      mcp_released: ${{ steps.release.outputs['packages/mcp--release_created'] }}
-      mcp_sha: ${{ steps.release.outputs['packages/mcp--sha'] }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -82,14 +80,3 @@ jobs:
     with:
       package: cli
       sha: ${{ needs.release.outputs.cli_sha }}
-
-  publish-mcp:
-    needs: release
-    if: needs.release.outputs.mcp_released == 'true'
-    uses: ./.github/workflows/release-npm.yml
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      package: mcp
-      sha: ${{ needs.release.outputs.mcp_sha }}

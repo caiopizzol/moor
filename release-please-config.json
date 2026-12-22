@@ -6,14 +6,11 @@
   "packages": {
     ".": {
       "include-component-in-tag": false,
-      "exclude-paths": ["packages/cli", "packages/mcp", "apps/site", "docs", ".github"],
+      "exclude-paths": ["packages/cli", "apps/site", "docs", ".github"],
       "package-name": ""
     },
     "packages/cli": {
       "component": "cli"
-    },
-    "packages/mcp": {
-      "component": "mcp"
     },
     "packages/contract": {
       "component": "contract"

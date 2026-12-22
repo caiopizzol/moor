@@ -11,7 +11,6 @@ import { execCommand } from "./commands/exec";
 import { historyCommand } from "./commands/history";
 import { jobCommand } from "./commands/job";
 import { logsCommand } from "./commands/logs";
-import { mcpCommand } from "./commands/mcp";
 import {
   PROJECT_USAGE,
   projectDeleteCommand,
@@ -76,7 +75,6 @@ Commands:
   credential <kind> <verb>        List, create, update, check, or delete credentials (see --help)
   cron <verb>                     List, create, update, delete, or trigger scheduled jobs
   job <verb>                      Start, inspect, or stop an async shell job
-  mcp config --client <name>      Generate MCP client config snippet
 
 Environment (override saved login; set both):
   MOOR_URL      Server URL (e.g. https://moor.example.com)
@@ -154,9 +152,6 @@ switch (command) {
       writeError(PROJECT_USAGE);
       process.exitCode = 1;
     }
-    break;
-  case "mcp":
-    mcpCommand(args.slice(1));
     break;
   case undefined:
   case "--help":

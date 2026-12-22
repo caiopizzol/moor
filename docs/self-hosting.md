@@ -81,14 +81,14 @@ Point a domain's DNS at the server before you set it on a project. Caddy can't g
 
 ## Private repositories and images
 
-Add tokens with [`moor credential`](../packages/cli/README.md#private-source-credentials) or the MCP credential tools:
+Add tokens with [`moor credential`](../packages/cli/README.md#private-source-credentials):
 
 - **GitHub repositories:** a fine-grained token with `Contents: read` and the username `x-access-token`. SSH keys, submodules and Git LFS aren't supported.
 - **Registry images:** one credential per registry. For GHCR, use a classic token with `read:packages`. Private base images inside a Dockerfile aren't supported.
 
 There is no auto-attach for repositories: without a credential ID, a build is an anonymous clone. `moor credential source list` shows the ID of each saved token. Run `moor credential source check --github-url <url> --source-credential-id <id>` first, then add `--source-credential-id <id>` to `moor project deploy`. After you replace a rejected token, run the check again; until it passes, deploys keep failing.
 
-Tokens and environment variables are stored unencrypted in Moor's database, and so in its backups. API and MCP reads never return tokens.
+Tokens and environment variables are stored unencrypted in Moor's database, and so in its backups. The API never returns tokens.
 
 ## Updates and backups
 
