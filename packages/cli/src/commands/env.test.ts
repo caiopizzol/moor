@@ -107,8 +107,9 @@ describe("env list command", () => {
     }
 
     const human = await list();
-    expect(human.stdout).toBe("A=(hidden)\nTOKEN=(hidden)\n");
+    expect(human.stdout).toBe("A\nTOKEN\n");
     expect(human.stderr).toContain("--show-values");
+    expect(human.stderr).not.toContain("secret");
     expect(parseJsonUnknown((await list("--json")).stdout)).toEqual([
       { key: "A", configured: true },
       { key: "TOKEN", configured: true },

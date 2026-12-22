@@ -16,7 +16,7 @@ export const ENV_USAGE = `Usage:
   moor env set <project> --env-file <path|-> [--json]
 
 Options:
-  --show-values        Print secret values; env list hides them otherwise
+  --show-values        Make env list print values, not just names
   --env-file <path|->  Read a JSON object of environment values; - reads stdin
   --json               Emit one JSON document; env set requires --env-file
 
@@ -24,7 +24,7 @@ Set and delete restart a running project. If the restart fails, the change stays
 
 const ENV_LIST_USAGE = `Usage: moor env list <project> [--show-values] [--json]
 
-Values are hidden unless you pass --show-values.`;
+Lists names only. Pass --show-values to print the values too.`;
 
 type EnvOutput = CommandOutput & {
   readText: (path: string) => Promise<string>;
@@ -108,7 +108,7 @@ async function envList(args: string[], output: EnvOutput): Promise<number> {
     return 0;
   }
   for (const { key, value } of variables) {
-    output.stdout(`${key}=${parsed.showValues ? value : "(hidden)"}\n`);
+    output.stdout(parsed.showValues ? `${key}=${value}\n` : `${key}\n`);
   }
   if (!parsed.showValues) output.stderr("Values are hidden. Use --show-values to print them.\n");
   return 0;
