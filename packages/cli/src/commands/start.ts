@@ -11,7 +11,8 @@ import {
 
 const USAGE = `Usage: moor start <project> [--json]
 
-Starts a stopped app from its existing image. An app that is already running is left alone.`;
+Starts a stopped app from its existing image. An app that is already running is left alone;
+use "moor restart" to apply changed settings to it.`;
 
 export async function startCommand(
   args: string[],

@@ -17,9 +17,9 @@ import { rebuildCommand } from "./commands/rebuild";
 import { restartCommand } from "./commands/restart";
 import { runCommand } from "./commands/run";
 import { serverCommand } from "./commands/server";
+import { startCommand } from "./commands/start";
 import { statsCommand } from "./commands/stats";
 import { statusCommand } from "./commands/status";
-import { startCommand } from "./commands/start";
 import { stopCommand } from "./commands/stop";
 
 const packageValue: unknown = JSON.parse(
