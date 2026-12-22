@@ -34,7 +34,7 @@ Enter your admin password at the hidden prompt. Moor saves a separate 30-day ses
 For a server with private admin access (the default), open an SSH tunnel first:
 
 ```bash
-ssh -L 8080:127.0.0.1:3000 your-server
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:3000 your-server
 # In another terminal:
 moor login http://127.0.0.1:8080
 ```
