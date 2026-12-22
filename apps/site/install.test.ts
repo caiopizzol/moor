@@ -74,6 +74,6 @@ test("an install run with sudo hands its files back and keeps using sudo", async
   const output = install([], { SUDO_USER: "me", SUDO_UID: "1001", SUDO_GID: "1002" });
 
   expect(output).toContain("Run: sudo docker compose up -d");
-  expect(await Bun.file(log).text()).toBe("1001:1002 .env docker-compose.yml\n");
+  expect(await Bun.file(log).text()).toBe("-h 1001:1002 .env docker-compose.yml\n");
   expect(envFileMode()).toBe(0o600);
 });

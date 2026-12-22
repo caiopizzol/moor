@@ -39,7 +39,7 @@ curl -fsSL "$BASE/docker-compose.yml" -o docker-compose.yml
 (umask 077 && touch .env)
 chmod 600 .env
 if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
-  chown "$SUDO_UID:$SUDO_GID" .env docker-compose.yml
+  chown -h "$SUDO_UID:$SUDO_GID" .env docker-compose.yml
 fi
 
 # Root never needs sudo. Someone who installed with sudo probably does.
