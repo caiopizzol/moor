@@ -2,8 +2,9 @@ name: Release
 
 # GITHUB_TOKEN opens release PRs, so GitHub holds their CI for approval and never starts Test
 # integrity. This workflow runs both and reports them as commit statuses, because branch protection
-# ignores check runs made this way. A failure reports nothing, so the PR stays blocked and the
-# tests-changed-ok label still works. Pullfrog needs "Include PRs opened by bots" turned on.
+# ignores check runs made this way. Their names, `check` and `Test integrity`, are the ones branch
+# protection requires. A failure reports nothing, so the PR stays blocked and the tests-changed-ok
+# label still works. Pullfrog needs "Include PRs opened by bots" turned on.
 # If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
 # npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
 # Keep the empty package-name in release-please-config.json, or server-only releases are skipped.
@@ -33,6 +34,7 @@ jobs:
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
+      # prs_created is also true when release-please updates an open PR.
       - id: pr
         if: steps.release.outputs.prs_created == 'true'
         run: echo "head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_OUTPUT"
