@@ -8,7 +8,8 @@ name: Release
 # If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
 # npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
 # The server and CLI share one version. Keep the empty package-name in release-please-config.json,
-# or releases are skipped.
+# or releases are skipped. Keep separate-pull-requests false: with one package it defaults to true,
+# which changes the release PR's title, branch and body.
 on:
   push:
     branches: [main]
