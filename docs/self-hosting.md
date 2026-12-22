@@ -246,7 +246,7 @@ Deploy without `domain` on the first run unless DNS already points at the moor h
 moor_project_get({ project: "<id-or-name>" }) → check live_status: "running"
 ```
 
-`moor_project_get` reads the project row and reconciles `live_status` against Docker. `moor_status` is the all-projects list tool; use `moor_project_get` for single-project confirmation.
+`live_status` is `null` after each deploy until Moor's next Docker check, within about 30 seconds; `restarting` means the app keeps exiting. `moor_status` is the all-projects list tool; use `moor_project_get` for single-project confirmation.
 
 ### Rotation and recovery
 
