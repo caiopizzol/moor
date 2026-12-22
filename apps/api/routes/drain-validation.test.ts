@@ -35,8 +35,6 @@ test("invalid drain bodies cannot enable or overwrite drain", async () => {
         { reason: 42 },
         { reason: {} },
         { reason: null },
-        { clear_after_version: false },
-        { clear_after_version: null },
         { ttl_minutes: "5" },
         { ttl_minutes: null },
         { ttl_minutes: {} },
@@ -59,17 +57,28 @@ test("valid drain requests retain defaults and TTL clamping", async () => {
     [99999, 10080],
     [5, 5],
   ] as const) {
-    const response = await enable(
-      JSON.stringify({ reason: "maintenance", clear_after_version: "1.2.3", ttl_minutes: ttl }),
-    );
+    const response = await enable(JSON.stringify({ reason: "maintenance", ttl_minutes: ttl }));
     expect(response.status).toBe(200);
     const raw = await response.json();
     expect(raw).toMatchObject({
-      state: { enabled: true, reason: "maintenance", clear_after_version: "1.2.3" },
+      state: { enabled: true, reason: "maintenance" },
     });
     const { state } = z
       .object({ state: z.object({ expires_at: z.string(), started_at: z.string() }) })
       .parse(raw);
     expect(Date.parse(state.expires_at) - Date.parse(state.started_at)).toBe(expected * 60000);
   }
+});
+
+test("drain accepts and ignores the clear_after_version field older clients send", async () => {
+  const response = await enable(JSON.stringify({ reason: "old", clear_after_version: "0.60.1" }));
+  expect(response.status).toBe(200);
+  const { state } = z
+    .object({ state: z.record(z.string(), z.unknown()) })
+    .parse(await response.json());
+  expect(state).toMatchObject({ enabled: true, reason: "old" });
+  expect(state).not.toHaveProperty("clear_after_version");
+  expect(db.query("SELECT clear_after_version FROM drain_state").all()).toEqual([
+    { clear_after_version: null },
+  ]);
 });

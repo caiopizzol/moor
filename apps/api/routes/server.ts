@@ -82,18 +82,6 @@ export async function handleUpdateApply(
     }
     input.target_digest = body.target_digest;
   }
-  if (body.bypass !== undefined) {
-    if (
-      !Array.isArray(body.bypass) ||
-      !body.bypass.every((value: unknown) => value === "active_work" || value === "unknown_digest")
-    ) {
-      return errorResponse(
-        "bypass must be an array containing only active_work or unknown_digest",
-        400,
-      );
-    }
-    input.bypass = body.bypass;
-  }
   const result = await apply(input);
   if (result.ok) {
     return Response.json({ audit_id: result.audit_id }, { status: 202 });
@@ -147,17 +135,15 @@ async function handleDrainEnable(req: Request): Promise<Response> {
   const { enableDrain } = await import("../drain");
   const parsed = req.body === null ? { ok: true as const, value: {} } : await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
-  const { reason, ttl_minutes, clear_after_version } = parsed.value;
+  const { reason, ttl_minutes } = parsed.value;
   if (reason !== undefined && typeof reason !== "string")
     return errorResponse("reason must be a string", 400);
-  if (clear_after_version !== undefined && typeof clear_after_version !== "string")
-    return errorResponse("clear_after_version must be a string", 400);
   if (
     ttl_minutes !== undefined &&
     (typeof ttl_minutes !== "number" || !Number.isFinite(ttl_minutes))
   )
     return errorResponse("ttl_minutes must be a finite number", 400);
-  const state = enableDrain({ reason, ttl_minutes, clear_after_version });
+  const state = enableDrain({ reason, ttl_minutes });
   return Response.json({ state });
 }
 

@@ -8,7 +8,6 @@ import { interruptActiveRuns, startCronScheduler, stopCronScheduler } from "./cr
 import db from "./db";
 import { startBackupScheduler, stopBackupScheduler } from "./db-backup";
 import { startDockerEventConsumer, stopDockerEventConsumer } from "./docker-events";
-import { maybeAutoClearForBoot } from "./drain";
 import { interruptActiveExecRuns } from "./exec-async";
 import { startHistoryRetention, stopHistoryRetention } from "./history-retention";
 import { hostTerminalHandlers, isHostTerminal } from "./host-terminal";
@@ -33,8 +32,6 @@ import {
 checkInitialPassword();
 checkPasswordReset();
 void ensureRoutesFile();
-
-maybeAutoClearForBoot();
 
 {
   const dir = defaultMarkerDir();
