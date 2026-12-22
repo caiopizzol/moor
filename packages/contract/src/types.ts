@@ -72,18 +72,6 @@ export type RunStartedEvent = {
   status: "running";
 };
 
-export type DeleteProjectResponse =
-  | { ok: true; project_deleted: true; volumes_purged: number }
-  | {
-      ok: false;
-      project_deleted: true;
-      caddy_failed: boolean;
-      volumes_purged: number;
-      volumes_failed: Array<{ name: string; error: string }>;
-      message: string;
-      error?: string;
-    };
-
 export type Cron = {
   id: number;
   project_id: number;
@@ -141,18 +129,6 @@ export type ListRunsResponse<T extends Run | CompactRun = Run> = {
 
 export type BuildOutputResponse = Run | { output: null };
 
-export type StopRunResult =
-  | "cancelled_cron"
-  | "cancelled"
-  | "not_cancellable"
-  | "already_finished"
-  | "not_active"
-  | "not_found";
-
-export type StopRunResponse =
-  | { ok: true; result: Extract<StopRunResult, "cancelled_cron" | "cancelled"> }
-  | { ok: false; result: Exclude<StopRunResult, "cancelled_cron" | "cancelled"> };
-
 export type EnvVar = {
   id: number;
   project_id: number;
@@ -185,48 +161,9 @@ export type PortMapping = {
   protocol: string;
 };
 
-export type Volume = {
-  id: number;
-  project_id: number;
-  name: string;
-  target: string;
-  docker_name: string;
-};
-
-export type CreateVolumeRequest = {
-  name: string;
-  target: string;
-};
-
-export type DeleteVolumeResponse = {
-  ok: true;
-  docker_name: string;
-  message: string;
-};
-
-export type ProjectFile =
-  | {
-      id: number;
-      project_id: number;
-      path: string;
-      mode: string;
-      source: "inline";
-      env_ref: null;
-    }
-  | {
-      id: number;
-      project_id: number;
-      path: string;
-      mode: string;
-      source: "env";
-      env_ref: string;
-    };
-
 export type CreateProjectFileRequest =
   | { path: string; content: string; env_ref?: never; mode?: string }
   | { path: string; env_ref: string; content?: never; mode?: string };
-
-export type DeleteProjectFileResponse = { ok: true };
 
 export type RedactedSecretKind = "github_classic_pat" | "github_fine_grained_pat" | "unknown";
 
@@ -242,21 +179,6 @@ export type RegistryCredential = {
   secret: RedactedSecret;
   created_at: IsoDateString;
   updated_at: IsoDateString;
-};
-
-export type ListRegistryCredentialsResponse = {
-  rows: RegistryCredential[];
-};
-
-export type CreateRegistryCredentialRequest = {
-  hostname: string;
-  username: string;
-  secret: string;
-};
-
-export type UpdateRegistryCredentialRequest = {
-  username?: string;
-  secret?: string;
 };
 
 export type SourceCredentialState = "active" | "failed";
@@ -275,74 +197,11 @@ export type SourceCredential = {
   updated_at: IsoDateString;
 };
 
-export type ListSourceCredentialsResponse = {
-  rows: SourceCredential[];
-};
-
-export type CreateSourceCredentialRequest = {
-  hostname: string;
-  label: string;
-  username: string;
-  secret: string;
-  expires_at?: IsoDateString | null;
-};
-
-export type UpdateSourceCredentialRequest = {
-  label?: string;
-  username?: string;
-  secret?: string;
-  expires_at?: IsoDateString | null;
-};
-
-export type DeleteSourceCredentialConflict = {
-  error: "credential_in_use";
-  message: string;
-  projects: string[];
-};
-
 export type SourceCredentialCheckRequest = {
   github_url: string;
   branch?: string;
   source_credential_id?: number;
 };
-
-export type SourceCredentialCheckSuccess = {
-  ok: true;
-  reachable: true;
-  default_branch?: string;
-  head_sha?: string;
-  ref_sha?: string;
-  auto_selected_credential_id?: number;
-};
-
-export type SourceCredentialCheckFailure =
-  | { ok: false; code: "invalid_url"; reason: string }
-  | { ok: false; code: "credential_not_found"; source_credential_id: number }
-  | {
-      ok: false;
-      code: "credential_host_mismatch";
-      source_credential_id: number;
-      credential_hostname: string;
-      request_hostname: string;
-    }
-  | { ok: false; code: "source_credential_required"; hostname: string }
-  | {
-      ok: false;
-      code: "source_credential_ambiguous";
-      hostname: string;
-      candidates: Array<{ id: number; label: string }>;
-    }
-  | { ok: false; code: "credential_not_active"; source_credential_id: number; state: string }
-  | { ok: false; code: "clone_auth_failed"; source_credential_id?: number }
-  | { ok: false; code: "repo_not_found_or_not_scoped"; source_credential_id?: number }
-  | { ok: false; code: "branch_not_found"; branch: string }
-  | { ok: false; code: "network_unreachable" }
-  | { ok: false; code: "source_access_denied_or_not_found" }
-  | { ok: false; code: "git_error" };
-
-export type SourceCredentialCheckResult =
-  | SourceCredentialCheckSuccess
-  | SourceCredentialCheckFailure;
 
 export type ContainerStats =
   | {
@@ -446,36 +305,6 @@ export type ActiveWorkCounts = {
   terminals_open: number;
 };
 
-export type DrainState = {
-  enabled: boolean;
-  reason: string | null;
-  started_at: IsoDateString | null;
-  expires_at: IsoDateString | null;
-  clear_after_version: string | null;
-};
-
-export type DrainStatusResponse = {
-  state: DrainState;
-  active_work: ActiveWorkCounts;
-};
-
-export type EnableDrainRequest = {
-  reason?: string;
-  ttl_minutes?: number;
-  clear_after_version?: string;
-};
-
-export type DrainMutationResponse = {
-  state: DrainState;
-};
-
-export type DrainRefusal = {
-  error: "moor is draining";
-  reason: string | null;
-  expires_at: IsoDateString | null;
-  hint: string;
-};
-
 export type UpdateStatus = {
   current: {
     version: string;
@@ -498,54 +327,6 @@ export type UpdateStatus = {
   safe_to_update: boolean;
   unsafe_reasons: string[];
   recommended_command: string;
-};
-
-export type UpdateAuditState =
-  | "in_progress"
-  | "success"
-  | "rolled_back"
-  | "rollback_failed"
-  | "failed"
-  | "crashed";
-
-export type UpdateAudit = {
-  id: number;
-  started_at: IsoDateString;
-  started_at_ms: number;
-  finished_at: IsoDateString | null;
-  finished_at_ms: number | null;
-  duration_ms: number | null;
-  state: UpdateAuditState;
-  from_digest: string | null;
-  to_digest: string | null;
-  prev_image_id: string | null;
-  backup_path: string | null;
-  rollback_error: string | null;
-  error_log: string | null;
-};
-
-export type ListUpdateAuditResponse = {
-  rows: UpdateAudit[];
-};
-
-export type UpdateApplyRequest = {
-  target_digest?: string;
-  bypass?: Array<"active_work" | "unknown_digest">;
-};
-
-export type UpdateApplyError =
-  | { code: "preflight_failed"; reason: string; unsafe_reasons?: string[] }
-  | { code: "context_failed"; reason: string }
-  | { code: "current_image_unknown"; reason: string }
-  | { code: "already_in_progress" }
-  | { code: "race_active_work"; counts: Record<string, number> }
-  | { code: "backup_failed"; reason: string }
-  | { code: "respawner_launch_failed"; reason: string };
-
-export type UpdateApplyResponse = { audit_id: number };
-
-export type UpdateApplyErrorResponse = {
-  error: UpdateApplyError;
 };
 
 export type LogsResponse = {
