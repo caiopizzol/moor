@@ -37,10 +37,13 @@ jobs:
       # prs_created is also true when release-please updates an open PR.
       - id: pr
         if: steps.release.outputs.prs_created == 'true'
-        run: echo "head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+        run: |
+          branch=$(jq -r .headBranchName <<< "$PR")
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha)
+          echo "head=$head" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          PR: ${{ steps.release.outputs.pr }}
 
   release-pr-ci:
     needs: release
