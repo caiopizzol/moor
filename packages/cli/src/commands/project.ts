@@ -122,7 +122,7 @@ export async function projectDeleteCommand(
     output,
     (body) =>
       isRecord(body) && body.project_deleted === true
-        ? `Project ${label} is deleted, so do not delete it again. Cleanup failed: ${typeof body.message === "string" ? body.message : "no details"}`
+        ? `Project ${label} is deleted, so do not delete it again. Cleanup failed: ${typeof body.message === "string" ? body.message : "no details"}. ${volumeOutcome(body, purge)}`
         : undefined,
   );
   if (!result.ok) return 1;
@@ -170,6 +170,22 @@ function parseProjectGetArgs(args: string[]): {
   if (positional.length === 0) return { json, error: "Project is required" };
   if (positional.length > 1) return { json, error: `Unexpected argument: ${positional[1]}` };
   return { project: positional[0], json };
+}
+
+function volumeOutcome(body: Record<string, unknown>, purge: boolean): string {
+  if (!purge) return "Its Docker volumes and their data are kept.";
+  const failed = Array.isArray(body.volumes_failed)
+    ? body.volumes_failed.flatMap((entry) =>
+        isRecord(entry) && typeof entry.name === "string" ? [entry.name] : [],
+      )
+    : [];
+  const purged =
+    typeof body.volumes_purged === "number"
+      ? `Purged ${body.volumes_purged} Docker volume(s).`
+      : "Moor did not say how many Docker volumes it purged.";
+  return failed.length > 0
+    ? `${purged} Not purged, still holding data: ${failed.join(", ")}.`
+    : purged;
 }
 
 function argumentError(message: string, json: boolean, output: ProjectOutput): number {

@@ -167,10 +167,36 @@ test("a partial delete says the project is gone and must not be deleted again", 
   expect(human.stdout).toBe("");
   expect(human.stderr).toContain("Project api (id=9) is deleted, so do not delete it again.");
   expect(human.stderr).toContain(`Cleanup failed: ${message}`);
+  expect(human.stderr).toContain("Purged 1 Docker volume(s).");
+  expect(human.stderr).toContain("Not purged, still holding data: moor-api-data.");
   const json = await run(["api", "--confirm", "api", "--purge-volumes", "--json"]);
   expect(json.exitCode).toBe(1);
   expect(json.stdout).toBe("");
   expect(parseJsonRecord(json.stderr)).toEqual({ ...body, status: 500 });
+});
+
+test("a partial delete says whether volume data was kept or purged", async () => {
+  const message = "Project deleted, but: Caddy reload failed (timeout)";
+  respond = (url) =>
+    Response.json(
+      {
+        ok: false,
+        project_deleted: true,
+        caddy_failed: true,
+        volumes_purged: url.searchParams.get("purge_volumes") === "true" ? 2 : 0,
+        volumes_failed: [],
+        message,
+        error: message,
+      },
+      { status: 500 },
+    );
+  const kept = await run(["api", "--confirm", "api"]);
+  expect(kept.exitCode).toBe(1);
+  expect(kept.stderr).toContain("Its Docker volumes and their data are kept.");
+  const purged = await run(["api", "--confirm", "api", "--purge-volumes"]);
+  expect(purged.exitCode).toBe(1);
+  expect(purged.stderr).toContain("Purged 2 Docker volume(s).");
+  expect(purged.stderr).not.toContain("Not purged");
 });
 
 test("help explains what is irreversible and what happens to volume data", async () => {
