@@ -376,4 +376,18 @@ describe("project deploy command", () => {
     expect(fetchCalled).toBe(false);
     expect(capture.stderr.join("")).toContain("expected every environment value to be a string");
   });
+
+  test("does not echo the contents of an unparseable env file", async () => {
+    const capture = captureOutput(async () => '{"TOKEN": private_fixture}');
+
+    expect(
+      await deployCommand(
+        ["app", "--docker-image", "nginx:alpine", "--env-file", "-"],
+        capture.output,
+      ),
+    ).toBe(1);
+    expect(capture.stderr).toEqual([
+      "Error: Failed to read --env-file: expected a JSON object of string values\n",
+    ]);
+  });
 });

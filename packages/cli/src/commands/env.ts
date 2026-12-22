@@ -295,8 +295,13 @@ function isMergeEnvVarsResult(
   );
 }
 
-function parseEnvJson(text: string): Record<string, string> {
-  const value: unknown = JSON.parse(text);
+export function parseEnvJson(text: string): Record<string, string> {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error("expected a JSON object of string values");
+  }
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error("expected a JSON object of string values");
   }
