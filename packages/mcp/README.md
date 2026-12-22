@@ -48,7 +48,7 @@ For a moor on the same machine as the client, change `MOOR_URL` to `http://local
 ### Tool profiles
 
 The default `core` profile covers everyday work: deploying and removing apps, runs, logs,
-history, server stats, disk cleanup, environment variables, cron, and Git credentials.
+history, container commands, server stats, disk cleanup, environment variables, cron, and Git credentials.
 For every tool, add the `full` profile alongside `MOOR_API_KEY` and restart your MCP client.
 
 - In Claude Code, add `"MOOR_MCP_PROFILE": "full"` to the server's `env` object.

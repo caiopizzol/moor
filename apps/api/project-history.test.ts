@@ -184,6 +184,7 @@ test.each([
   "{}",
   '{"Actor":{"Attributes":{"exitCode":""}}}',
   '{"Actor":{"Attributes":{"exitCode":"unknown"}}}',
+  '{"Actor":{"Attributes":{"exitCode":"137abc"}}}',
 ])("a crash stored with %p has no exit code instead of a clean exit", (raw) => {
   const { id } = requireRow(
     db
