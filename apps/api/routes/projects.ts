@@ -160,9 +160,6 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
       }
     }
 
-    if (caddyFailure && purgeFailures.length === 0 && !purgeVolumes) {
-      return caddyFailure;
-    }
     if (caddyFailure || purgeFailures.length > 0) {
       const messages: string[] = [];
       if (caddyFailure) {
@@ -173,6 +170,7 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
           `${purgeFailures.length} volume(s) failed to purge — remove manually via 'docker volume rm'`,
         );
       }
+      const message = `Project deleted, but: ${messages.join("; ")}`;
       return Response.json(
         {
           ok: false,
@@ -180,7 +178,8 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
           caddy_failed: caddyFailure !== null,
           volumes_purged: purgeVolumes ? volumeNames.length - purgeFailures.length : 0,
           volumes_failed: purgeFailures,
-          message: `Project deleted, but: ${messages.join("; ")}`,
+          message,
+          error: message,
         },
         { status: 500 },
       );

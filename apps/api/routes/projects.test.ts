@@ -125,6 +125,23 @@ describe("project deletion when Docker misbehaves", () => {
   });
 });
 
+test("a delete whose Caddy reload fails says the project is gone", async () => {
+  const { id } = insertProject("routed", null);
+  db.query("UPDATE projects SET domain = 'app.example.com', domain_port = 80 WHERE id = ?").run(id);
+  const spy = spyOn(Bun, "write").mockRejectedValue(new Error("disk is full"));
+
+  const response = await call("DELETE", `/api/projects/${id}`);
+  spy.mockRestore();
+
+  expect(response.status).toBe(500);
+  const body = z
+    .object({ project_deleted: z.literal(true), message: z.string(), error: z.string() })
+    .parse(await response.json());
+  expect(body.message).toContain("Caddy reload failed");
+  expect(body.error).toBe(body.message);
+  expect(db.query("SELECT id FROM projects WHERE id = ?").get(id)).toBeNull();
+});
+
 describe("project deletion lifecycle serialization", () => {
   beforeEach(() => {
     db.query("DELETE FROM projects").run();
