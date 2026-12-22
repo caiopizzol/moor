@@ -149,8 +149,12 @@ export function setProjectRecordedStatus(
   }
 }
 
-function writeLiveError(projectId: number, message: string): void {
-  db.query("UPDATE projects SET live_error = ? WHERE id = ?").run(message, projectId);
+function writeLiveError(projectId: number, containerId: string, message: string): void {
+  db.query("UPDATE projects SET live_error = ? WHERE id = ? AND container_id = ?").run(
+    message,
+    projectId,
+    containerId,
+  );
 }
 
 export async function reconcileOnce(inspect: Inspector = realInspect): Promise<void> {
@@ -172,7 +176,7 @@ export async function reconcileOnce(inspect: Inspector = realInspect): Promise<v
         if (result.kind === "missing") {
           setProjectLiveState(row.id, row.container_id, "missing", null);
         } else {
-          writeLiveError(row.id, result.message);
+          writeLiveError(row.id, row.container_id, result.message);
         }
         continue;
       }
@@ -218,7 +222,7 @@ export async function requireLiveContainer(
       setProjectLiveState(project.id, project.container_id, "missing", null);
       return { ok: false, reason: "missing" };
     }
-    writeLiveError(project.id, result.message);
+    writeLiveError(project.id, project.container_id, result.message);
     return { ok: false, reason: "docker_error", message: result.message };
   }
   const parsed = parseContainerState(result.state);

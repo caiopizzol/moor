@@ -259,6 +259,17 @@ describe("#71 reconcileOnce — dual-field model, both directions", () => {
     });
   });
 
+  test("a failed inspect of a replaced container does not mark the new container", async () => {
+    const p = makeProject("a", "running", "old");
+    await reconcileOnce(async () => {
+      db.query("UPDATE projects SET container_id = 'new' WHERE id = ?").run(p.id);
+      return { ok: false, kind: "error", message: "inspect 500" };
+    });
+    expect(db.query("SELECT live_error FROM projects WHERE id = ?").get(p.id)).toEqual({
+      live_error: null,
+    });
+  });
+
   test("walks every project with container_id, not just status='running'", async () => {
     const a = makeProject("a", "running", "c1");
     const b = makeProject("b", "stopped", "c2");
