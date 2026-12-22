@@ -1,4 +1,4 @@
-import { currentProjectStatus } from "../../../contract/src/index";
+import { currentProjectStatus, serverAddresses } from "../../../contract/src/index";
 import { findProject } from "../client";
 import { type ProjectRecord, requestProjects } from "../project-response";
 import { type CommandOutput, defaultCommandOutput, writeError } from "../protocol";
@@ -90,7 +90,13 @@ function argumentError(message: string, json: boolean, output: ProjectOutput): n
   return 1;
 }
 
-type ProjectTableRow = { name: string; status: string; source: string; domain: string };
+type ProjectTableRow = {
+  name: string;
+  status: string;
+  source: string;
+  address: string;
+  domain: string;
+};
 
 function optionalText(value: unknown): string | undefined | false {
   if (value === undefined || value === null || value === "") return undefined;
@@ -115,6 +121,7 @@ function projectTableRow(project: ProjectRecord): ProjectTableRow | undefined {
     name: project.name,
     status: currentProjectStatus({ status: project.status, live_status: liveStatus }),
     source: dockerImage ?? githubUrl ?? "-",
+    address: serverAddresses(project.ports).join(",") || "-",
     domain: domain ?? "-",
   };
 }
@@ -131,11 +138,13 @@ function renderProjectTable(projects: ProjectRecord[]): string | undefined {
   const nameWidth = Math.max(4, ...rows.map((row) => row.name.length));
   const statusWidth = Math.max(6, ...rows.map((row) => row.status.length));
   const sourceWidth = Math.max(6, ...rows.map((row) => row.source.length));
+  const addressWidth = Math.max(14, ...rows.map((row) => row.address.length));
   const domainWidth = Math.max(6, ...rows.map((row) => row.domain.length));
   const header = [
     "NAME".padEnd(nameWidth),
     "STATUS".padEnd(statusWidth),
     "SOURCE".padEnd(sourceWidth),
+    "SERVER ADDRESS".padEnd(addressWidth),
     "DOMAIN".padEnd(domainWidth),
   ].join("  ");
   const lines = rows.map((row) =>
@@ -143,6 +152,7 @@ function renderProjectTable(projects: ProjectRecord[]): string | undefined {
       row.name.padEnd(nameWidth),
       row.status.padEnd(statusWidth),
       row.source.padEnd(sourceWidth),
+      row.address.padEnd(addressWidth),
       row.domain.padEnd(domainWidth),
     ].join("  "),
   );

@@ -217,6 +217,7 @@ describe("project tools", () => {
           live_status: "error",
           live_exit_code: 137,
           live_error: "container missing",
+          ports: [{ id: 1, project_id: 7, host_port: 81, container_port: 80, protocol: "tcp" }],
         }),
       ]),
     );
@@ -236,6 +237,7 @@ describe("project tools", () => {
         live_error: "container missing",
         source: "ghcr.io/acme/app:latest",
         domain: "app.example.com",
+        server_addresses: ["127.0.0.1:81"],
       },
     ]);
   });

@@ -276,9 +276,9 @@ test("status forwards project-list arguments while preserving its human alias", 
     const success = await runStatus();
     expect(success.exitCode).toBe(0);
     expect(success.stdout).toBe(
-      "NAME  STATUS   SOURCE        DOMAIN\n" +
-        "-----------------------------------\n" +
-        "api   running  nginx:alpine  -     \n",
+      "NAME  STATUS   SOURCE        SERVER ADDRESS  DOMAIN\n" +
+        "---------------------------------------------------\n" +
+        "api   running  nginx:alpine  -               -     \n",
     );
     expect(success.stderr).toBe("");
 

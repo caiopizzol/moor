@@ -53,6 +53,17 @@ export const projectSchema: z.ZodType<Project> = z.object({
   live_checked_at: nullableString,
   live_error: nullableString,
   created_at: z.string(),
+  ports: z
+    .array(
+      z.object({
+        id: z.number(),
+        project_id: z.number(),
+        host_port: z.number(),
+        container_port: z.number(),
+        protocol: z.string(),
+      }),
+    )
+    .optional(),
 });
 export const projectsSchema = z.array(projectSchema);
 
@@ -165,6 +176,7 @@ const historyEvent = z.object({
   action: z.string(),
   container_id: nullableString,
   time_nano: nullableNumber,
+  exit_code: nullableNumber.optional(),
 });
 const historySummary = z.object({
   sample_count: z.number(),

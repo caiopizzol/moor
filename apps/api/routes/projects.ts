@@ -9,6 +9,7 @@ import db from "../db";
 import { withProjectLifecycleLock, withProjectLifecycleLocks } from "../deploy";
 import { removeContainer, removeVolume, stopContainer } from "../docker";
 import { errorResponse, readJsonObject, responseErrorMessage } from "../http";
+import { getProjectPorts } from "../ports";
 import { reconcileGithubUrl, redactCredentials, serializeProject } from "../redact";
 import { validateCpus, validateMemoryLimitMb } from "../resource-limits";
 import { collectProjectVolumeDockerNames } from "./volumes";
@@ -23,6 +24,7 @@ function presentProject(row: ProjectRow) {
     entrypoint: parseStringArray(
       typeof redacted.entrypoint === "string" ? redacted.entrypoint : null,
     ),
+    ports: getProjectPorts(Number(row.id)),
   };
 }
 
@@ -69,7 +71,7 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
       >("SELECT * FROM projects ORDER BY name")
       .all();
     writeLog(`[projects] listing ${rows.length} projects`);
-    return Response.json(rows.map(presentProject));
+    return Response.json(rows.map((row) => presentProject(row)));
   }
 
   if (req.method === "GET" && id) {

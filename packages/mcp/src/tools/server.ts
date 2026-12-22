@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { eventLabel } from "../../../contract/src/index";
 import { ActiveWorkSchema, readJsonResponse } from "../api-schemas";
 import { type DrainState, formatBytes, renderDrainState } from "../format";
 import type { ToolContext, ToolServer } from "./context";
@@ -72,7 +73,14 @@ const ContainerStatsSchema = z.object({
 const ProjectHistorySchema = z.object({
   from_ms: z.number(),
   to_ms: z.number(),
-  events: z.array(z.object({ occurred_at_ms: z.number(), source: z.string(), action: z.string() })),
+  events: z.array(
+    z.object({
+      occurred_at_ms: z.number(),
+      source: z.string(),
+      action: z.string(),
+      exit_code: z.number().nullable().optional(),
+    }),
+  ),
   summary: z.object({
     sample_count: z.number(),
     running_sample_count: z.number(),
@@ -140,7 +148,7 @@ export function registerObservabilityTools(
     {
       title: "Project History (stored)",
       description:
-        "Stored resource history + lifecycle events for one project over a time window — answers 'what was going on with this project around this case?' (NOT live; moor_status has the current state). Resource samples are taken ~every minute; CPU is averaged across each interval and network/block reported as rates, both computed from raw counters and reset-aware. Events come from the Docker event stream (start/die/oom/kill/restart) and moor's own state changes. Window defaults to the last `hours` (24); pass from_ms/to_ms (epoch ms) for an exact window. A gap warning means events may be incomplete in that window.",
+        "Stored resource history + lifecycle events for one project over a time window — answers 'what was going on with this project around this case?' (NOT live; moor_status has the current state). Resource samples are taken ~every minute; CPU is averaged across each interval and network/block reported as rates, both computed from raw counters and reset-aware. Use it to find out why an app went down: a die event shows its exit code (137 means it was killed, for example by the kernel when out of memory). Events come from the Docker event stream (start/die/oom/kill/restart) and moor's own state changes. Window defaults to the last `hours` (24); pass from_ms/to_ms (epoch ms) for an exact window. A gap warning means events may be incomplete in that window.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         hours: z
@@ -176,7 +184,9 @@ export function registerObservabilityTools(
       if (recent.length > 0) {
         lines.push("Recent events:");
         for (const e of recent) {
-          lines.push(`  ${new Date(e.occurred_at_ms).toISOString()} ${e.action} (${e.source})`);
+          lines.push(
+            `  ${new Date(e.occurred_at_ms).toISOString()} ${eventLabel(e)} (${e.source})`,
+          );
         }
       }
       if (s.sample_count === 0 && h.events.length === 0) {

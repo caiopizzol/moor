@@ -23,6 +23,7 @@ export type ProjectEventRow = {
   action: string;
   container_id: string | null;
   time_nano: number | null;
+  exit_code?: number | null;
 };
 
 export type DerivedSample = {
@@ -180,7 +181,10 @@ export function getProjectHistory(
 
   const events = db
     .query<ProjectEventRow, import("bun:sqlite").SQLQueryBindings[]>(
-      `SELECT occurred_at_ms, source, action, container_id, time_nano
+      `SELECT occurred_at_ms, source, action, container_id, time_nano,
+              CASE WHEN action = 'die' AND json_valid(raw_json)
+                THEN CAST(json_extract(raw_json, '$.Actor.Attributes.exitCode') AS INTEGER)
+              END AS exit_code
        FROM project_events
        WHERE project_id = ? AND occurred_at_ms BETWEEN ? AND ?
        ORDER BY occurred_at_ms`,

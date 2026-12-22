@@ -1,3 +1,4 @@
+import { eventLabel } from "../../../contract/src/index";
 import { apiGet, findProject } from "../client";
 import { requestProjects } from "../project-response";
 import {
@@ -101,7 +102,12 @@ export async function historyCommand(
   return 0;
 }
 
-type HistoryEventView = { occurred_at_ms: number; action: string; source: string };
+type HistoryEventView = {
+  occurred_at_ms: number;
+  action: string;
+  source: string;
+  exit_code?: number | null;
+};
 
 type HistoryView = {
   from_ms: number;
@@ -129,7 +135,8 @@ function isHistoryEvent(value: unknown): value is HistoryEventView {
     isRecord(value) &&
     isFiniteNumber(value.occurred_at_ms) &&
     typeof value.action === "string" &&
-    typeof value.source === "string"
+    typeof value.source === "string" &&
+    (value.exit_code === undefined || isNullableNumber(value.exit_code))
   );
 }
 
@@ -189,7 +196,7 @@ function renderHistory(name: string, h: HistoryView): string {
   if (recent.length > 0) {
     lines.push("\nRecent events:");
     for (const e of recent) {
-      lines.push(`  ${new Date(e.occurred_at_ms).toISOString()}  ${e.action}  (${e.source})`);
+      lines.push(`  ${new Date(e.occurred_at_ms).toISOString()}  ${eventLabel(e)}  (${e.source})`);
     }
   }
   if (s.sample_count === 0 && h.events.length === 0) {

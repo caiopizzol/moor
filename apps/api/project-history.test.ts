@@ -2,7 +2,9 @@ process.env.MOOR_DB_PATH = ":memory:";
 
 import { describe, expect, test } from "bun:test";
 
-const { deriveHistory } = await import("./project-history");
+const { default: db, requireRow } = await import("./db");
+const { ingestDockerEvent } = await import("./docker-events");
+const { deriveHistory, getProjectHistory } = await import("./project-history");
 
 import type { ProjectEventRow, ResourceSampleRow } from "./project-history";
 
@@ -148,4 +150,28 @@ describe("deriveHistory — summary", () => {
     expect(summary.event_counts.die).toBe(1);
     expect(summary.has_gap).toBe(true);
   });
+});
+
+test("a crash recorded from Docker keeps its exit code in the project history", () => {
+  const { id } = requireRow(
+    db
+      .query<{ id: number }, []>(
+        "INSERT INTO projects (name, container_id) VALUES ('crashed', 'c9') RETURNING id",
+      )
+      .get(),
+  );
+  const event = (Action: string, second: number, Attributes: Record<string, string>) =>
+    ingestDockerEvent({
+      Type: "container",
+      Action,
+      Actor: { ID: "c9", Attributes },
+      timeNano: second * 1e9,
+    });
+  event("die", 1, { exitCode: "137" });
+  event("start", 2, {});
+
+  expect(getProjectHistory(id, 0, 10_000)?.events).toMatchObject([
+    { action: "die", exit_code: 137 },
+    { action: "start", exit_code: null },
+  ]);
 });
