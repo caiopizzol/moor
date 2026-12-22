@@ -1,9 +1,11 @@
 name: CI
 
-# Release PRs pass the same checks as other changes before they reach main.
+# Release PRs pass the same checks as other changes before they reach main. The release workflow
+# starts this one on their branch.
 on:
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   check:

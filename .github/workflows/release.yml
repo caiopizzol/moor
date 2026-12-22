@@ -1,7 +1,7 @@
 name: Release
 
-# GITHUB_TOKEN opens release PRs, so after each update approve the CI run, then add or remove an
-# unrelated label to start Test integrity. Pullfrog needs "Include PRs opened by bots" turned on.
+# GITHUB_TOKEN opens release PRs, and GitHub starts no checks for its events, so check-release-pr
+# starts them. Pullfrog needs "Include PRs opened by bots" turned on.
 # If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
 # npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
 # Keep the empty package-name in release-please-config.json, or server-only releases are skipped.
@@ -30,6 +30,55 @@ jobs:
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
+
+  check-release-pr:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      checks: write
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the release PR
+        id: pr
+        run: |
+          gh pr list --state open --author app/github-actions --label "autorelease: pending" \
+            --json baseRefOid,headRefName,headRefOid \
+            --jq '.[0] // empty | "base=\(.baseRefOid)\nbranch=\(.headRefName)\nhead=\(.headRefOid)"' >> "$GITHUB_OUTPUT"
+          sed -n 's/.*test-integrity@/action=/p' .github/workflows/test-integrity.yml >> "$GITHUB_OUTPUT"
+      - name: Start CI
+        if: steps.pr.outputs.head
+        env:
+          BRANCH: ${{ steps.pr.outputs.branch }}
+        run: gh workflow run ci.yml --ref "$BRANCH"
+      - uses: actions/checkout@v4
+        if: steps.pr.outputs.head
+        with:
+          repository: caiopizzol/skills
+          ref: ${{ steps.pr.outputs.action }}
+          path: .skills
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        if: steps.pr.outputs.head
+      - name: Report Test integrity
+        if: steps.pr.outputs.head
+        env:
+          BASE: ${{ steps.pr.outputs.base }}
+          HEAD: ${{ steps.pr.outputs.head }}
+        run: |
+          conclusion=failure
+          bun .skills/packages/test-integrity/src/cli.ts "$BASE" "$HEAD" . && conclusion=success
+          gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name="Test integrity" -f head_sha="$HEAD" \
+            -f status=completed -f conclusion="$conclusion" \
+            -f "details_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          [ "$conclusion" = success ]
 
   publish-moor:
     needs: release
