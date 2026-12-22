@@ -925,6 +925,27 @@ describe("run and log tools", () => {
     expect(api.calls).toEqual([{ method: "POST", path: "/api/projects/7/restart" }]);
   });
 
+  test("moor_stop stops the app without deleting it", async () => {
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
+    api.on("POST", "/api/projects/7/stop", () => json({ message: "Container stopped" }));
+
+    const result = await server.call("moor_stop", { project: "app" });
+
+    expect(toolText(result)).toBe("app stopped. Start it again with moor_restart.");
+    expect(api.calls).toEqual([{ method: "POST", path: "/api/projects/7/stop" }]);
+  });
+
+  test("moor_stop reports a stop that Docker refused", async () => {
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
+    api.on("POST", "/api/projects/7/stop", () => errorJson("Container stop failed (500)", 500));
+
+    await Promise.resolve(
+      expect(server.call("moor_stop", { project: "app" })).rejects.toThrow(
+        "Failed to stop: Container stop failed (500)",
+      ),
+    );
+  });
+
   test("moor_runs renders compact run list rows", async () => {
     const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("GET", "/api/projects/7/runs?include_output=false&page=2", () =>

@@ -11,6 +11,7 @@ const core = [
   "moor_logs",
   "moor_rebuild",
   "moor_restart",
+  "moor_stop",
   "moor_runs",
   "moor_run_get",
   "moor_run_stop",
