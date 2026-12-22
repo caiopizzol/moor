@@ -5,7 +5,8 @@ name: Release
 # ignores check runs made this way. Their names, `check` and `Test integrity`, are the ones branch
 # protection requires. A failure reports nothing, so the PR stays blocked and the tests-changed-ok
 # label still works. Pullfrog needs "Include PRs opened by bots" turned on.
-# If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
+# If publishing fails, re-run that run's failed jobs. If a release never reached publishing, run this
+# workflow with its version. That moves the images' latest tag, so only do it for the newest release.
 # npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
 # The server and CLI share one version. Keep the empty package-name in release-please-config.json,
 # or releases are skipped. Keep separate-pull-requests false: with one package it defaults to true,
@@ -14,6 +15,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      version:
+        description: Publish this existing release, such as 0.60.1. Leave empty for a normal run.
 
 concurrency:
   group: release
@@ -28,12 +32,13 @@ jobs:
       pull-requests: write
     outputs:
       pr_head: ${{ steps.pr.outputs.head }}
-      released: ${{ steps.release.outputs.release_created }}
-      version: ${{ steps.release.outputs.version }}
-      sha: ${{ steps.release.outputs.sha }}
+      released: ${{ inputs.version && 'true' || steps.release.outputs.release_created }}
+      version: ${{ inputs.version || steps.release.outputs.version }}
+      sha: ${{ inputs.version && format('refs/tags/v{0}', inputs.version) || steps.release.outputs.sha }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
+        if: ${{ !inputs.version }}
       # prs_created is also true when release-please updates an open PR.
       - id: pr
         if: steps.release.outputs.prs_created == 'true'
