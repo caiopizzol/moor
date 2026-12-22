@@ -38,10 +38,10 @@ Drop `sudo` if your user can already run Docker. The installer creates `docker-c
 The admin UI listens on `127.0.0.1:3000` by default. Caddy on ports 80/443 serves only project domains you add later. To reach the admin UI, open an SSH tunnel from your laptop:
 
 ```bash
-ssh -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:3000 your-server
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:3000 your-server
 ```
 
-Then open `http://localhost:8080` and log in with the password from `.env`. If SSH says the address is already in use, pick another local port, such as `8081:127.0.0.1:3000`, and use it in place of 8080 below.
+Then open `http://127.0.0.1:8080` and log in with the password from `.env`. If SSH says the address is already in use, pick another local port, such as 8081, and use it in place of 8080 here and below.
 
 > **Host access:** Moor mounts `/var/run/docker.sock`. Anyone with admin access or a valid `MOOR_API_KEY` effectively controls the host. Treat both like SSH access.
 

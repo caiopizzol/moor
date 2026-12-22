@@ -35,10 +35,10 @@ Keep port 3000 private. For public admin access, terminate HTTPS at a trusted re
 Open an SSH tunnel from your laptop:
 
 ```bash
-ssh -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:3000 your-server
+ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:3000 your-server
 ```
 
-Then open `http://localhost:8080`. If the address is already in use, change the first 8080 to a free local port. For a persistent tunnel that survives sleep and reboots, see the [Persistent tunnel](#persistent-tunnel) section below.
+Then open `http://127.0.0.1:8080`. If the address is already in use, replace 8080 with a free local port in both the command and the URL. For a persistent tunnel that survives sleep and reboots, see the [Persistent tunnel](#persistent-tunnel) section below.
 
 ## Admin on a custom domain
 
@@ -90,6 +90,7 @@ The installer writes a random 40-character key to `.env` and prints it once.
 ### Enable on an existing install
 
 ```bash
+chmod 600 .env
 echo "MOOR_API_KEY=$(head -c 80 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)" >> .env
 docker compose up -d
 ```
@@ -550,7 +551,7 @@ The quick path is `autossh` (auto-reconnects on network blips, but dies on reboo
 
 ```bash
 brew install autossh
-autossh -M 0 -fNL 8080:127.0.0.1:3000 \
+autossh -M 0 -fNL 127.0.0.1:8080:127.0.0.1:3000 \
   -o ServerAliveInterval=60 -o ServerAliveCountMax=3 \
   -o ExitOnForwardFailure=yes your-server
 ```
@@ -569,7 +570,7 @@ cat > ~/Library/LaunchAgents/sh.moor.tunnel.plist <<'PLIST'
     <array>
         <string>/usr/bin/ssh</string>
         <string>-N</string>
-        <string>-L</string><string>8080:127.0.0.1:3000</string>
+        <string>-L</string><string>127.0.0.1:8080:127.0.0.1:3000</string>
         <string>-o</string><string>ServerAliveInterval=60</string>
         <string>-o</string><string>ServerAliveCountMax=3</string>
         <string>-o</string><string>ExitOnForwardFailure=yes</string>
