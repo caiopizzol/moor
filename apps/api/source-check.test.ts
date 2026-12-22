@@ -186,6 +186,24 @@ describe("performCheck - anonymous path", () => {
     expect(r).toEqual({ ok: false, code: "network_unreachable" });
     expect(calls).toHaveLength(1);
   });
+
+  test("a failed connection or server error is not reported as a private repository", async () => {
+    for (const reason of [
+      "Failed to connect to github.com port 443 after 3 ms: Couldn't connect to server",
+      "The requested URL returned error: 503",
+    ]) {
+      const { runner } = makeRunner(() => ({
+        exitCode: 128,
+        stdout: "",
+        stderr: `fatal: unable to access 'https://github.com/owner/repo/': ${reason}`,
+        timedOut: false,
+      }));
+      expect(await performCheck({ github_url: "https://github.com/owner/repo" }, runner)).toEqual({
+        ok: false,
+        code: "git_error",
+      });
+    }
+  });
 });
 
 describe("performCheck - explicit credential id", () => {

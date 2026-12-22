@@ -186,8 +186,8 @@ export async function performCheck(
   if (anonParsed.code === "branch_not_found") {
     return { ok: false, code: "branch_not_found", branch: req.branch ?? "" };
   }
-  if (anonParsed.code === "network_unreachable") {
-    return { ok: false, code: "network_unreachable" };
+  if (anonParsed.code !== "source_access_denied_or_not_found") {
+    return { ok: false, code: anonParsed.code };
   }
 
   const hostname = normalizeHostname(parsed.hostname);

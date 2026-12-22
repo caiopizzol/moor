@@ -37,6 +37,11 @@ export type ParsedLsRemote =
         | "git_error";
     };
 
+function refsNamed(ref: string): string[] {
+  const name = ref.replace(/^refs\/heads\//, "");
+  return [`refs/heads/${name}`, `refs/tags/${name}`, `refs/${name}`];
+}
+
 export async function runGitLsRemote(req: LsRemoteRequest): Promise<LsRemoteRunResult> {
   const tempDir = mkdtempSync(join(tmpdir(), "moor-lsremote-"));
   const env: NodeJS.ProcessEnv = {
@@ -61,10 +66,10 @@ esac
       env.GIT_TOKEN = req.credential.secret;
     }
 
-    const args = ["ls-remote", "--symref", req.url, req.ref ?? "HEAD"];
+    const args = ["ls-remote", "--symref", req.url, ...(req.ref ? refsNamed(req.ref) : ["HEAD"])];
 
     return await new Promise<LsRemoteRunResult>((resolve) => {
-      const child = spawn("git", args, { env });
+      const child = spawn("git", args, { env, detached: true });
       let stdout = "";
       let stderr = "";
       let stdoutBytes = 0;
@@ -73,7 +78,12 @@ esac
       const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGKILL");
+        if (child.pid === undefined) return;
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          child.kill("SIGKILL");
+        }
       }, timeoutMs);
 
       child.stdout?.on("data", (chunk: Buffer) => {
@@ -127,12 +137,15 @@ export function parseLsRemoteOutput(
     const head_sha = headShaMatch?.[1];
 
     if (options.ref) {
-      const refEsc = options.ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const refMatch = run.stdout.match(new RegExp(`^([0-9a-f]{40,64})\\s+${refEsc}`, "m"));
-      if (!refMatch && !head_sha && !default_branch) {
-        return { ok: false, code: "branch_not_found" };
-      }
-      const ref_sha = refMatch?.[1];
+      const shaByRef = new Map(
+        run.stdout.split("\n").map((line): [string, string] => {
+          const [sha = "", name = ""] = line.split("\t");
+          return [name, sha];
+        }),
+      );
+      const found = refsNamed(options.ref).find((name) => shaByRef.has(name));
+      if (found === undefined) return { ok: false, code: "branch_not_found" };
+      const ref_sha = shaByRef.get(found);
       return { ok: true, default_branch, head_sha, ref_sha };
     }
 
@@ -156,7 +169,7 @@ export function parseLsRemoteOutput(
       code: options.hasCredential ? "clone_auth_failed" : "source_access_denied_or_not_found",
     };
   }
-  if (/repository not found|repository.*does not exist|not found/i.test(stderrLc)) {
+  if (/not found|repository.*does not exist|returned error: 403/i.test(stderrLc)) {
     return {
       ok: false,
       code: options.hasCredential
