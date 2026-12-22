@@ -1,19 +1,3 @@
-export function validateGithubUrl(url: string): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`github_url is not a valid URL: ${url}`);
-  }
-  if (parsed.protocol !== "https:") {
-    throw new Error(`github_url must use https (got protocol "${parsed.protocol}")`);
-  }
-  const host = parsed.hostname;
-  if (host !== "github.com" && host !== "www.github.com") {
-    throw new Error(`github_url must use github.com or www.github.com (got "${host}")`);
-  }
-}
-
 export function validateGithubRepoUrl(url: string): void {
   let parsed: URL;
   try {
