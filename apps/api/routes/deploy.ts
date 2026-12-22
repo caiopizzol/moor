@@ -6,7 +6,7 @@ import type {
 } from "../../../packages/contract/src/index";
 import { validateGithubRepoUrl } from "../../../packages/contract/src/index";
 import { activeBuildRuns } from "../build-runs";
-import { checkRepository, createDeployPreflightPlan } from "../deploy-preflight";
+import { checkDeploy } from "../deploy-preflight";
 import {
   validateFileContent,
   validateFileMode,
@@ -41,7 +41,7 @@ import { addProjectVolume } from "./volumes";
 type DeployRouteDeps = {
   requireNotDraining: () => Response | null;
   runProject: (project: Project, input: DeployProjectInput) => Promise<ProjectActionResult>;
-  checkSource: Parameters<typeof checkRepository>[2];
+  checkSource: Parameters<typeof checkDeploy>[1];
 };
 
 const defaultDeps: DeployRouteDeps = {
@@ -56,8 +56,7 @@ export async function handleDeploy(
   partialDeps: Partial<DeployRouteDeps> = {},
 ): Promise<Response | null> {
   const deps = { ...defaultDeps, ...partialDeps };
-  const preflightOnly = url.pathname === "/api/deploy/preflight";
-  if (req.method !== "POST" || (!preflightOnly && url.pathname !== "/api/deploy")) return null;
+  if (req.method !== "POST" || url.pathname !== "/api/deploy") return null;
 
   const parsed = await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
@@ -65,11 +64,6 @@ export async function handleDeploy(
   if (typeof input.branch === "string") input.branch = input.branch.trim();
   for (const key of ["github_url", "docker_image", "branch"] as const) {
     if (typeof input[key] === "string" && !input[key].trim()) delete input[key];
-  }
-  if (preflightOnly) {
-    const localPlan = createDeployPreflightPlan(input, validateDeployInput);
-    const { plan } = await checkRepository(localPlan, input, deps.checkSource);
-    return Response.json(plan);
   }
   if (!isDeployRequest(input)) {
     return errorResponse(validateDeployInput(input) ?? "Invalid deploy request", 400);
@@ -82,20 +76,16 @@ export async function handleDeploy(
     if (drained) return drained;
   }
 
-  const localPlan = createDeployPreflightPlan(input, validateDeployInput, {
-    checkDrain: false,
-  });
-  const { plan: preflight, branch } = await checkRepository(localPlan, input, deps.checkSource);
-  if (!preflight.ready) {
-    const blocker = preflight.blockers[0];
-    if (!blocker) return errorResponse("Deployment preflight failed", 400);
+  const check = await checkDeploy(input, deps.checkSource);
+  if (!check.ok) {
+    const { blocker } = check;
     if (blocker.code === "project_exists") return errorResponse(blocker.message, 409);
     if (blocker.code === "deployment_in_progress") {
       return Response.json(
         {
           ok: false,
           ...blocker,
-          project_name: preflight.project_name,
+          project_name: input.name,
           status: "building",
         },
         { status: 409 },
@@ -104,7 +94,7 @@ export async function handleDeploy(
     if (blocker.code === "domain_in_use") {
       return errorResponse(`${blocker.message} Refusing before Caddy reload.`, 409);
     }
-    if (blocker.code === "source_required" || blocker.code === "invalid_request") {
+    if (blocker.code === "source_required") {
       return errorResponse(blocker.message, 400);
     }
     return Response.json(
@@ -207,7 +197,7 @@ export async function handleDeploy(
       action = "updated";
     } else {
       const createBody: CreateProjectRequest = { name: input.name, ...projectMetadata(input) };
-      if (branch) createBody.branch = branch;
+      if (check.branch) createBody.branch = check.branch;
       if (normalizedDomain !== undefined) createBody.domain = normalizedDomain;
       const response = await createProject(createBody);
       if (!response.ok) return await stepError("create", response);

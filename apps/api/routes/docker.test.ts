@@ -31,7 +31,7 @@ function insertProject(name: string): { id: number } {
   );
 }
 
-test("a queued nonblocking rebuild can be cancelled before it starts Docker", async () => {
+test("a queued rebuild can be cancelled before it starts Docker", async () => {
   const { acquireProjectLifecycleLock } = await import("../deploy");
   const { activeBuildRuns } = await import("../build-runs");
   const { handleRuns } = await import("./runs");
@@ -42,15 +42,13 @@ test("a queued nonblocking rebuild can be cancelled before it starts Docker", as
   );
   const release = await acquireProjectLifecycleLock(project.id);
   try {
-    const response = await call("POST", `/api/projects/${project.id}/run?wait=false`);
-    expect(response.status).toBe(202);
-    const { run_id } = z
-      .object({
-        run_id: z.number(),
-        project_id: z.literal(project.id),
-        status: z.literal("running"),
-      })
-      .parse(await response.json());
+    const response = await call("POST", `/api/projects/${project.id}/run`);
+    expect(response.status).toBe(200);
+    const { id: run_id } = requireRow(
+      db
+        .query<{ id: number }, [number]>("SELECT id FROM runs WHERE project_id = ?")
+        .get(project.id),
+    );
     expect(activeBuildRuns.has(run_id)).toBe(true);
     const second = await call("POST", `/api/projects/${project.id}/run`);
     expect(second.status).toBe(409);

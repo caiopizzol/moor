@@ -79,7 +79,7 @@ export type ProjectActionResult =
 
 export function drainProjectAction(
   result: Extract<ProjectActionResult, { kind: "stream" }>,
-  finalize?: () => void,
+  finalize: () => void,
 ): void {
   void (async () => {
     try {
@@ -92,7 +92,7 @@ export function drainProjectAction(
       } catch (error) {
         writeError("[deploy] background deployment failed", error);
       } finally {
-        finalize?.();
+        finalize();
       }
     }
   })();

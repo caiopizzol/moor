@@ -42,7 +42,7 @@ const CRON_PART_PATTERNS = [
 ];
 
 export const CRON_TIMEOUT_DEFAULT_MS = 600_000;
-export const CRON_TIMEOUT_MIN_MS = 60_000;
+const CRON_TIMEOUT_MIN_MS = 60_000;
 export const CRON_TIMEOUT_MAX_MS = 604_800_000;
 
 export function validateCronTimeoutMs(value: unknown): string | null {
