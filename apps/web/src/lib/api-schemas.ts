@@ -3,7 +3,6 @@ import type {
   BuildOutputResponse,
   ContainerStats,
   Cron,
-  ExecResponse,
   EnvVar,
   ListRunsResponse,
   ListTerminalSessionsResponse,
@@ -116,11 +115,6 @@ export const logsSchema: z.ZodType<LogsResponse> = z.object({
   logs: z.string(),
   state: z.enum(["ok", "restarting", "exited", "no_container", "missing"]).optional(),
   lastTimestamp: z.number().optional(),
-});
-export const execSchema: z.ZodType<ExecResponse> = z.object({
-  exitCode: z.number(),
-  stdout: z.string(),
-  stderr: z.string(),
 });
 export const containerStatsSchema: z.ZodType<ContainerStats> = z.union([
   z.object({

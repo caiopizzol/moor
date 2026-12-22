@@ -37,7 +37,6 @@
         "zod": "^4.3.6",
       },
       "devDependencies": {
-        "@types/node": "^25.3.3",
         "@types/react": "^19.2.14",
         "@types/react-dom": "^19.2.3",
         "@vitejs/plugin-react": "^5.1.4",
@@ -47,7 +46,7 @@
     },
     "packages/cli": {
       "name": "@moor-sh/cli",
-      "version": "0.6.0",
+      "version": "0.13.0",
       "bin": {
         "moor": "bin/moor.js",
       },
@@ -57,11 +56,11 @@
     },
     "packages/contract": {
       "name": "@moor-sh/contract",
-      "version": "0.1.0",
+      "version": "0.5.0",
     },
     "packages/mcp": {
       "name": "@moor-sh/mcp",
-      "version": "0.28.0",
+      "version": "0.35.0",
       "bin": {
         "moor-mcp": "bin/moor-mcp.js",
       },

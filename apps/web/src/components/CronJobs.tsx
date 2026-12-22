@@ -521,7 +521,7 @@ export function CronJobs({ projectId }: Props) {
 
       {runs.length > 0 && (
         <div className="cron-runs-section">
-          <h3 className="cron-runs-title">Recent Runs</h3>
+          <h3>Recent Runs</h3>
           <div className="cron-runs-list">
             {runs.map((run) => {
               const inProgress = !run.finished_at;

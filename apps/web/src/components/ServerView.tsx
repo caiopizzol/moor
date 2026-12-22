@@ -81,7 +81,7 @@ export function ServerView() {
   return (
     <div className="detail">
       <div className="server-header">
-        <h2 className="server-title">Server</h2>
+        <h2>Server</h2>
         {stats ? (
           <div className="server-meta">
             {stats.hostname} &middot; {stats.os} &middot; up {stats.uptime}

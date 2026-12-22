@@ -335,12 +335,6 @@ export type LogsResponse = {
   lastTimestamp?: number;
 };
 
-export type ExecResponse = {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-};
-
 export type TerminalSession = {
   execId: string;
   projectId: number;

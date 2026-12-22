@@ -14,7 +14,6 @@ import {
   cronSchema,
   cronsSchema,
   envVarsSchema,
-  execSchema,
   logsSchema,
   messageSchema,
   okSchema,
@@ -22,7 +21,6 @@ import {
   projectHistorySchema,
   projectSchema,
   projectsSchema,
-  runSchema,
   runsSchema,
   serverStatsSchema,
   terminalSessionsSchema,
@@ -83,7 +81,6 @@ export const api = {
   },
   projects: {
     list: () => request("/api/projects", parse(projectsSchema)),
-    get: (id: number) => request(`/api/projects/${id}`, parse(projectSchema)),
     create: (data: CreateProjectRequest) =>
       request("/api/projects", parse(projectSchema), {
         method: "POST",
@@ -96,16 +93,10 @@ export const api = {
       }),
     delete: (id: number) =>
       request(`/api/projects/${id}`, parse(undefinedSchema), { method: "DELETE" }),
-    build: (id: number) =>
-      request(`/api/projects/${id}/build`, parse(messageSchema), { method: "POST" }),
-    start: (id: number) =>
-      request(`/api/projects/${id}/start`, parse(messageSchema), { method: "POST" }),
     stop: (id: number) =>
       request(`/api/projects/${id}/stop`, parse(messageSchema), { method: "POST" }),
     restart: (id: number) =>
       request(`/api/projects/${id}/restart`, parse(messageSchema), { method: "POST" }),
-    run: (id: number) =>
-      request(`/api/projects/${id}/run`, parse(messageSchema), { method: "POST" }),
     history: (id: number, fromMs: number, toMs: number) =>
       request(
         `/api/projects/${id}/stats/history?from=${fromMs}&to=${toMs}`,
@@ -157,11 +148,6 @@ export const api = {
     },
     logs: (id: number, since?: number) =>
       request(`/api/projects/${id}/logs${since ? `?since=${since}` : ""}`, parse(logsSchema)),
-    exec: (id: number, command: string) =>
-      request(`/api/projects/${id}/exec`, parse(execSchema), {
-        method: "POST",
-        body: JSON.stringify({ command }),
-      }),
     buildOutput: (id: number) =>
       request(`/api/projects/${id}/build-output`, parse(buildOutputSchema)),
   },
@@ -189,14 +175,6 @@ export const api = {
         method: "PUT",
         body: JSON.stringify(vars),
       }),
-    delete: (projectId: number, key: string) =>
-      request(
-        `/api/projects/${projectId}/envs/${encodeURIComponent(key)}`,
-        parse(undefinedSchema),
-        {
-          method: "DELETE",
-        },
-      ),
   },
   dns: {
     check: (domain: string) =>
@@ -211,7 +189,6 @@ export const api = {
   runs: {
     list: (projectId: number, page = 1) =>
       request(`/api/projects/${projectId}/runs?page=${page}`, parse(runsSchema)),
-    get: (id: number) => request(`/api/runs/${id}`, parse(runSchema)),
     stop: (id: number) => request(`/api/runs/${id}/stop`, parse(okSchema), { method: "POST" }),
   },
   terminalSessions: {
