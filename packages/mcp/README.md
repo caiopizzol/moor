@@ -168,7 +168,7 @@ Stdio only. The MCP client launches `bunx @moor-sh/mcp` as a subprocess and talk
 ## Links
 
 - [moor repo](https://github.com/caiopizzol/moor) - main project
-- [Self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md) - first boot, API keys, admin domain
+- [Self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md) - password reset, API keys, admin domain
 - [`@moor-sh/cli`](https://www.npmjs.com/package/@moor-sh/cli) - command-line interface with `moor mcp config` helper
 
 ## License

@@ -387,7 +387,7 @@ The snippet uses the default `core` profile. To enable all tools, add `MOOR_MCP_
 ## Links
 
 - [moor repo](https://github.com/caiopizzol/moor) - main project, install instructions
-- [Self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md) - first boot, API keys, admin domain, port model
+- [Self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md) - password reset, API keys, admin domain, backups
 - [`@moor-sh/mcp`](https://www.npmjs.com/package/@moor-sh/mcp) - MCP server for AI agent integration
 
 ## License
