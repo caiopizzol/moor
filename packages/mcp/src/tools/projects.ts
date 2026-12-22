@@ -87,7 +87,7 @@ export function registerProjectRemovalTools(
     {
       title: "Delete Project",
       description:
-        "Stops and removes the container, then deletes the project record. Requires confirm_name to match the resolved project name exactly. Irreversible. Named Docker volumes are preserved by default (data survives so a recreated project can remount them); pass purge_volumes: true to also delete the underlying Docker volumes — that deletion is also irreversible.",
+        "Stops and removes the container, then deletes the project record with its env vars, crons, injected files, run output, and stored history. Requires confirm_name to match the resolved project name exactly. Irreversible: use only when the user asked to remove this project. Named Docker volumes are preserved by default (data survives so a recreated project can remount them); pass purge_volumes: true to also delete the underlying Docker volumes — that deletion is also irreversible.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID to delete"),
         confirm_name: z

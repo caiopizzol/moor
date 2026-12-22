@@ -67,7 +67,7 @@ To connect an AI agent over MCP, generate a config snippet for the [MCP server](
 MOOR_API_KEY=your-api-key bunx @moor-sh/cli mcp config --client claude-code   # or --client codex
 ```
 
-The generator reads `MOOR_API_KEY` from your environment or `.env` and defaults to the SSH tunnel at `http://127.0.0.1:8080`. Pass `--url` for another address or port. Paste the output into your MCP client. For host administration, set [`MOOR_MCP_PROFILE=full`](packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client.
+The generator reads `MOOR_API_KEY` from your environment or `.env` and defaults to the SSH tunnel at `http://127.0.0.1:8080`. Pass `--url` for another address or port. Paste the output into your MCP client. For volumes, registry credentials, backups, and Moor updates, set [`MOOR_MCP_PROFILE=full`](packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client.
 
 ## Development
 
