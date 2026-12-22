@@ -77,8 +77,4 @@ export class TailBuffer {
   get totalBytes(): number {
     return this.total;
   }
-
-  get tailBytes(): number {
-    return this.size;
-  }
 }

@@ -21,37 +21,20 @@ beforeEach(() => {
   db.query("DELETE FROM projects").run();
 });
 
-test("label path: resolves to the labeled project when it exists", () => {
+test("resolves to the labeled project when it exists", () => {
   const id = makeProject("p1", "cid-1");
-  expect(resolveProjectId("cid-1", { [LABEL_PROJECT_ID]: String(id) })).toBe(id);
+  expect(resolveProjectId({ [LABEL_PROJECT_ID]: String(id) })).toBe(id);
 });
 
-test("label preferred over container_id when both point at different rows", () => {
+test("trusts the label even when another project holds the container id", () => {
   const a = makeProject("a", "cid-a");
-  const b = makeProject("b", "cid-b");
-
-  expect(resolveProjectId("cid-b", { [LABEL_PROJECT_ID]: String(a) })).toBe(a);
-  expect(b).not.toBe(a);
+  makeProject("b", "cid-b");
+  expect(resolveProjectId({ [LABEL_PROJECT_ID]: String(a) })).toBe(a);
 });
 
-test("stale label (project gone) falls back to container_id match", () => {
-  const id = makeProject("p1", "cid-1");
-  expect(resolveProjectId("cid-1", { [LABEL_PROJECT_ID]: "9999" })).toBe(id);
-});
-
-test("no label: container_id match (pre-label container)", () => {
-  const id = makeProject("p1", "cid-1");
-  expect(resolveProjectId("cid-1", undefined)).toBe(id);
-  expect(resolveProjectId("cid-1", {})).toBe(id);
-});
-
-test("malformed label falls back to container_id", () => {
-  const id = makeProject("p1", "cid-1");
-  expect(resolveProjectId("cid-1", { [LABEL_PROJECT_ID]: "not-a-number" })).toBe(id);
-});
-
-test("returns null when nothing resolves", () => {
+test("returns null for a missing, malformed or stale label", () => {
   makeProject("p1", "cid-1");
-  expect(resolveProjectId("unknown", undefined)).toBeNull();
-  expect(resolveProjectId(null, { [LABEL_PROJECT_ID]: "9999" })).toBeNull();
+  expect(resolveProjectId({})).toBeNull();
+  expect(resolveProjectId({ [LABEL_PROJECT_ID]: "not-a-number" })).toBeNull();
+  expect(resolveProjectId({ [LABEL_PROJECT_ID]: "9999" })).toBeNull();
 });

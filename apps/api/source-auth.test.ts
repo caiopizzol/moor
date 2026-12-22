@@ -14,6 +14,7 @@ describe("deriveSecretKind", () => {
     expect(deriveSecretKind("hunter2")).toBe("unknown");
     expect(deriveSecretKind("")).toBe("unknown");
     expect(deriveSecretKind("glpat_x")).toBe("unknown");
+    expect(deriveSecretKind("dckr_pat_ABCDEFG")).toBe("unknown");
   });
 });
 
@@ -22,5 +23,6 @@ describe("normalizeHostname", () => {
     expect(normalizeHostname("GITHUB.COM")).toBe("github.com");
     expect(normalizeHostname("  github.com  ")).toBe("github.com");
     expect(normalizeHostname("github.example.com")).toBe("github.example.com");
+    expect(normalizeHostname("localhost:5000")).toBe("localhost:5000");
   });
 });

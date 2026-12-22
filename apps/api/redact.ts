@@ -1,20 +1,3 @@
-export type StoredProject = {
-  id: number;
-  name: string;
-  github_url: string | null;
-  docker_image: string | null;
-  branch: string | null;
-  dockerfile: string | null;
-  image_tag: string | null;
-  container_id: string | null;
-  status: string;
-  domain: string | null;
-  domain_port: number | null;
-  restart_policy: string | null;
-  source_credential_id: number | null;
-  created_at: string;
-};
-
 export function redactCredentials(url: string | null | undefined): string | null | undefined {
   if (url === null || url === undefined) return url;
   if (url === "") return url;

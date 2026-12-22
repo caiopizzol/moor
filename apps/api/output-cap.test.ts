@@ -65,7 +65,7 @@ describe("TailBuffer", () => {
     const b = new TailBuffer();
     const big = new Uint8Array(100_000).fill(0x41);
     b.appendBytes(big);
-    expect(b.tailBytes).toBe(64 * 1024);
+    expect(b.tail.length).toBe(64 * 1024);
     expect(b.totalBytes).toBe(100_000);
   });
 

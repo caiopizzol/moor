@@ -9,7 +9,6 @@ const {
   TARGET_DIGEST_RE,
   applyUpdate,
   buildUpdateContextJson,
-  classifyUnsafeReason,
   contextFilePath,
   isValidDigest,
   isValidServiceName,
@@ -206,25 +205,45 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
   return { deps: { ...base, ...overrides }, writes, launches };
 }
 
-describe("update-apply: classifyUnsafeReason (default-deny contract)", () => {
-  test("active-work reasons → 'active_work'", () => {
-    expect(classifyUnsafeReason("2 build/pull in flight")).toBe("active_work");
-    expect(classifyUnsafeReason("1 async exec in flight")).toBe("active_work");
-    expect(classifyUnsafeReason("3 cron run in flight")).toBe("active_work");
-    expect(classifyUnsafeReason("5 project terminal(s) open")).toBe("active_work");
+describe("update-apply: unsafe reason categories (default-deny contract)", () => {
+  beforeEach(reset);
+  afterEach(reset);
+
+  test("every active-work reason is refused as active work, not as unknown", async () => {
+    for (const reason of [
+      "2 build/pull in flight",
+      "1 async exec in flight",
+      "3 cron run in flight",
+      "5 project terminal(s) open",
+    ]) {
+      const { deps } = makeDeps({
+        getStatus: async () => ({
+          ...(await makeDeps().deps.getStatus()),
+          unsafe_reasons: [reason],
+        }),
+      });
+      const r = await applyUpdate({}, deps);
+      expect(r.ok).toBe(false);
+      if (r.ok) return;
+      expect(r.error.code).toBe("preflight_failed");
+      expect(errorReason(r.error)).not.toContain("unsafe_reasons not in");
+    }
   });
-  test("backup reasons → 'backup'", () => {
-    expect(
-      classifyUnsafeReason(
-        "no recent DB backup (run moor_db_backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
-      ),
-    ).toBe("backup");
-    expect(classifyUnsafeReason("last backup 73h ago (older than 24h)")).toBe("backup");
-  });
-  test("anything else → 'unknown' (default-deny)", () => {
-    expect(classifyUnsafeReason("disk pressure too high")).toBe("unknown");
-    expect(classifyUnsafeReason("something brand new from a future moor")).toBe("unknown");
-    expect(classifyUnsafeReason("")).toBe("unknown");
+
+  test("every backup reason is accepted", async () => {
+    for (const reason of [
+      "no recent DB backup (run moor_db_backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
+      "last backup 73h ago (older than 24h)",
+    ]) {
+      reset();
+      const { deps } = makeDeps({
+        getStatus: async () => ({
+          ...(await makeDeps().deps.getStatus()),
+          unsafe_reasons: [reason],
+        }),
+      });
+      expect((await applyUpdate({}, deps)).ok).toBe(true);
+    }
   });
 });
 

@@ -953,14 +953,6 @@ export async function getContainerLogs(
   }
 }
 
-export async function inspectContainer(containerId: string): Promise<{ running: boolean }> {
-  const res = await dockerFetch(`/v1.44/containers/${containerId}/json`);
-  if (!res.ok) return { running: false };
-  const data = await readJsonValue(res);
-  const state = isJsonObject(data) ? data.State : undefined;
-  return { running: requiredBoolean(state, "Running") };
-}
-
 export async function inspectExec(
   execId: string,
 ): Promise<{ Running: boolean; Pid: number } | null> {

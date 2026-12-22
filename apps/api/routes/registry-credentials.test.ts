@@ -146,6 +146,24 @@ describe("/api/server/registry-credentials", () => {
       expect(res.status).toBe(400);
     });
 
+    test("whitespace-only hostname and empty or whitespace-only secret → 400, nothing stored", async () => {
+      const base = { hostname: "ghcr.io", username: "alice", secret: "ghp_x" };
+      const cases = [
+        ["hostname", "   "],
+        ["secret", ""],
+        ["secret", "   "],
+      ] as const;
+      for (const [field, value] of cases) {
+        const res = await call("POST", "/api/server/registry-credentials", {
+          ...base,
+          [field]: value,
+        });
+        expect(res.status).toBe(400);
+        expect(ErrorBody.parse(await res.json()).error).toContain(field);
+      }
+      expect(db.query("SELECT id FROM registry_credentials").all()).toEqual([]);
+    });
+
     test("URL-shaped hostname (https://...) → 400", async () => {
       const res = await call("POST", "/api/server/registry-credentials", {
         hostname: "https://ghcr.io",
@@ -275,6 +293,23 @@ describe("/api/server/registry-credentials", () => {
       const { id } = IdBody.parse(await created.json());
       const res = await call("PUT", `/api/server/registry-credentials/${id}`, { secret: "" });
       expect(res.status).toBe(400);
+    });
+
+    test("update with empty or whitespace-only username → 400, credential unchanged", async () => {
+      const created = await call("POST", "/api/server/registry-credentials", {
+        hostname: "ghcr.io",
+        username: "alice",
+        secret: "ghp_x",
+      });
+      const { id } = IdBody.parse(await created.json());
+      for (const username of ["", "   "]) {
+        const res = await call("PUT", `/api/server/registry-credentials/${id}`, { username });
+        expect(res.status).toBe(400);
+        expect(ErrorBody.parse(await res.json()).error).toContain("username");
+      }
+      expect(db.query("SELECT username FROM registry_credentials WHERE id = ?").get(id)).toEqual({
+        username: "alice",
+      });
     });
 
     test("update missing id → 404", async () => {

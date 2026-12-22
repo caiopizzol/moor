@@ -113,22 +113,13 @@ export function parseIntervalHours(raw: string | undefined): number | null {
 }
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
-let cycleRunning = false;
-
-export async function runScheduledBackup(keep: number = DEFAULT_KEEP_BACKUPS): Promise<void> {
-  if (cycleRunning) {
-    writeLog("[db-backup] previous cycle still running; skipping this tick");
-    return;
-  }
-  cycleRunning = true;
+export function runScheduledBackup(keep: number = DEFAULT_KEEP_BACKUPS): void {
   try {
     const dir = defaultBackupDir();
     const result = runBackup({ dir, keep });
     writeLog(`[db-backup] wrote ${result.path} (${result.sizeBytes}B in ${result.durationMs}ms)`);
   } catch (e) {
     writeError("[db-backup] cycle failed:", e instanceof Error ? e.message : e);
-  } finally {
-    cycleRunning = false;
   }
 }
 
@@ -148,7 +139,7 @@ export function startBackupScheduler(): void {
     `[db-backup] enabled: snapshot every ${hours}h, keeping ${DEFAULT_KEEP_BACKUPS} most recent`,
   );
   intervalHandle = setInterval(() => {
-    void runScheduledBackup();
+    runScheduledBackup();
   }, intervalMs);
 }
 
@@ -157,8 +148,4 @@ export function stopBackupScheduler(): void {
     clearInterval(intervalHandle);
     intervalHandle = null;
   }
-}
-
-export function _setBackupCycleRunningForTest(value: boolean): void {
-  cycleRunning = value;
 }

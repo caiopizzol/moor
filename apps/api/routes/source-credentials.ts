@@ -304,9 +304,6 @@ function mapDbError(e: unknown, hostname: string, label: string): Response {
       { status: 409 },
     );
   }
-  if (/required|must|invalid/i.test(msg)) {
-    return Response.json({ error: msg }, { status: 400 });
-  }
   return Response.json({ error: msg }, { status: 500 });
 }
 
@@ -317,9 +314,6 @@ function mapUpdateError(e: unknown): Response {
       { error: "another credential already exists with that (hostname, label)" },
       { status: 409 },
     );
-  }
-  if (/required|must|invalid/i.test(msg)) {
-    return Response.json({ error: msg }, { status: 400 });
   }
   return Response.json({ error: msg }, { status: 500 });
 }

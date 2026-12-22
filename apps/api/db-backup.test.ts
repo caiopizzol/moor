@@ -21,7 +21,6 @@ const {
   pruneBackups,
   runBackup,
   runScheduledBackup,
-  _setBackupCycleRunningForTest,
 } = await import("./db-backup");
 
 afterAll(() => {
@@ -151,30 +150,22 @@ describe("#90 getLatestBackupInfo", () => {
   });
 });
 
-describe("#90 runScheduledBackup single-flight + error tolerance", () => {
+describe("#90 runScheduledBackup", () => {
   beforeEach(() => {
     for (const b of listBackups(testRoot)) rmSync(b.path);
-    _setBackupCycleRunningForTest(false);
   });
 
-  test("happy path writes a snapshot with default retention", async () => {
-    await runScheduledBackup(DEFAULT_KEEP_BACKUPS);
+  test("happy path writes a snapshot with default retention", () => {
+    runScheduledBackup(DEFAULT_KEEP_BACKUPS);
     expect(listBackups(testRoot).length).toBe(1);
   });
 
-  test("if a previous cycle is still running, the tick is skipped", async () => {
-    _setBackupCycleRunningForTest(true);
-    await runScheduledBackup();
-    expect(listBackups(testRoot).length).toBe(0);
-    _setBackupCycleRunningForTest(false);
-  });
-
-  test("retention is enforced — old snapshots get pruned each cycle", async () => {
+  test("retention is enforced — old snapshots get pruned each cycle", () => {
     for (let i = 0; i < 4; i++) {
       runBackup({ dir: testRoot });
       Bun.sleepSync(5);
     }
-    await runScheduledBackup(2);
+    runScheduledBackup(2);
     expect(listBackups(testRoot).length).toBe(2);
   });
 });
