@@ -1,6 +1,6 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
@@ -62,6 +62,100 @@ test("project reads include assigned ports", async () => {
   expect(await (await call("GET", `/api/projects/${id}`)).json()).toMatchObject({ ports });
   expect(await (await call("GET", "/api/projects")).json()).toMatchObject([{ id, ports }]);
   db.query("DELETE FROM projects").run();
+});
+
+describe("project deletion when Docker misbehaves", () => {
+  let restoreFetch: () => void = () => {};
+  beforeEach(() => {
+    db.query("DELETE FROM projects").run();
+  });
+  afterEach(() => restoreFetch());
+
+  function dockerAnswers(answers: { stop: number; remove: number | Error }): string[] {
+    const requests: string[] = [];
+    const docker = async (input: string | URL | Request, init?: RequestInit) => {
+      const { pathname, search } = new URL(input instanceof Request ? input.url : input);
+      requests.push(`${init?.method} ${pathname}${search}`);
+      const answer = init?.method === "DELETE" ? answers.remove : answers.stop;
+      if (answer instanceof Error) throw answer;
+      return new Response(null, { status: answer });
+    };
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(docker, { preconnect: () => {} }),
+    );
+    restoreFetch = () => spy.mockRestore();
+    return requests;
+  }
+
+  function insertRunning(): number {
+    const { id } = insertProject("running", null);
+    db.query("UPDATE projects SET container_id = 'c1' WHERE id = ?").run(id);
+    return id;
+  }
+
+  test.each([
+    ["Docker refuses", 500],
+    ["removal is already in progress", 409],
+    ["the request times out", new Error("The operation timed out.")],
+  ])("keeps the project for a retry when %s", async (_reason, remove) => {
+    const id = insertRunning();
+    dockerAnswers({ stop: 204, remove });
+
+    const response = await call("DELETE", `/api/projects/${id}`);
+
+    expect(response.status).toBe(502);
+    expect(await errorMessage(response)).toContain("Project not deleted");
+    expect(db.query("SELECT container_id FROM projects WHERE id = ?").get(id)).toEqual({
+      container_id: "c1",
+    });
+
+    restoreFetch();
+    dockerAnswers({ stop: 404, remove: 404 });
+    expect((await call("DELETE", `/api/projects/${id}`)).status).toBe(204);
+    expect(db.query("SELECT id FROM projects WHERE id = ?").get(id)).toBeNull();
+  });
+
+  test("forces removal when stopping fails", async () => {
+    const id = insertRunning();
+    const requests = dockerAnswers({ stop: 500, remove: 204 });
+
+    expect((await call("DELETE", `/api/projects/${id}`)).status).toBe(204);
+    expect(requests).toContain("DELETE /v1.44/containers/c1?force=true");
+    expect(db.query("SELECT id FROM projects WHERE id = ?").get(id)).toBeNull();
+  });
+});
+
+describe("project deletion when the Caddy reload fails", () => {
+  const originalHostname = process.env.HOSTNAME;
+  beforeEach(() => {
+    process.env.HOSTNAME = "moor-test";
+  });
+  afterEach(() => {
+    if (originalHostname === undefined) delete process.env.HOSTNAME;
+    else process.env.HOSTNAME = originalHostname;
+  });
+
+  test("says the project is gone", async () => {
+    const { id } = insertProject("routed", null);
+    db.query("UPDATE projects SET domain = 'app.example.com', domain_port = 80 WHERE id = ?").run(
+      id,
+    );
+    const write = spyOn(Bun, "write").mockResolvedValue(0);
+    const docker = spyOn(globalThis, "fetch").mockRejectedValue(new Error("docker is down"));
+
+    const response = await call("DELETE", `/api/projects/${id}`);
+    write.mockRestore();
+    docker.mockRestore();
+
+    expect(response.status).toBe(500);
+    const body = z
+      .object({ project_deleted: z.literal(true), message: z.string(), error: z.string() })
+      .parse(await response.json());
+    expect(body.message).toContain("Caddy reload failed");
+    expect(body.message).toContain("docker is down");
+    expect(body.error).toBe(body.message);
+    expect(db.query("SELECT id FROM projects WHERE id = ?").get(id)).toBeNull();
+  });
 });
 
 describe("project deletion lifecycle serialization", () => {

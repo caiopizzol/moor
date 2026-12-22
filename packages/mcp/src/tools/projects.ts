@@ -121,15 +121,18 @@ export function registerProjectRemovalTools(
       const path = `/api/projects/${p.id}${qs}`;
       const res = await apiResponse.delete(path);
       if (!res.ok) {
-        const text = await readErrorMessage(res);
-        let message = text;
-        try {
-          const parsed: unknown = JSON.parse(text);
-          if (isJsonObject(parsed) && typeof parsed.message === "string") {
-            message = parsed.message;
-          }
-        } catch {}
-        throw new Error(`Failed to delete project: ${message}`);
+        const failure: unknown = await res
+          .clone()
+          .json()
+          .catch(() => null);
+        if (isJsonObject(failure) && failure.project_deleted === true) {
+          throw new Error(
+            `Project ${p.name} (id=${p.id}) is deleted, so do not delete it again. Cleanup failed: ${typeof failure.message === "string" ? failure.message : "no details"}`,
+          );
+        }
+        throw new Error(
+          `Deleting project ${p.name} (id=${p.id}) did not complete: ${await readErrorMessage(res)}`,
+        );
       }
 
       if (res.status === 204) {

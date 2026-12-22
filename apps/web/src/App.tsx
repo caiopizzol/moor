@@ -180,10 +180,11 @@ MOOR_INITIAL_PASSWORD=your-strong-password`}</pre>
           onDelete={async () => {
             try {
               await api.projects.delete(selected.id);
+              setActionError(null);
+              navigate(null);
             } catch (err) {
               setActionError(err instanceof Error ? err.message : "Delete failed");
             }
-            navigate(null);
             await load();
           }}
         />

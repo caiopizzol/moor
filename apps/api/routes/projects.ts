@@ -1,4 +1,4 @@
-import { writeLog } from "../log";
+import { writeLog, writeWarn } from "../log";
 import type {
   CreateProjectRequest,
   UpdateProjectRequest,
@@ -120,10 +120,17 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
         >("SELECT container_id, domain FROM projects WHERE id = ?")
         .get(id);
       if (project?.container_id) {
+        await stopContainer(project.container_id).catch((error: unknown) =>
+          writeWarn("[projects] stop before delete failed; forcing removal", error),
+        );
         try {
-          await stopContainer(project.container_id);
           await removeContainer(project.container_id);
-        } catch {}
+        } catch (error) {
+          return errorResponse(
+            `Project not deleted: Docker did not confirm that its container was removed. The app may already be stopped. Try again. (${error instanceof Error ? error.message : String(error)})`,
+            502,
+          );
+        }
       }
 
       const url2 = new URL(req.url);
@@ -134,9 +141,11 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
 
       return { hadDomain, purgeVolumes, volumeNames };
     };
-    const { hadDomain, purgeVolumes, volumeNames } = projectIdentity
+    const deleted = projectIdentity
       ? await withProjectLifecycleLocks(projectIdentity, deleteProject)
       : await withProjectLifecycleLock(id, deleteProject);
+    if (deleted instanceof Response) return deleted;
+    const { hadDomain, purgeVolumes, volumeNames } = deleted;
 
     let caddyFailure: Response | null = null;
     if (hadDomain) {
@@ -151,9 +160,6 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
       }
     }
 
-    if (caddyFailure && purgeFailures.length === 0 && !purgeVolumes) {
-      return caddyFailure;
-    }
     if (caddyFailure || purgeFailures.length > 0) {
       const messages: string[] = [];
       if (caddyFailure) {
@@ -164,6 +170,7 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
           `${purgeFailures.length} volume(s) failed to purge — remove manually via 'docker volume rm'`,
         );
       }
+      const message = `Project deleted, but: ${messages.join("; ")}`;
       return Response.json(
         {
           ok: false,
@@ -171,7 +178,8 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
           caddy_failed: caddyFailure !== null,
           volumes_purged: purgeVolumes ? volumeNames.length - purgeFailures.length : 0,
           volumes_failed: purgeFailures,
-          message: `Project deleted, but: ${messages.join("; ")}`,
+          message,
+          error: message,
         },
         { status: 500 },
       );

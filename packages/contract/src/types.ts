@@ -81,6 +81,7 @@ export type DeleteProjectResponse =
       volumes_purged: number;
       volumes_failed: Array<{ name: string; error: string }>;
       message: string;
+      error?: string;
     };
 
 export type Cron = {
