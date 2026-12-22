@@ -259,6 +259,9 @@ export async function requireLiveContainer(
   }
   const stopsBefore = stopCount(project.id);
   const result = await inspect(project.container_id);
+  if (stopCount(project.id) !== stopsBefore) {
+    return { ok: false, reason: "not_running", live_status: "stopped" };
+  }
   if (!result.ok) {
     if (result.kind === "missing") {
       setProjectLiveState(project.id, project.container_id, "missing", null);
@@ -267,10 +270,7 @@ export async function requireLiveContainer(
     writeLiveError(project.id, project.container_id, result.message);
     return { ok: false, reason: "docker_error", message: result.message };
   }
-  const live_status =
-    stopCount(project.id) === stopsBefore
-      ? recordContainerState(project.id, project.container_id, result.state)
-      : parseContainerState(result.state).live_status;
+  const live_status = recordContainerState(project.id, project.container_id, result.state);
   if (result.state.Running && !result.state.Restarting) return { ok: true };
   return { ok: false, reason: "not_running", live_status };
 }

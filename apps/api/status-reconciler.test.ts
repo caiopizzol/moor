@@ -335,7 +335,11 @@ describe("an app that Moor stopped", () => {
     await reconcileOnce(stopDuringInspect);
     expect(liveState(id)).toMatchObject({ live_status: "stopped", live_exit_code: 137 });
 
-    await requireLiveContainer({ id, container_id: "C" }, stopDuringInspect);
+    expect(await requireLiveContainer({ id, container_id: "C" }, stopDuringInspect)).toEqual({
+      ok: false,
+      reason: "not_running",
+      live_status: "stopped",
+    });
     expect(liveState(id)).toMatchObject({ live_status: "stopped", live_exit_code: 137 });
   });
 
