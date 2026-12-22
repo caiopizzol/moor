@@ -11,9 +11,11 @@ const { handleRequest } = await import("./request-handler");
 
 const originalApiKey = process.env.MOOR_API_KEY;
 let upgradeCalls = 0;
+let upgradeData: unknown;
 const server = {
-  upgrade() {
+  upgrade(_request: Request, options: { data: unknown }) {
     upgradeCalls++;
+    upgradeData = options.data;
     return true;
   },
 };
@@ -29,6 +31,7 @@ function resetAuthState(): void {
   db.query("DELETE FROM auth").run();
   delete process.env.MOOR_API_KEY;
   upgradeCalls = 0;
+  upgradeData = undefined;
 }
 
 async function request(path: string, init?: RequestInit): Promise<Response | undefined> {
@@ -175,6 +178,7 @@ describe("HTTP authentication boundary", () => {
       });
       expect(res).toBeUndefined();
       expect(upgradeCalls).toBe(1);
+      expect(upgradeData).toEqual({ projectId: 1, containerId: "c1" });
     } finally {
       docker.mockRestore();
       db.query("DELETE FROM projects").run();
