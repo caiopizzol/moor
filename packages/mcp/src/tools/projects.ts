@@ -14,7 +14,12 @@ const DeployPreflightPlanSchema = z.object({
   project_name: z.string(),
   project_id: z.number().nullable(),
   checks: z.array(
-    z.looseObject({ name: z.string(), ok: z.boolean(), code: z.string().optional() }),
+    z.looseObject({
+      name: z.string(),
+      ok: z.boolean(),
+      code: z.string().optional(),
+      message: z.string().optional(),
+    }),
   ),
   blockers: z.array(z.looseObject({ code: z.string(), message: z.string() })),
   next_action: z.string(),
@@ -364,7 +369,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
     {
       title: "Preflight Deployment",
       description:
-        "Check local configuration, domain conflicts, and pinned credentials before deploying. Set run=false for a configuration-only update. Returns a structured plan with request validity, project conflicts, source credential readiness, blockers, and the next action. It does not pull or build the source. Use moor_source_credential_check when repository reachability needs verification.",
+        "Check a deployment before running it: request validity, project and domain conflicts, and whether Moor can read the repository and branch with the given credential. Returns blockers and the next action. Nothing is built or changed, except a source credential's recorded check result. Set run=false for a configuration-only update, which skips the repository check.",
       inputSchema: z.object({
         name: z
           .string()
@@ -378,7 +383,9 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
         branch: z
           .string()
           .optional()
-          .describe("Branch to deploy. Use moor_source_credential_check to verify remote access."),
+          .describe(
+            "Branch to deploy. Defaults to the repository's default branch for a new project.",
+          ),
         domain: z.string().optional().describe("Public domain to check for conflicts"),
         run: z.boolean().optional().describe("Whether the deployment will build and start"),
         source_credential_id: z
@@ -387,7 +394,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .positive()
           .nullable()
           .optional()
-          .describe("Credential ID to check locally, or null to detach"),
+          .describe("Credential ID to use, or null to detach"),
         update_existing: z
           .boolean()
           .optional()
@@ -438,7 +445,10 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .describe(
             "Docker image reference (e.g. nginx:latest). Mutually exclusive with github_url.",
           ),
-        branch: z.string().optional().describe("Git branch (API default: main)"),
+        branch: z
+          .string()
+          .optional()
+          .describe("Git branch. Defaults to the repository's default branch for a new project."),
         dockerfile: z
           .string()
           .optional()
@@ -649,7 +659,9 @@ function renderDeployPreflight(plan: z.infer<typeof DeployPreflightPlanSchema>):
     `Deployment ${plan.ready ? "ready" : "blocked"}: ${plan.project_name} (${plan.action})`,
     `Project id: ${plan.project_id ?? "new"}`,
     ...plan.checks.map((check) =>
-      check.ok ? `${check.name}: ok` : `${check.name}: failed (${check.code ?? "unknown"})`,
+      check.ok
+        ? `${check.name}: ${check.message ?? "ok"}`
+        : `${check.name}: failed (${check.code ?? "unknown"})`,
     ),
   ];
   if (plan.blockers.length > 0) {

@@ -318,6 +318,28 @@ describe("project tools", () => {
     expect(api.calls).toHaveLength(1);
   });
 
+  test("preflight says when it could not check the repository", async () => {
+    const { api, server } = createHarness(registerProjectTools);
+    api.on("POST", "/api/deploy/preflight", () =>
+      json({
+        ready: true,
+        action: "create",
+        project_name: "app",
+        project_id: null,
+        checks: [{ name: "repository", ok: true, message: "Could not reach the repository." }],
+        blockers: [],
+        next_action: "Call moor_deploy with update_existing=false.",
+      }),
+    );
+
+    const result = await server.call("moor_deploy_preflight", {
+      name: "app",
+      github_url: "https://github.com/acme/app",
+    });
+
+    expect(toolText(result)).toContain("repository: Could not reach the repository.");
+  });
+
   test("moor_deploy_preflight blocks an existing project unless update is explicit", async () => {
     const { api, server } = createHarness(registerProjectTools);
     api.on("POST", "/api/deploy/preflight", (body) => {

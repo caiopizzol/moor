@@ -220,7 +220,7 @@ MCP equivalents: `moor_source_credentials_list`, `moor_source_credential_get`, `
 
 ### Canonical agent recipe
 
-The build path is strict about explicit intent: a project row with `source_credential_id` unset means **anonymous clone, no credentials table lookup**. There is no auto-attach. To deploy a private repo, an agent must run `_check` first to discover (or verify) the credential, then pass that id into `moor_deploy` or pin it on the project row.
+The build path is strict about explicit intent: a project row with `source_credential_id` unset means **anonymous clone, no credentials table lookup**. There is no auto-attach. To deploy a private repo, pass the credential id to `moor_deploy` or pin it on the project row. Without one, preflight and deploy stop before changing anything and name the saved credential that works.
 
 ```
 1. moor_source_credential_check({ github_url: "https://github.com/acme/api" })
@@ -250,7 +250,7 @@ moor_project_get({ project: "<id-or-name>" }) → check live_status: "running"
 
 ### Rotation and recovery
 
-A credential whose probe failed (expired or revoked PAT) flips to `state: failed` and is rejected at build time with `credential_not_active`. Recovery is two calls:
+A credential the Git host rejects (expired or revoked PAT) flips to `state: failed` and is rejected at build time with `credential_not_active`. Recovery is two calls:
 
 ```
 1. moor_source_credential_update({ id: 1, secret: "github_pat_NEW" })
@@ -258,7 +258,7 @@ A credential whose probe failed (expired or revoked PAT) flips to `state: failed
    → ok: true → state flips back to active
 ```
 
-`_check` is the only call that flips state. `_update` alone leaves the credential in whatever state it was in, so existing builds keep rejecting it until `_check` proves the new secret works.
+Only a check flips state: `_check`, or the repository check that preflight and deploy run. `_update` alone leaves the credential in whatever state it was in, so existing builds keep rejecting it until `_check` proves the new secret works.
 
 ### Storage and reads
 

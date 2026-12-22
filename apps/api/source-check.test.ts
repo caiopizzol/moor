@@ -316,6 +316,34 @@ describe("performCheck - explicit credential id", () => {
     expect(getCredentialById(cred.id)?.state).toBe("failed");
   });
 
+  test("a typo or an outage does not disable a working credential", async () => {
+    const cred = createCredential({
+      hostname: "github.com",
+      label: "x",
+      username: "u",
+      secret: "ghp_a",
+    });
+    const missingBranch: LsRemoteRunResult = {
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+    };
+    for (const outcome of [REPO_NOT_FOUND, NETWORK_DOWN, missingBranch]) {
+      const { runner } = makeRunner(() => outcome);
+      const result = await performCheck(
+        {
+          github_url: "https://github.com/owner/repo",
+          branch: "typo",
+          source_credential_id: cred.id,
+        },
+        runner,
+      );
+      expect(result.ok).toBe(false);
+      expect(getCredentialById(cred.id)?.state).toBe("active");
+    }
+  });
+
   test("active credential that succeeds stays active (no needless state churn)", async () => {
     const cred = createCredential({
       hostname: "github.com",

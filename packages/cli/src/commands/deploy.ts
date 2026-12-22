@@ -13,7 +13,7 @@ const USAGE = `Usage: moor project deploy <name> [options]
 Options:
   --github-url <url>       Deploy a GitHub repository
   --docker-image <image>   Deploy a registry image
-  --branch <branch>        Git branch (default: main)
+  --branch <branch>        Git branch (default for a new project: the repository's default)
   --dockerfile <path>      Dockerfile path (default: Dockerfile)
   --domain <domain>        Route a public domain to the project
   --domain-port <port>     Container port for the public domain
