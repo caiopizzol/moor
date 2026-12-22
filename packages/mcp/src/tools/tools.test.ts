@@ -6,7 +6,11 @@ import type { SseReadResult, ToolContext } from "./context";
 import { registerRegistryAndDnsTools, registerSourceCredentialTools } from "./credentials";
 import { registerEnvTools, registerStorageTools } from "./env";
 import { registerAsyncExecTools, registerExecTools } from "./exec";
-import { registerProjectAdminTools, registerProjectTools } from "./projects";
+import {
+  registerProjectAdminTools,
+  registerProjectRemovalTools,
+  registerProjectTools,
+} from "./projects";
 import { registerRunTools } from "./runs";
 import { registerObservabilityTools, registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
@@ -771,6 +775,41 @@ describe("project tools", () => {
   });
 });
 
+describe("project removal tools", () => {
+  test("moor_project_delete sends nothing when confirm_name does not match", async () => {
+    const { api, server } = createHarness(registerProjectRemovalTools);
+
+    await Promise.resolve(
+      expect(
+        server.call("moor_project_delete", { project: "7", confirm_name: "other" }),
+      ).rejects.toThrow("Refusing to delete"),
+    );
+    expect(api.calls).toEqual([]);
+  });
+
+  test("moor_project_delete keeps volumes unless purge_volumes is set", async () => {
+    const { api, server } = createHarness(registerProjectRemovalTools);
+    api.on("DELETE", "/api/projects/7", () => new Response(null, { status: 204 }));
+    api.on("DELETE", "/api/projects/7?purge_volumes=true", () =>
+      json({ ok: true, project_deleted: true, volumes_purged: 2 }),
+    );
+
+    const kept = await server.call("moor_project_delete", { project: "app", confirm_name: "app" });
+    const purged = await server.call("moor_project_delete", {
+      project: "app",
+      confirm_name: "app",
+      purge_volumes: true,
+    });
+
+    expect(api.calls.map((call) => call.path)).toEqual([
+      "/api/projects/7",
+      "/api/projects/7?purge_volumes=true",
+    ]);
+    expect(toolText(kept)).not.toContain("Purged");
+    expect(toolText(purged)).toContain("Purged 2 Docker volume(s)");
+  });
+});
+
 describe("run and log tools", () => {
   test("moor_logs distinguishes projects with no container", async () => {
     const { api, server } = createHarness((server, client) => registerRunTools(server, client));
@@ -1388,6 +1427,36 @@ describe("server tools", () => {
     expect(text).toContain("Images: 1.5 KB (512 B reclaimable, 1/4 unused)");
     expect(text).toContain("Volumes: 10 MB (0 B reclaimable, 0/2 unused)");
     expect(text).toContain("Build cache: 3.0 GB (1.0 KB reclaimable, 8 entries)");
+  });
+
+  test("moor_project_history shows when an app died and warns about gaps", async () => {
+    const { api, server } = createHarness(registerObservabilityTools);
+    api.on("GET", "/api/projects/7/stats/history?from=0&to=3600000", () =>
+      json({
+        from_ms: 0,
+        to_ms: 3_600_000,
+        samples: [],
+        events: [{ occurred_at_ms: 60_000, source: "docker_event", action: "die" }],
+        summary: {
+          sample_count: 0,
+          running_sample_count: 0,
+          cpu_percent_avg: null,
+          cpu_percent_max: null,
+          mem_bytes_max: null,
+          net_rx_bytes_total: 0,
+          net_tx_bytes_total: 0,
+          event_counts: { die: 1 },
+          has_gap: true,
+        },
+      }),
+    );
+
+    const text = toolText(
+      await server.call("moor_project_history", { project: "app", from_ms: 0, to_ms: 3_600_000 }),
+    );
+
+    expect(text).toContain("1970-01-01T00:01:00.000Z die (docker_event)");
+    expect(text).toContain("events may be incomplete");
   });
 
   test("moor_drain_status renders drain state and active work", async () => {

@@ -68,7 +68,7 @@ const reply = z.object({
   result: z.unknown().optional(),
   error: z.object({ message: z.string() }).optional(),
 });
-const toolList = z.object({ tools: z.array(z.object({ name: z.string() })) });
+const toolList = z.object({ tools: z.array(z.looseObject({ name: z.string() })) });
 
 function start(profile?: string) {
   return Bun.spawn({
@@ -128,6 +128,14 @@ for (const profile of [undefined, "", "core", "full"]) {
       const { tools } = toolList.parse((await request(1, "tools/list")).result);
       const expected = profile === "full" ? [...core, ...advanced] : core;
       expect(tools.map((tool) => tool.name).sort()).toEqual([...expected].sort());
+      const wrongProfileHints = tools
+        .filter((tool) => core.includes(tool.name))
+        .flatMap((tool) =>
+          [...JSON.stringify(tool).matchAll(/(moor_[a-z_]+)( in the full profile)?/g)]
+            .filter(([, name = "", hint]) => advanced.includes(name) !== Boolean(hint))
+            .map(([text]) => `${tool.name}: ${text}`),
+        );
+      expect(wrongProfileHints).toEqual([]);
       const status = await request(2, "tools/call", { name: "moor_status", arguments: {} });
       expect(status.result).toMatchObject({ content: [{ type: "text", text: "[]" }] });
       const registry = await request(3, "tools/call", {
