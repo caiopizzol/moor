@@ -1,3 +1,4 @@
+import { eventLabel } from "@moor-sh/contract";
 import { useCallback, useEffect, useState } from "react";
 import { api, type ProjectHistory as HistoryData } from "../lib/api";
 
@@ -182,7 +183,9 @@ export function ProjectHistory({ projectId }: { projectId: number }) {
                   style={{ display: "flex", gap: 10 }}
                 >
                   <span style={{ color: "#888", minWidth: 120 }}>{fmtTime(e.occurred_at_ms)}</span>
-                  <span style={{ color: eventColor(e.action), minWidth: 160 }}>{e.action}</span>
+                  <span style={{ color: eventColor(e.action), minWidth: 160 }}>
+                    {eventLabel(e)}
+                  </span>
                   <span style={{ color: "#666" }}>{e.source}</span>
                 </div>
               ))}

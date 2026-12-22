@@ -2,7 +2,10 @@ process.env.MOOR_DB_PATH = ":memory:";
 
 import { describe, expect, test } from "bun:test";
 
-const { deriveHistory } = await import("./project-history");
+const { default: db, requireRow } = await import("./db");
+const { ingestDockerEvent } = await import("./docker-events");
+const { appendProjectEvent } = await import("./project-events");
+const { deriveHistory, getProjectHistory } = await import("./project-history");
 
 import type { ProjectEventRow, ResourceSampleRow } from "./project-history";
 
@@ -148,4 +151,55 @@ describe("deriveHistory — summary", () => {
     expect(summary.event_counts.die).toBe(1);
     expect(summary.has_gap).toBe(true);
   });
+});
+
+test("a crash recorded from Docker keeps its exit code in the project history", () => {
+  const { id } = requireRow(
+    db
+      .query<{ id: number }, []>(
+        "INSERT INTO projects (name, container_id) VALUES ('crashed', 'c9') RETURNING id",
+      )
+      .get(),
+  );
+  const event = (Action: string, second: number, Attributes: Record<string, string>) =>
+    ingestDockerEvent({
+      Type: "container",
+      Action,
+      Actor: { ID: "c9", Attributes },
+      timeNano: second * 1e9,
+    });
+  event("die", 1, { exitCode: "137" });
+  event("start", 2, {});
+
+  expect(getProjectHistory(id, 0, 10_000)?.events).toMatchObject([
+    { action: "die", exit_code: 137 },
+    { action: "start", exit_code: null },
+  ]);
+  db.query("DELETE FROM projects WHERE id = ?").run(id);
+});
+
+test.each([
+  null,
+  "not json",
+  "{}",
+  '{"Actor":{"Attributes":{"exitCode":""}}}',
+  '{"Actor":{"Attributes":{"exitCode":"unknown"}}}',
+  '{"Actor":{"Attributes":{"exitCode":"137abc"}}}',
+])("a crash stored with %p has no exit code instead of a clean exit", (raw) => {
+  const { id } = requireRow(
+    db
+      .query<{ id: number }, []>("INSERT INTO projects (name) VALUES ('unreadable') RETURNING id")
+      .get(),
+  );
+  appendProjectEvent({
+    projectId: id,
+    containerId: "c10",
+    source: "docker_event",
+    action: "die",
+    occurredAtMs: 1,
+    raw,
+  });
+
+  expect(getProjectHistory(id, 0, 10)?.events).toMatchObject([{ action: "die", exit_code: null }]);
+  db.query("DELETE FROM projects WHERE id = ?").run(id);
 });

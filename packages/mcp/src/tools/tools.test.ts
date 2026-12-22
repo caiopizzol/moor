@@ -217,6 +217,7 @@ describe("project tools", () => {
           live_status: "error",
           live_exit_code: 137,
           live_error: "container missing",
+          ports: [{ id: 1, project_id: 7, host_port: 81, container_port: 80, protocol: "tcp" }],
         }),
       ]),
     );
@@ -236,6 +237,7 @@ describe("project tools", () => {
         live_error: "container missing",
         source: "ghcr.io/acme/app:latest",
         domain: "app.example.com",
+        server_addresses: ["127.0.0.1:81"],
       },
     ]);
   });
@@ -1429,14 +1431,19 @@ describe("server tools", () => {
     expect(text).toContain("Build cache: 3.0 GB (1.0 KB reclaimable, 8 entries)");
   });
 
-  test("moor_project_history shows when an app died and warns about gaps", async () => {
+  test("moor_project_history shows a crash's exit code and accepts servers that omit it", async () => {
     const { api, server } = createHarness(registerObservabilityTools);
-    api.on("GET", "/api/projects/7/stats/history?from=0&to=3600000", () =>
+    const event = { occurred_at_ms: 1, source: "docker_event" };
+    api.on("GET", "/api/projects", () => json([projectFixture()]));
+    api.on("GET", "/api/projects/7/stats/history?from=0&to=10", () =>
       json({
         from_ms: 0,
-        to_ms: 3_600_000,
-        samples: [],
-        events: [{ occurred_at_ms: 60_000, source: "docker_event", action: "die" }],
+        to_ms: 10,
+        events: [
+          { ...event, action: "die", exit_code: 137 },
+          { ...event, action: "start", exit_code: null },
+          { ...event, action: "die" },
+        ],
         summary: {
           sample_count: 0,
           running_sample_count: 0,
@@ -1445,17 +1452,19 @@ describe("server tools", () => {
           mem_bytes_max: null,
           net_rx_bytes_total: 0,
           net_tx_bytes_total: 0,
-          event_counts: { die: 1 },
+          event_counts: { die: 2, start: 1 },
           has_gap: true,
         },
       }),
     );
 
     const text = toolText(
-      await server.call("moor_project_history", { project: "app", from_ms: 0, to_ms: 3_600_000 }),
+      await server.call("moor_project_history", { project: "app", from_ms: 0, to_ms: 10 }),
     );
 
-    expect(text).toContain("1970-01-01T00:01:00.000Z die (docker_event)");
+    expect(text).toContain("die (exit 137) (docker_event)");
+    expect(text).toContain("start (docker_event)");
+    expect(text).toContain("die (docker_event)");
     expect(text).toContain("events may be incomplete");
   });
 

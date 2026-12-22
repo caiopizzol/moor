@@ -25,6 +25,7 @@ export type Project = {
   live_checked_at: IsoDateString | null;
   live_error: string | null;
   created_at: IsoDateString;
+  ports?: PortMapping[];
 };
 
 export type CreateProjectRequest = {
@@ -386,6 +387,7 @@ export type ProjectHistoryEvent = {
   action: string;
   container_id: string | null;
   time_nano: number | null;
+  exit_code?: number | null;
 };
 
 export type ProjectHistorySummary = {

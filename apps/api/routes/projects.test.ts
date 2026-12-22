@@ -51,6 +51,19 @@ function storedUrl(id: number): string | null {
   return row?.github_url ?? null;
 }
 
+test("project reads include assigned ports", async () => {
+  db.query("DELETE FROM projects").run();
+  const { id } = insertProject("with-port", null);
+  db.query(
+    "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, 8181, 80, 'tcp')",
+  ).run(id);
+  const ports = [{ project_id: id, host_port: 8181, container_port: 80 }];
+
+  expect(await (await call("GET", `/api/projects/${id}`)).json()).toMatchObject({ ports });
+  expect(await (await call("GET", "/api/projects")).json()).toMatchObject([{ id, ports }]);
+  db.query("DELETE FROM projects").run();
+});
+
 describe("project deletion lifecycle serialization", () => {
   beforeEach(() => {
     db.query("DELETE FROM projects").run();

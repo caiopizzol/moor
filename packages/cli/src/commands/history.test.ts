@@ -45,6 +45,44 @@ describe("historyCommand", () => {
     else process.env.MOOR_API_KEY = originalMoorApiKey;
   });
 
+  test("shows the exit code of a crash", async () => {
+    process.env.MOOR_URL = "https://moor.test";
+    process.env.MOOR_API_KEY = "test-key";
+    const died = { occurred_at_ms: 1, source: "docker_event", action: "die", exit_code: 137 };
+    const history = {
+      from_ms: 0,
+      to_ms: 3_600_000,
+      events: [died, { ...died, action: "start", exit_code: null }],
+      summary: {
+        sample_count: 1,
+        running_sample_count: 1,
+        cpu_percent_avg: null,
+        cpu_percent_max: null,
+        mem_bytes_max: null,
+        net_rx_bytes_total: 0,
+        net_tx_bytes_total: 0,
+        event_counts: { die: 1, start: 1 },
+        has_gap: false,
+      },
+    };
+    Object.assign(globalThis, {
+      fetch: async (input: string | URL | Request) => {
+        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+        return Response.json(url.pathname === "/api/projects" ? [{ id: 7, name: "api" }] : history);
+      },
+    });
+    const stdout: string[] = [];
+
+    const exitCode = await historyCommand(["api"], {
+      stdout: (text) => stdout.push(text),
+      stderr: () => {},
+    });
+
+    expect(exitCode).toBe(0);
+    expect(stdout.join("")).toContain("die (exit 137)  (docker_event)");
+    expect(stdout.join("")).toContain("start  (docker_event)");
+  });
+
   test("rejects non-finite metrics instead of rendering them", async () => {
     process.env.MOOR_URL = "https://moor.test";
     process.env.MOOR_API_KEY = "test-key";

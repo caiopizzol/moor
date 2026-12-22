@@ -30,6 +30,15 @@ export const authStatusSchema = z.object({
 export const okSchema = z.object({ ok: z.boolean() });
 export const messageSchema = z.object({ message: z.string() });
 
+export const portMappingSchema: z.ZodType<PortMapping> = z.object({
+  id: z.number(),
+  project_id: z.number(),
+  host_port: z.number(),
+  container_port: z.number(),
+  protocol: z.string(),
+});
+export const portMappingsSchema = z.array(portMappingSchema);
+
 export const projectSchema: z.ZodType<Project> = z.object({
   id: z.number(),
   name: z.string(),
@@ -53,6 +62,7 @@ export const projectSchema: z.ZodType<Project> = z.object({
   live_checked_at: nullableString,
   live_error: nullableString,
   created_at: z.string(),
+  ports: portMappingsSchema.optional(),
 });
 export const projectsSchema = z.array(projectSchema);
 
@@ -74,14 +84,6 @@ export const envVarSchema: z.ZodType<EnvVar> = z.object({
   value: z.string(),
 });
 export const envVarsSchema = z.array(envVarSchema);
-export const portMappingSchema: z.ZodType<PortMapping> = z.object({
-  id: z.number(),
-  project_id: z.number(),
-  host_port: z.number(),
-  container_port: z.number(),
-  protocol: z.string(),
-});
-export const portMappingsSchema = z.array(portMappingSchema);
 
 export const runSchema: z.ZodType<Run> = z.object({
   id: z.number(),
@@ -165,6 +167,7 @@ const historyEvent = z.object({
   action: z.string(),
   container_id: nullableString,
   time_nano: nullableNumber,
+  exit_code: nullableNumber.optional(),
 });
 const historySummary = z.object({
   sample_count: z.number(),

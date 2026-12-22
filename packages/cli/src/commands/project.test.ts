@@ -94,6 +94,16 @@ describe("project inspection commands", () => {
     expect(capture.stdout.join("")).toContain("api   running");
   });
 
+  test("human project table shows where an app answers on the server", async () => {
+    const ports = [{ id: 1, project_id: 7, host_port: 81, container_port: 80, protocol: "tcp" }];
+    configureClient(() => Response.json([{ ...project, ports }]));
+    const capture = captureOutput();
+
+    expect(await projectListCommand([], capture.output)).toBe(0);
+
+    expect(capture.stdout.join("")).toContain("127.0.0.1:81");
+  });
+
   test("human project table shows a crash loop instead of the recorded status", async () => {
     configureClient(() => Response.json([{ ...project, live_status: "restarting" }]));
     const capture = captureOutput();
