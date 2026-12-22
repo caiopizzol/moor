@@ -5,6 +5,7 @@ import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
 const { BuildRun, activeBuildRuns } = await import("../build-runs");
+const { startCron } = await import("../cron");
 const { handleRuns } = await import("./runs");
 
 async function call(method: string, path: string): Promise<Response> {
@@ -358,4 +359,62 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
     expect(controller.signal.aborted).toBe(true);
     activeRuns.delete(rid);
   });
+});
+
+test("deploy and cron runs report their times in the same format", async () => {
+  const projectId = makeProject("times");
+  db.query(
+    "INSERT INTO runs (project_id, started_at, finished_at) VALUES (?, '2026-12-22 11:16:49', NULL), (?, '2026-12-22T11:18:38.862Z', '2026-12-22 11:18:39')",
+  ).run(projectId, projectId);
+
+  const { runs } = runsOf(
+    z.object({ started_at: z.string(), finished_at: z.string().nullable() }),
+  ).parse(await (await call("GET", `/api/projects/${projectId}/runs`)).json());
+
+  expect(runs.map((run) => [run.started_at, run.finished_at])).toEqual([
+    ["2026-12-22T11:18:38.862Z", "2026-12-22T11:18:39Z"],
+    ["2026-12-22T11:16:49Z", null],
+  ]);
+});
+
+test("a deleted cron's runs are not reported as deployments", async () => {
+  const projectId = makeProject("deleted-cron");
+  const deploy = new BuildRun(projectId);
+  deploy.finalize(0);
+  const cronId = makeCron(projectId, "nightly");
+  const cron = {
+    id: cronId,
+    project_id: projectId,
+    name: "nightly",
+    schedule: "* * * * *",
+    command: "echo hi",
+    timeout_ms: 1000,
+    enabled: 1,
+  };
+  const cronRun = startCron(cron, "container", async () => ({
+    exitCode: 0,
+    stdout: "hi",
+    stderr: "",
+  }));
+  await cronRun.completion;
+  db.query("DELETE FROM crons WHERE id = ?").run(cronId);
+
+  const Row = z.object({ id: z.number(), kind: z.string(), started_at: z.string() });
+  for (const query of ["", "?include_output=false"]) {
+    const res = await call("GET", `/api/projects/${projectId}/runs${query}`);
+    const { runs } = runsOf(Row).parse(await res.json());
+    expect(runs.map((run) => [run.id, run.kind])).toEqual([
+      [cronRun.runId, "cron"],
+      [deploy.id, "deploy"],
+    ]);
+  }
+
+  const detail = Row.parse(await (await call("GET", `/api/runs/${cronRun.runId}`)).json());
+  expect(detail.kind).toBe("cron");
+
+  const build = Row.parse(
+    await (await call("GET", `/api/projects/${projectId}/build-output`)).json(),
+  );
+  expect(build.id).toBe(deploy.id);
+  expect(build.started_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
 });

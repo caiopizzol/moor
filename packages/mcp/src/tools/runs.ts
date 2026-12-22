@@ -1,12 +1,14 @@
 import { z } from "zod";
+import { runKind } from "../../../contract/src/index";
 import { readJsonResponse, readStructuredApiError, RunStartedSchema } from "../api-schemas";
-import { appendStream, deriveRunStatus, deriveRunType, formatMsShort } from "../format";
+import { appendStream, deriveRunStatus, formatMsShort } from "../format";
 import type { ToolContext, ToolServer } from "./context";
 
 const LogsSchema = z.object({ logs: z.string(), state: z.string().optional() });
 
 const RunBaseSchema = z.object({
   id: z.number(),
+  kind: z.string().optional(),
   cron_id: z.number().nullable(),
   cron_name: z.string().nullable().optional(),
   cron_command: z.string().nullable().optional(),
@@ -197,7 +199,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "List Project Run History",
       description:
-        "Paginated list of cron runs and build runs for a project. Returns one compact line per run (id, type, status, exit code, duration, output byte counts, timestamps) — stdout/stderr bodies are NOT included to avoid blowing token budgets on large build outputs. Use moor_run_get(run_id) to fetch the stored output for a single run (cron rows store full output; build/manual rows store at most a 64 KiB tail with the original total bytes recorded separately).",
+        "Paginated list of deploy and cron runs for a project. Returns one compact line per run (id, type, status, exit code, duration, output byte counts, timestamps) — stdout/stderr bodies are NOT included to avoid blowing token budgets on large build outputs. Use moor_run_get(run_id) to fetch the stored output for a single run (cron rows store full output; deploy rows store at most a 64 KiB tail with the original total bytes recorded separately).",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         page: z
@@ -222,10 +224,10 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
       }
       const lines: string[] = [];
       lines.push(
-        `${p.name}: ${data.runs.length} run(s) on page ${page}, ${data.total} total. Use moor_run_get(run_id) for stored output (build/manual rows are tail-truncated; total bytes shown below).`,
+        `${p.name}: ${data.runs.length} run(s) on page ${page}, ${data.total} total. Use moor_run_get(run_id) for stored output (deploy rows are tail-truncated; total bytes shown below).`,
       );
       for (const r of data.runs) {
-        const type = deriveRunType(r);
+        const type = runKind(r);
         const status = deriveRunStatus(r);
         const exit = r.exit_code != null ? ` exit=${r.exit_code}` : "";
         const cmd = r.cron_command ? ` cmd="${r.cron_command}"` : "";
@@ -245,7 +247,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Get Run Detail",
       description:
-        "Fetch one cron or build run with its stdout and stderr. Output is tail-truncated (default 8 KiB per stream; max 65536) to keep responses under typical agent token limits. Use tail_bytes=0 for metadata-only.",
+        "Fetch one deploy or cron run with its stdout and stderr. Output is tail-truncated (default 8 KiB per stream; max 65536) to keep responses under typical agent token limits. Use tail_bytes=0 for metadata-only.",
       inputSchema: z.object({
         run_id: z
           .number()
@@ -271,7 +273,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
       const r = await readJsonResponse(res, path, RunDetailSchema);
       const lines: string[] = [];
-      const type = deriveRunType(r);
+      const type = runKind(r);
       const status = deriveRunStatus(r);
       const exit = r.exit_code != null ? ` exit_code=${r.exit_code}` : "";
       lines.push(
@@ -297,7 +299,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Stop or Cancel a Run",
       description:
-        "Stops an active cron run or cancels an active build/pull run (from moor_rebuild / moor_deploy). Closing the connection to the Docker build/pull endpoint aborts the daemon-side job. Cancellation is only valid during the build/pull streaming phase — once the build finishes and container start has begun, the call returns not_cancellable. Returns one of: cancelled, cancelled_cron, not_cancellable, already_finished, not_active, not_found. These are all expected outcomes, not errors — the tool throws only on unexpected server failures.",
+        "Stops an active cron run or cancels an active deploy run (from moor_rebuild / moor_deploy). Closing the connection to the Docker build/pull endpoint aborts the daemon-side job. Cancellation is only valid during the build/pull streaming phase — once the build finishes and container start has begun, the call returns not_cancellable. Returns one of: cancelled, cancelled_cron, not_cancellable, already_finished, not_active, not_found. These are all expected outcomes, not errors — the tool throws only on unexpected server failures.",
       inputSchema: z.object({
         run_id: z.number().int().positive().describe("Run ID from moor_runs"),
       }),

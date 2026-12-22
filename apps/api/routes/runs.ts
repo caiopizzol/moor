@@ -5,13 +5,30 @@ import { errorResponse } from "../http";
 
 const PAGE_SIZE = 20;
 
+const IS_DEPLOY = "r.cron_id IS NULL AND r.stdout_total_bytes IS NOT NULL";
+const RUN_KIND = `CASE WHEN ${IS_DEPLOY} THEN 'deploy' ELSE 'cron' END AS kind`;
+
 type RunStatus = "running" | "success" | "failed";
 
-type RunRow = { finished_at: string | null; exit_code: number | null };
+type RunRow = { started_at: string; finished_at: string | null; exit_code: number | null };
 
 function deriveRunStatus(row: RunRow): RunStatus {
   if (!row.finished_at) return "running";
   return row.exit_code === 0 ? "success" : "failed";
+}
+
+function isoTime(stored: string): string {
+  const sqliteUtc = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(stored);
+  return sqliteUtc ? `${stored.replace(" ", "T")}Z` : stored;
+}
+
+function presentRun(row: RunRow) {
+  return {
+    ...row,
+    started_at: isoTime(row.started_at),
+    finished_at: row.finished_at === null ? null : isoTime(row.finished_at),
+    status: deriveRunStatus(row),
+  };
 }
 
 export async function handleRuns(
@@ -28,9 +45,9 @@ export async function handleRuns(
     const includeOutput = url.searchParams.get("include_output") !== "false";
 
     const selectList = includeOutput
-      ? "r.*, c.name as cron_name, c.command as cron_command"
+      ? `r.*, ${RUN_KIND}, c.name as cron_name, c.command as cron_command`
       : `r.id, r.project_id, r.cron_id, r.started_at, r.finished_at,
-         r.exit_code, r.duration_ms,
+         r.exit_code, r.duration_ms, ${RUN_KIND},
          length(CAST(COALESCE(r.stdout, '') AS BLOB)) AS stdout_bytes,
          length(CAST(COALESCE(r.stderr, '') AS BLOB)) AS stderr_bytes,
          COALESCE(r.stdout_total_bytes, length(CAST(COALESCE(r.stdout, '') AS BLOB))) AS stdout_total_bytes,
@@ -48,7 +65,7 @@ export async function handleRuns(
       )
       .all(projectId, PAGE_SIZE, offset);
 
-    const runs = rows.map((row) => ({ ...row, status: deriveRunStatus(row) }));
+    const runs = rows.map(presentRun);
     const { total } = requireRow(
       db
         .query<{ total: number }, import("bun:sqlite").SQLQueryBindings[]>(
@@ -65,15 +82,16 @@ export async function handleRuns(
     const projectId = Number(buildMatch[1]);
     const row = db
       .query<RunRow, import("bun:sqlite").SQLQueryBindings[]>(
-        `SELECT * FROM runs
-         WHERE project_id = ? AND cron_id IS NULL
-         ORDER BY COALESCE(started_at_ms, 0) DESC, id DESC
+        `SELECT r.*, ${RUN_KIND}
+         FROM runs r
+         WHERE r.project_id = ? AND ${IS_DEPLOY}
+         ORDER BY COALESCE(r.started_at_ms, 0) DESC, r.id DESC
          LIMIT 1`,
       )
       .get(projectId);
 
     if (!row) return Response.json({ output: null });
-    return Response.json({ ...row, status: deriveRunStatus(row) });
+    return Response.json(presentRun(row));
   }
 
   const runMatch = url.pathname.match(/^\/api\/runs\/(\d+)$/);
@@ -81,7 +99,7 @@ export async function handleRuns(
     const id = Number(runMatch[1]);
     const row = db
       .query<RunRow, import("bun:sqlite").SQLQueryBindings[]>(
-        `SELECT r.*, c.name as cron_name, c.command as cron_command
+        `SELECT r.*, ${RUN_KIND}, c.name as cron_name, c.command as cron_command
          FROM runs r
          LEFT JOIN crons c ON c.id = r.cron_id
          WHERE r.id = ?`,
@@ -89,10 +107,7 @@ export async function handleRuns(
       .get(id);
 
     if (!row) return errorResponse("Not found", 404);
-    return Response.json({
-      ...row,
-      status: deriveRunStatus(row),
-    });
+    return Response.json(presentRun(row));
   }
 
   const stopMatch = url.pathname.match(/^\/api\/runs\/(\d+)\/stop$/);

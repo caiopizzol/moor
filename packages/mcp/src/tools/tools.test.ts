@@ -758,7 +758,7 @@ describe("project tools", () => {
     const inspected = await server.call("moor_run_get", { run_id: 42 });
 
     expect(toolText(accepted)).toContain("Deployment accepted as run 42");
-    expect(toolText(inspected)).toContain("build_or_manual success");
+    expect(toolText(inspected)).toContain("deploy success");
     expect(toolText(inspected)).toContain("container started");
     expect(api.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "POST /api/deploy",
@@ -965,9 +965,9 @@ describe("run and log tools", () => {
 
     expect(toolText(result)).toBe(
       [
-        "app: 2 run(s) on page 2, 22 total. Use moor_run_get(run_id) for stored output (build/manual rows are tail-truncated; total bytes shown below).",
+        "app: 2 run(s) on page 2, 22 total. Use moor_run_get(run_id) for stored output (deploy rows are tail-truncated; total bytes shown below).",
         'id=55 cron(nightly) running dur=\u2014 stdout=4096B stderr=0B started=2026-07-06T12:00:00Z cmd="bun run job"',
-        "id=54 build_or_manual failed exit=1 dur=1m5s stdout=4B stderr=9B started=2026-07-06T11:00:00Z",
+        "id=54 deploy failed exit=1 dur=1m5s stdout=4B stderr=9B started=2026-07-06T11:00:00Z",
       ].join("\n"),
     );
   });
@@ -994,12 +994,34 @@ describe("run and log tools", () => {
     const result = await server.call("moor_run_get", { run_id: 55, tail_bytes: 4 });
     const text = toolText(result);
 
-    expect(text).toContain("run_id=55 build_or_manual success exit_code=0 duration=3s");
+    expect(text).toContain("run_id=55 deploy success exit_code=0 duration=3s");
     expect(text).toContain("started_at: 2026-07-06T12:00:00Z");
     expect(text).toContain(
       "stdout (showing last 4 chars of 10 stored bytes; 20 total bytes seen):\n6789",
     );
     expect(text).toContain("stderr:\nabc");
+  });
+
+  test("moor_run_get does not call a deleted cron's run a deployment", async () => {
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
+    api.on("GET", "/api/runs/56", () =>
+      json({
+        id: 56,
+        kind: "cron",
+        cron_id: null,
+        cron_name: null,
+        started_at: "2026-07-06T12:00:00Z",
+        finished_at: "2026-07-06T12:00:03Z",
+        exit_code: 0,
+        duration_ms: 3000,
+        stdout: "",
+        stderr: "",
+      }),
+    );
+
+    const result = await server.call("moor_run_get", { run_id: 56 });
+
+    expect(toolText(result)).toContain("run_id=56 cron success");
   });
 });
 
@@ -1649,7 +1671,7 @@ describe("credential tools", () => {
     });
     const inspected = await server.call("moor_run_get", { run_id: 42 });
     expect(toolText(accepted)).toContain("Deployment accepted as run 42");
-    expect(toolText(inspected)).toContain("build_or_manual success");
+    expect(toolText(inspected)).toContain("deploy success");
     expect(toolText(inspected)).toContain("private image built");
   });
 
