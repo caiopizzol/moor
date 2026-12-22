@@ -582,6 +582,39 @@ describe("project tools", () => {
     ]);
   });
 
+  test("moor_deploy saves and clears settings without running", async () => {
+    const { api, server, setSse } = createHarness(projectRegistrar);
+    setSse({
+      logs: "",
+      deploy: {
+        action: "updated",
+        project_id: 7,
+        project_name: "app",
+        env_keys: [],
+        run: false,
+        env_changes_pending_restart: false,
+      },
+    });
+    api.on("POST", "/api/deploy", () => new Response("event: deploy\n"));
+    const input = {
+      name: "app",
+      domain: "",
+      memory_limit_mb: null,
+      cpus: null,
+      source_credential_id: null,
+      command: null,
+      entrypoint: [],
+      run: false,
+      update_existing: true,
+    };
+
+    const result = await server.call("moor_deploy", input);
+
+    expect(api.calls).toEqual([{ method: "POST", path: "/api/deploy", body: input }]);
+    expect(toolText(result)).toBe("Updated project app (id=7).");
+    expect(structuredContent(result)).toMatchObject({ action: "updated", run: false });
+  });
+
   test("moor_deploy preserves structured run failures from the API stream", async () => {
     const { api, server, setSse } = createHarness(projectRegistrar);
     setSse({

@@ -149,7 +149,11 @@ describe("POST /api/deploy", () => {
       update_existing: true,
       run: false,
     });
-    expect(await toGithub.json()).toMatchObject({ ready: true, action: "update" });
+    expect(await toGithub.json()).toMatchObject({
+      ready: true,
+      action: "update",
+      next_action: "Call moor_deploy with update_existing=true and run=false.",
+    });
 
     db.query("UPDATE projects SET github_url = ?, docker_image = NULL WHERE name = 'app'").run(
       "https://github.com/acme/app",
@@ -595,6 +599,45 @@ describe("POST /api/deploy", () => {
     } finally {
       active.finalize(0);
     }
+  });
+
+  test("clears saved settings without a run and leaves omitted ones", async () => {
+    db.query(
+      "INSERT INTO source_credentials (id, hostname, label, username, secret) VALUES (42, 'github.com', 'work', 'user', 'secret')",
+    ).run();
+    db.query(
+      `INSERT INTO projects (name, github_url, branch, memory_limit_mb, cpus, source_credential_id, command, entrypoint)
+       VALUES ('app', 'https://github.com/acme/app', 'dev', 256, 0.5, 42, '["serve"]', '["node"]')`,
+    ).run();
+
+    const response = await call({
+      name: "app",
+      memory_limit_mb: null,
+      cpus: null,
+      source_credential_id: null,
+      command: [],
+      entrypoint: null,
+      run: false,
+      update_existing: true,
+    });
+
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(
+      db
+        .query(
+          "SELECT github_url, branch, memory_limit_mb, cpus, source_credential_id, command, entrypoint FROM projects",
+        )
+        .get(),
+    ).toEqual({
+      github_url: "https://github.com/acme/app",
+      branch: "dev",
+      memory_limit_mb: null,
+      cpus: null,
+      source_credential_id: null,
+      command: null,
+      entrypoint: null,
+    });
   });
 
   test("rejects drain before creating or updating configuration", async () => {

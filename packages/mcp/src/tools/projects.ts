@@ -207,7 +207,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
     {
       title: "Deploy Project",
       description:
-        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Returns metadata and a stable run_id in structuredContent, with build output as text. Use moor_run_get(run_id) to poll or inspect the deployment. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
+        "Create-or-update a project end to end: metadata, env vars (merged into existing), and an optional build/run. Default fails if the project already exists; pass update_existing: true to upsert. To save settings without building or touching the container, pass run: false. Omitted fields keep their saved values. When run: true (default), waits for the full Docker build/pull and start, which can take minutes for large images. Returns metadata and a stable run_id in structuredContent, with build output as text. Use moor_run_get(run_id) to poll or inspect the deployment. Errors are tagged by the failing step ([create], [update], [set_env], or [run]) and do not roll back earlier steps.",
       inputSchema: z.object({
         name: z
           .string()
@@ -215,7 +215,9 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
             /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/,
             "name must start alphanumeric; allowed chars: a-z A-Z 0-9 _ -",
           )
-          .describe("Project name (also the container suffix: moor-<name>)"),
+          .describe(
+            "Project name, not its ID (also the container suffix: moor-<name>). Rename projects in the dashboard.",
+          ),
         github_url: z
           .string()
           .optional()
@@ -238,7 +240,10 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .string()
           .optional()
           .describe("Dockerfile path in the repo (API default: Dockerfile)"),
-        domain: z.string().optional().describe("Public domain to route via Caddy"),
+        domain: z
+          .string()
+          .optional()
+          .describe("Public domain to route via Caddy. Pass an empty string to remove it."),
         domain_port: z
           .number()
           .int()
@@ -340,7 +345,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .optional()
           .default(true)
           .describe(
-            "Build/pull and start after create/update. Default true. Setting false leaves the container untouched; if envs changed while the container is running, the change will not apply until the next run/restart.",
+            "Build/pull and start after create/update. Default true. Setting false saves the settings and leaves the container untouched: domain changes apply right away, a new source, branch, or Dockerfile applies on moor_rebuild, and other changes apply on moor_restart. If a deployment is running for the project, the save waits for it to finish; if this call times out meanwhile, the save still applies.",
           ),
         wait: z
           .boolean()
@@ -353,7 +358,9 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .boolean()
           .optional()
           .default(false)
-          .describe("Allow updating a project that already exists. Default false (create-only)."),
+          .describe(
+            "Allow updating a project that already exists. Default false (create-only). A name that matches no project still creates one.",
+          ),
       }),
     },
     async (input) => {
