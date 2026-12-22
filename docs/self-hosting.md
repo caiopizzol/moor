@@ -220,7 +220,7 @@ MCP equivalents: `moor_source_credentials_list`, `moor_source_credential_get`, `
 
 ### Canonical agent recipe
 
-The build path is strict about explicit intent: a project row with `source_credential_id` unset means **anonymous clone, no credentials table lookup**. There is no auto-attach. To deploy a private repo, pass the credential id to `moor_deploy` or pin it on the project row. Without one, preflight and deploy stop before changing anything and name the saved credential to use, or list the candidates when several match the host.
+The build path is strict about explicit intent: a project row with `source_credential_id` unset means **anonymous clone, no credentials table lookup**. There is no auto-attach. To deploy a private repo, pass the credential id to `moor_deploy` or pin it on the project row. Without one, a deploy that will run stops before changing the project, and so does its preflight. Both name the saved credential to use, or list the candidates when several match the host. With `run: false`, this check waits until the project runs.
 
 ```
 1. moor_source_credential_check({ github_url: "https://github.com/acme/api" })

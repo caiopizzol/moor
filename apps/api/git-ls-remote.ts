@@ -39,6 +39,7 @@ export type ParsedLsRemote =
 
 function refsNamed(ref: string): string[] {
   const name = ref.replace(/^refs\/heads\//, "");
+  if (name.startsWith("refs/")) return [name];
   return [`refs/heads/${name}`, `refs/tags/${name}`, `refs/${name}`];
 }
 

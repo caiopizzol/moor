@@ -75,6 +75,16 @@ describe("parseLsRemoteOutput - success", () => {
   });
 });
 
+test("a fully qualified ref matches only that ref", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const run = { exitCode: 0, stdout: `${sha}\trefs/heads/dev\n`, stderr: "", timedOut: false };
+  const parse = (ref: string) => parseLsRemoteOutput(run, { ref, hasCredential: false });
+
+  expect(parse("refs/heads/refs/heads/dev")).toMatchObject({ ok: true, ref_sha: sha });
+  expect(parse("refs/heads/refs/heads/gone")).toEqual({ ok: false, code: "branch_not_found" });
+  expect(parse("refs/heads/refs/tags/dev")).toEqual({ ok: false, code: "branch_not_found" });
+});
+
 describe("parseLsRemoteOutput - errors", () => {
   test("timeout → network_unreachable", () => {
     const out = parseLsRemoteOutput(run({ exitCode: null, timedOut: true }), {

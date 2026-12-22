@@ -275,7 +275,7 @@ export async function checkRepository(
 
 function listedRef(branch: string | undefined): string | undefined {
   const ref = branch?.split(":")[0];
-  return !ref || /^(HEAD$|refs\/|[0-9a-f]{40}$)/.test(ref) ? undefined : ref;
+  return !ref || /^(HEAD|[0-9a-f]{40}|[0-9a-f]{64})$/.test(ref) ? undefined : ref;
 }
 
 function repositoryBlocker(result: CheckResult): DeployPreflightBlocker | null {

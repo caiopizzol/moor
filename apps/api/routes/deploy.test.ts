@@ -339,20 +339,28 @@ describe("POST /api/deploy", () => {
     expect(db.query("SELECT id FROM projects").get()).toBeNull();
   });
 
-  test("a new project uses the repository's default branch unless one is given", async () => {
+  test("a new project builds the repository's default branch unless one is given", async () => {
     const requested: Array<string | undefined> = [];
+    const built: string[] = [];
     const overrides: Parameters<typeof handleDeploy>[2] = {
       checkSource: async ({ branch }) => {
         requested.push(branch);
         return { ok: true, reachable: true, default_branch: "master" };
       },
-      runProject: async () => ({ kind: "json", body: { message: "Container started" } }),
+      runProject: (project, input) =>
+        deployProject(project, input, {
+          ...realDeployDeps({}),
+          buildImageStreaming: async (_url, branch) => {
+            built.push(branch);
+          },
+        }),
     };
     const github_url = "https://github.com/acme/app";
-    await call({ name: "implicit", github_url }, overrides);
-    await call({ name: "explicit", github_url, branch: "dev" }, overrides);
-    await call({ name: "explicit", update_existing: true }, overrides);
+    await responseText(await call({ name: "implicit", github_url }, overrides));
+    await responseText(await call({ name: "explicit", github_url, branch: "dev" }, overrides));
+    await responseText(await call({ name: "explicit", update_existing: true }, overrides));
 
+    expect(built).toEqual(["master", "dev", "dev"]);
     expect(requested).toEqual([undefined, "dev", "dev"]);
     expect(db.query("SELECT name, branch FROM projects ORDER BY name").all()).toEqual([
       { name: "explicit", branch: "dev" },
