@@ -98,7 +98,7 @@ Use finite JSON mode when an agent needs recent container output and its state:
 moor logs api -n 100 --json
 ```
 
-Success prints the API response as one JSON document with `logs`, `lastTimestamp`, and `state` (`ok`, `exited`, `no_container`, or `missing`). Failures print structured JSON to stderr and exit nonzero. Exact project names take precedence over numeric IDs, matching `moor project get`.
+Success prints the API response as one JSON document with `logs`, `lastTimestamp`, and `state` (`ok`, `restarting`, `exited`, `no_container`, or `missing`). Failures print structured JSON to stderr and exit nonzero. Exact project names take precedence over numeric IDs, matching `moor project get`.
 
 `--json` cannot be combined with `--follow` yet. Use `moor logs api --follow` for the existing human-readable polling mode; a later streaming slice will define JSONL follow events.
 
