@@ -100,7 +100,7 @@ describe("#78 buildUnsafeReasons", () => {
     });
     expect(reasons.length).toBe(1);
     expect(reasons[0]).toContain("no recent DB backup");
-    expect(reasons[0]).toContain("moor_db_backup");
+    expect(reasons[0]).toContain("moor server backup");
     expect(reasons[0]).toContain("MOOR_DB_BACKUP_INTERVAL_HOURS");
     expect(reasons[0]).toContain("#90");
   });

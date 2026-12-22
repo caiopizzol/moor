@@ -46,7 +46,7 @@ export function drainResponseBody(state: DrainState): {
     error: "moor is draining",
     reason: state.reason,
     expires_at: state.expires_at,
-    hint: "use moor_drain_disable to re-enable",
+    hint: "run moor server drain disable to re-enable",
   };
 }
 

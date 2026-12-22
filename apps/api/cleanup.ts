@@ -75,7 +75,8 @@ export function validateExecuteCandidates(input: unknown):
   if (input.length === 0) {
     return {
       ok: false,
-      error: "candidates must not be empty — call moor_cleanup_plan first, then pass the result",
+      error:
+        "candidates must not be empty — run moor server cleanup plan first, then pass the candidates you keep to moor server cleanup execute",
     };
   }
   const out: ExecuteCandidate[] = [];

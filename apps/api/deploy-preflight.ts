@@ -197,7 +197,7 @@ export function createDeployPreflightPlan(
     blockers,
     next_action:
       blockers[0]?.message ??
-      `Call moor_deploy with update_existing=${existing ? "true" : "false"}${shouldRun ? "" : " and run=false"}.`,
+      `Run moor project deploy ${name}${existing ? " --update-existing" : ""}${shouldRun ? "" : " --no-run"} with the same options.`,
   };
 }
 

@@ -98,7 +98,7 @@ describe("#79 drainResponseBody (pure)", () => {
     expect(body.error).toBe("moor is draining");
     expect(body.reason).toBe("upgrading to 0.34");
     expect(body.expires_at).toBe("2030-01-01T00:00:00Z");
-    expect(body.hint).toContain("moor_drain_disable");
+    expect(body.hint).toContain("moor server drain disable");
   });
 });
 
@@ -233,7 +233,7 @@ describe("#79 requireNotDraining guard", () => {
     expect(body.error).toBe("moor is draining");
     expect(body.reason).toBe("upgrading to 0.34");
     expect(body.expires_at).not.toBeNull();
-    expect(body.hint).toContain("moor_drain_disable");
+    expect(body.hint).toContain("moor server drain disable");
   });
 
   test("draining but past TTL → null (lazy clear happens on read)", () => {

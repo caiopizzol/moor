@@ -230,7 +230,7 @@ describe("update-apply: unsafe reason categories (default-deny contract)", () =>
 
   test("every backup reason is accepted", async () => {
     for (const reason of [
-      "no recent DB backup (run moor_db_backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
+      "no recent DB backup (run moor server backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
       "last backup 73h ago (older than 24h)",
     ]) {
       reset();
