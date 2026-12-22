@@ -69,3 +69,16 @@ test("valid drain requests retain defaults and TTL clamping", async () => {
     expect(Date.parse(state.expires_at) - Date.parse(state.started_at)).toBe(expected * 60000);
   }
 });
+
+test("drain accepts and ignores the clear_after_version field older clients send", async () => {
+  const response = await enable(JSON.stringify({ reason: "old", clear_after_version: "0.60.1" }));
+  expect(response.status).toBe(200);
+  const { state } = z
+    .object({ state: z.record(z.string(), z.unknown()) })
+    .parse(await response.json());
+  expect(state).toMatchObject({ enabled: true, reason: "old" });
+  expect(state).not.toHaveProperty("clear_after_version");
+  expect(db.query("SELECT clear_after_version FROM drain_state").all()).toEqual([
+    { clear_after_version: null },
+  ]);
+});

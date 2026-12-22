@@ -143,6 +143,18 @@ describe("#79 enable/disable/get round-trip", () => {
     expect(row.enabled).toBe(0);
   });
 
+  test("a clear_after_version saved by Moor 0.60.1 does not outlive the next drain change", () => {
+    for (const change of [() => enableDrain({ reason: "new" }), disableDrain]) {
+      db.query(
+        "INSERT OR REPLACE INTO drain_state (id, enabled, clear_after_version) VALUES (1, 1, '0.60.1')",
+      ).run();
+      change();
+      expect(db.query("SELECT clear_after_version FROM drain_state").all()).toEqual([
+        { clear_after_version: null },
+      ]);
+    }
+  });
+
   test("a new database still accepts the drain writes of Moor 0.60.1", () => {
     db.query("DELETE FROM drain_state").run();
     db.query(

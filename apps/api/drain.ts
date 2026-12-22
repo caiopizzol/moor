@@ -84,27 +84,14 @@ export function enableDrain(input: { reason?: string; ttl_minutes?: number }): D
   const now = new Date();
   const expiresAt = new Date(now.getTime() + ttlMin * 60_000);
   db.query(
-    `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at)
-     VALUES (1, 1, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET
-       enabled = 1,
-       reason = excluded.reason,
-       started_at = excluded.started_at,
-       expires_at = excluded.expires_at`,
+    `INSERT OR REPLACE INTO drain_state (id, enabled, reason, started_at, expires_at)
+     VALUES (1, 1, ?, ?, ?)`,
   ).run(input.reason ?? null, now.toISOString(), expiresAt.toISOString());
   return getDrainState();
 }
 
 export function disableDrain(): void {
-  db.query(
-    `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at)
-     VALUES (1, 0, NULL, NULL, NULL)
-     ON CONFLICT(id) DO UPDATE SET
-       enabled = 0,
-       reason = NULL,
-       started_at = NULL,
-       expires_at = NULL`,
-  ).run();
+  db.query("INSERT OR REPLACE INTO drain_state (id, enabled) VALUES (1, 0)").run();
 }
 
 export function requireNotDraining(): Response | null {
