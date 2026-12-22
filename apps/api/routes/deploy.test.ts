@@ -1104,4 +1104,78 @@ describe("POST /api/deploy", () => {
         '[volumes] conflict adding data: existing target "/data" differs from requested "/other". Keep the existing target or omit this volume from moor project deploy. To move the mount and keep its data, run moor volume remove app data, then deploy again with --volume data:/other.',
     });
   });
+
+  test("a volume listed twice is added once", async () => {
+    const response = await call({
+      name: "app",
+      docker_image: "nginx:alpine",
+      volumes: [
+        { name: "data", target: "/data" },
+        { name: "data", target: "/data" },
+      ],
+      run: false,
+    });
+
+    expect(response.status).toBe(200);
+    expect(db.query("SELECT name, target FROM project_volumes").all()).toEqual([
+      { name: "data", target: "/data" },
+    ]);
+  });
+
+  test("a volume conflict leaves an existing project as it was", async () => {
+    await call({
+      name: "app",
+      docker_image: "nginx:alpine",
+      memory_limit_mb: 256,
+      env: { MODE: "old" },
+      volumes: [{ name: "data", target: "/data" }],
+      run: false,
+    });
+    const saved = () => ({
+      project: db.query("SELECT * FROM projects WHERE name = 'app'").get(),
+      volumes: db.query("SELECT * FROM project_volumes").all(),
+      env: db.query("SELECT key, value FROM env_vars").all(),
+    });
+    const before = saved();
+
+    for (const volumes of [
+      [{ name: "data", target: "/other" }],
+      [{ name: "other", target: "/data" }],
+      [
+        { name: "cache", target: "/cache" },
+        { name: "data", target: "/other" },
+      ],
+    ]) {
+      const conflict = await call({
+        name: "app",
+        docker_image: "nginx:1",
+        memory_limit_mb: 512,
+        env: { MODE: "new" },
+        volumes,
+        run: false,
+        update_existing: true,
+      });
+      expect(conflict.status).toBe(409);
+      expect(saved()).toEqual(before);
+    }
+  });
+
+  test("a volume conflict does not leave a new project behind", async () => {
+    await call({
+      name: "a",
+      docker_image: "nginx:alpine",
+      volumes: [{ name: "b-c", target: "/data" }],
+      run: false,
+    });
+
+    const conflict = await call({
+      name: "a-b",
+      docker_image: "nginx:alpine",
+      volumes: [{ name: "c", target: "/data" }],
+      run: false,
+    });
+
+    expect(conflict.status).toBe(409);
+    expect(db.query("SELECT name FROM projects ORDER BY name").all()).toEqual([{ name: "a" }]);
+  });
 });

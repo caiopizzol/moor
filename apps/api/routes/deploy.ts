@@ -27,7 +27,12 @@ import { requireNotDraining } from "../drain";
 import { performCheck } from "../source-check";
 import { errorResponse, readJsonObject, responseErrorMessage } from "../http";
 import { validateCpus, validateMemoryLimitMb } from "../resource-limits";
-import { validateVolumeName, validateVolumeTarget } from "../volumes";
+import {
+  buildDockerName,
+  validateDockerName,
+  validateVolumeName,
+  validateVolumeTarget,
+} from "../volumes";
 import { listProjectEnvs, replaceProjectEnvs } from "./envs";
 import { setProjectFile } from "./files";
 import { createProject, updateProject } from "./projects";
@@ -179,6 +184,14 @@ export async function handleDeploy(
       }
     }
 
+    const newVolumes = new Map<string, VolumeInput>();
+    for (const volume of input.volumes ?? []) {
+      const check = checkVolume(input.name, existing?.id, volume);
+      if (check === "exists") continue;
+      if (check !== "new") return check;
+      newVolumes.set(volume.name, volume);
+    }
+
     let projectId: number;
     let projectName: string;
     let action: DeploySummary["action"];
@@ -212,28 +225,12 @@ export async function handleDeploy(
       releaseIdLock = await acquireProjectLifecycleLock(projectId);
     }
 
-    for (const volume of input.volumes ?? []) {
+    for (const volume of newVolumes.values()) {
       const response = addProjectVolume({ id: projectId, name: projectName }, volume);
-      if (response.ok) continue;
-      const message = await responseErrorMessage(response);
-      if (response.status !== 409) {
-        return errorResponse(`[volumes] failed to add ${volume.name}: ${message}`, response.status);
-      }
-      const match = db
-        .query<{ target: string }, import("bun:sqlite").SQLQueryBindings[]>(
-          "SELECT target FROM project_volumes WHERE project_id = ? AND name = ?",
-        )
-        .get(projectId, volume.name);
-      if (!match) {
+      if (!response.ok) {
         return errorResponse(
-          `[volumes] conflict adding ${volume.name}: ${message} (no existing volume by that name; check for target collision)`,
-          409,
-        );
-      }
-      if (match.target !== volume.target) {
-        return errorResponse(
-          `[volumes] conflict adding ${volume.name}: existing target "${match.target}" differs from requested "${volume.target}". Keep the existing target or omit this volume from moor project deploy. To move the mount and keep its data, run moor volume remove ${projectName} ${volume.name}, then deploy again with --volume ${volume.name}:${volume.target}.`,
-          409,
+          `[volumes] failed to add ${volume.name}: ${await responseErrorMessage(response)}`,
+          response.status,
         );
       }
     }
@@ -435,6 +432,47 @@ function validateDeployInput(input: Record<string, unknown>): string | null {
 
 function isDeployRequest(input: Record<string, unknown>): input is DeployRequest {
   return validateDeployInput(input) === null;
+}
+
+type VolumeInput = NonNullable<DeployRequest["volumes"]>[number];
+
+function checkVolume(
+  projectName: string,
+  projectId: number | undefined,
+  volume: VolumeInput,
+): "new" | "exists" | Response {
+  const dockerName = buildDockerName(projectName, volume.name);
+  const nameError = validateDockerName(dockerName);
+  if (nameError) return errorResponse(`[volumes] failed to add ${volume.name}: ${nameError}`, 400);
+  const conflict = (message: string) =>
+    errorResponse(`[volumes] conflict adding ${volume.name}: ${message}`, 409);
+
+  const saved = db
+    .query<
+      { project_id: number; name: string; target: string; docker_name: string },
+      import("bun:sqlite").SQLQueryBindings[]
+    >(
+      "SELECT project_id, name, target, docker_name FROM project_volumes WHERE project_id = ? OR docker_name = ?",
+    )
+    .all(projectId ?? -1, dockerName);
+  const own = saved.filter((row) => row.project_id === projectId);
+  const sameName = own.find((row) => row.name === volume.name);
+  if (sameName?.target === volume.target) return "exists";
+  if (sameName) {
+    return conflict(
+      `existing target "${sameName.target}" differs from requested "${volume.target}". Keep the existing target or omit this volume from moor project deploy. To move the mount and keep its data, run moor volume remove ${projectName} ${volume.name}, then deploy again with --volume ${volume.name}:${volume.target}.`,
+    );
+  }
+  const sameTarget = own.find((row) => row.target === volume.target);
+  if (sameTarget) {
+    return conflict(`volume "${sameTarget.name}" is already mounted at "${volume.target}".`);
+  }
+  if (saved.some((row) => row.docker_name === dockerName)) {
+    return conflict(
+      `a Docker volume named "${dockerName}" already exists for another project. Use a different volume name.`,
+    );
+  }
+  return "new";
 }
 
 function projectMetadata(input: DeployRequest): UpdateProjectRequest {
