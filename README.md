@@ -58,7 +58,7 @@ bunx @moor-sh/cli status
 
 On the server itself, no tunnel is needed: use `http://127.0.0.1:3000`. CLI logins last 30 days. Existing `MOOR_URL` and `MOOR_API_KEY` pairs remain supported for automation.
 
-For an agent, install the [`use-moor` skill](skills/use-moor/SKILL.md), or tell it to start with `moor --help`.
+For an AI agent, install the CLI globally so `moor` is on its PATH, and log in yourself. Then add the [`use-moor` skill](skills/use-moor/SKILL.md) to the agent's skills, or tell it to start with `moor --help`.
 
 ## Development
 
