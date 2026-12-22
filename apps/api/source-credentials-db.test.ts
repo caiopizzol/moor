@@ -56,15 +56,6 @@ describe("source_credentials DB layer", () => {
       expect(meta.hostname).toBe("github.com");
     });
 
-    test("rejects empty/whitespace fields", () => {
-      const base = { hostname: "github.com", label: "x", username: "u", secret: "ghp_x" };
-      expect(() => createCredential({ ...base, hostname: "" })).toThrow(/hostname/);
-      expect(() => createCredential({ ...base, hostname: "   " })).toThrow(/hostname/);
-      expect(() => createCredential({ ...base, label: "" })).toThrow(/label/);
-      expect(() => createCredential({ ...base, username: "" })).toThrow(/username/);
-      expect(() => createCredential({ ...base, secret: "  " })).toThrow(/secret/);
-    });
-
     test("label is trimmed at create so ' work ' and 'work' resolve to the same identity", () => {
       const first = createCredential({
         hostname: "github.com",
@@ -229,18 +220,6 @@ describe("source_credentials DB layer", () => {
       });
       const result = updateCredential(initial.id, {});
       expect(result?.updated_at).toBe(initial.updated_at);
-    });
-
-    test("rejects empty-string patches when provided", () => {
-      const initial = createCredential({
-        hostname: "github.com",
-        label: "x",
-        username: "u",
-        secret: "ghp_a",
-      });
-      expect(() => updateCredential(initial.id, { username: "" })).toThrow(/username/);
-      expect(() => updateCredential(initial.id, { label: "  " })).toThrow(/label/);
-      expect(() => updateCredential(initial.id, { secret: "" })).toThrow(/secret/);
     });
 
     test("returns null for missing id", () => {

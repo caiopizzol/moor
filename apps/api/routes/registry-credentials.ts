@@ -5,9 +5,9 @@ import {
   deleteCredential,
   getCredentialById,
   listCredentials,
-  normalizeHostname,
   updateCredential,
 } from "../registry-credentials-db";
+import { normalizeHostname } from "../source-auth";
 
 const COLLECTION = /^\/api\/server\/registry-credentials\/?$/;
 const ITEM = /^\/api\/server\/registry-credentials\/(\d+)$/;

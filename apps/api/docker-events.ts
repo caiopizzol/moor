@@ -56,7 +56,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function ingestDockerEvent(raw: unknown): boolean {
   const ev = normalizeDockerEvent(raw);
   if (!ev) return false;
-  const projectId = resolveProjectId(ev.containerId, ev.attributes);
+  const projectId = resolveProjectId(ev.attributes);
 
   if (projectId === null) return false;
   return appendProjectEvent({

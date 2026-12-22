@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { buildPullAuthHeaders, buildXRegistryAuth, deriveSecretKind } from "./registry-auth";
+import { buildPullAuthHeaders, buildXRegistryAuth } from "./registry-auth";
 
 const RegistryAuthPayload = z.strictObject({
   username: z.string(),
@@ -82,21 +82,5 @@ describe("buildPullAuthHeaders", () => {
     );
     const decoded = decodeHeader(headers["X-Registry-Auth"]);
     expect(decoded.serveraddress).toBe("localhost:5050");
-  });
-});
-
-describe("deriveSecretKind", () => {
-  test("ghp_ prefix yields github_classic_pat", () => {
-    expect(deriveSecretKind("ghp_abc123def456")).toBe("github_classic_pat");
-  });
-
-  test("github_pat_ prefix yields github_fine_grained_pat", () => {
-    expect(deriveSecretKind("github_pat_11ABCDEFG_xyz")).toBe("github_fine_grained_pat");
-  });
-
-  test("unknown prefix yields unknown (no guessing for arbitrary passwords)", () => {
-    expect(deriveSecretKind("hunter2")).toBe("unknown");
-    expect(deriveSecretKind("dckr_pat_ABCDEFG")).toBe("unknown");
-    expect(deriveSecretKind("")).toBe("unknown");
   });
 });

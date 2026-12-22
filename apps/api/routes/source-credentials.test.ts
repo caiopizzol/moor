@@ -126,6 +126,26 @@ describe("/api/server/source-credentials", () => {
       expect(body.error).toMatch(/username/);
     });
 
+    test("rejects empty or whitespace-only fields without storing anything", async () => {
+      const base = { hostname: "github.com", label: "x", username: "u", secret: "ghp_x" };
+      const cases = [
+        ["hostname", ""],
+        ["hostname", "   "],
+        ["label", ""],
+        ["username", ""],
+        ["secret", "  "],
+      ] as const;
+      for (const [field, value] of cases) {
+        const res = await call("POST", "/api/server/source-credentials", {
+          ...base,
+          [field]: value,
+        });
+        expect(res.status).toBe(400);
+        expect(ErrorBody.parse(await res.json()).error).toContain(field);
+      }
+      expect(db.query("SELECT id FROM source_credentials").all()).toEqual([]);
+    });
+
     test("two github.com credentials with different labels coexist", async () => {
       const r1 = await call("POST", "/api/server/source-credentials", {
         hostname: "github.com",
@@ -294,6 +314,18 @@ describe("/api/server/source-credentials", () => {
       expect(body.label).toBe("renamed");
       expect(body.username).toBe("bob");
       expect(body.expires_at).toBe("2026-12-31");
+    });
+
+    test("rejects empty or whitespace-only patch values without changing the credential", async () => {
+      const id = await createOne();
+      for (const patch of [{ username: "" }, { label: "  " }, { secret: "" }]) {
+        const res = await call("PUT", `/api/server/source-credentials/${id}`, patch);
+        expect(res.status).toBe(400);
+        expect(ErrorBody.parse(await res.json()).error).toContain(Object.keys(patch).join());
+      }
+      expect(
+        db.query("SELECT label, username, secret FROM source_credentials WHERE id = ?").get(id),
+      ).toEqual({ label: "x", username: "u", secret: "ghp_old" });
     });
 
     test("missing id → 404", async () => {

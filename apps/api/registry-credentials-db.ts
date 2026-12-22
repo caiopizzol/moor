@@ -1,5 +1,5 @@
 import db, { requireRow } from "./db";
-import { deriveSecretKind, type SecretKind } from "./registry-auth";
+import { deriveSecretKind, normalizeHostname, type SecretKind } from "./source-auth";
 
 export type StoredCredential = {
   hostname: string;
@@ -24,26 +24,6 @@ type RowWithSecret = {
   created_at: string;
   updated_at: string;
 };
-
-export function normalizeHostname(host: string): string {
-  return host.trim().toLowerCase();
-}
-
-function validateCredentialInput(input: {
-  hostname?: string;
-  username?: string;
-  secret?: string;
-}): void {
-  if (input.hostname !== undefined && normalizeHostname(input.hostname) === "") {
-    throw new Error("hostname is required and must not be empty");
-  }
-  if (input.username !== undefined && input.username.trim() === "") {
-    throw new Error("username is required and must not be empty");
-  }
-  if (input.secret !== undefined && input.secret.trim() === "") {
-    throw new Error("secret is required and must not be empty");
-  }
-}
 
 function toMetadata(row: RowWithSecret): CredentialMetadata {
   return {
@@ -88,7 +68,6 @@ export function createCredential(input: {
   username: string;
   secret: string;
 }): CredentialMetadata {
-  validateCredentialInput(input);
   const row = requireRow(
     db
       .query<RowWithSecret, import("bun:sqlite").SQLQueryBindings[]>(
@@ -105,7 +84,6 @@ export function updateCredential(
   id: number,
   patch: { username?: string; secret?: string },
 ): CredentialMetadata | null {
-  validateCredentialInput(patch);
   const sets: string[] = [];
   const params: (string | number)[] = [];
   if (patch.username !== undefined) {

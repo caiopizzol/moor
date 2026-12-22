@@ -15,7 +15,6 @@ const { insertAuditInProgress, sweepStaleInProgress, STALE_IN_PROGRESS_MS } =
 const {
   MARKER_PREFIX,
   MARKER_SUFFIX,
-  _setPollRunningForTest,
   ingestAllMarkers,
   ingestMarker,
   listMarkerFiles,
@@ -48,7 +47,6 @@ function resetAll() {
   db.query("DELETE FROM update_audit").run();
   clearMarkerDir();
   disableDrain();
-  _setPollRunningForTest(false);
 }
 
 describe("#80 PR #2 parseMarkerFilename", () => {
@@ -363,7 +361,7 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     expect(readdirSync(markerDir).some((n) => n === "moor.db.backup-12345")).toBe(true);
   });
 
-  test("runScheduledIngest is single-flight — returns [] if previous still running", async () => {
+  test("runScheduledIngest ingests pending markers", () => {
     const auditId = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -371,16 +369,9 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     });
     writeMarker(auditId, { audit_id: auditId, state: "success" });
 
-    _setPollRunningForTest(true);
-    const results = await runScheduledIngest(markerDir);
-    expect(results).toEqual([]);
-
-    expect(listMarkerFiles(markerDir).length).toBe(1);
-
-    _setPollRunningForTest(false);
-    const results2 = await runScheduledIngest(markerDir);
-    expect(results2.length).toBe(1);
-    expect(results2[0]).toMatchObject({ kind: "ingested" });
+    const results = runScheduledIngest(markerDir);
+    expect(results.length).toBe(1);
+    expect(results[0]).toMatchObject({ kind: "ingested" });
   });
 });
 

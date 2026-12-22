@@ -10,7 +10,6 @@ const {
   createCredential,
   updateCredential,
   deleteCredential,
-  normalizeHostname,
 } = await import("./registry-credentials-db");
 
 describe("registry_credentials DB layer", () => {
@@ -154,44 +153,5 @@ describe("registry_credentials DB layer", () => {
     expect(deleteCredential(meta.id)).toBe(true);
     expect(getCredentialByHostname("ghcr.io")).toBeNull();
     expect(deleteCredential(meta.id)).toBe(false);
-  });
-
-  test("normalizeHostname lowercases and trims", () => {
-    expect(normalizeHostname("GHCR.IO")).toBe("ghcr.io");
-    expect(normalizeHostname("  ghcr.io  ")).toBe("ghcr.io");
-    expect(normalizeHostname("localhost:5000")).toBe("localhost:5000");
-  });
-
-  test("createCredential rejects empty / whitespace-only fields", () => {
-    expect(() => createCredential({ hostname: "", username: "alice", secret: "ghp_a" })).toThrow(
-      /hostname/,
-    );
-    expect(() => createCredential({ hostname: "   ", username: "alice", secret: "ghp_a" })).toThrow(
-      /hostname/,
-    );
-    expect(() => createCredential({ hostname: "ghcr.io", username: "", secret: "ghp_a" })).toThrow(
-      /username/,
-    );
-    expect(() =>
-      createCredential({ hostname: "ghcr.io", username: "  ", secret: "ghp_a" }),
-    ).toThrow(/username/);
-    expect(() => createCredential({ hostname: "ghcr.io", username: "alice", secret: "" })).toThrow(
-      /secret/,
-    );
-    expect(() =>
-      createCredential({ hostname: "ghcr.io", username: "alice", secret: "   " }),
-    ).toThrow(/secret/);
-  });
-
-  test("updateCredential rejects empty / whitespace-only patch values when provided", () => {
-    const meta = createCredential({
-      hostname: "ghcr.io",
-      username: "alice",
-      secret: "ghp_a",
-    });
-    expect(() => updateCredential(meta.id, { username: "" })).toThrow(/username/);
-    expect(() => updateCredential(meta.id, { secret: "   " })).toThrow(/secret/);
-
-    expect(() => updateCredential(meta.id, {})).not.toThrow();
   });
 });

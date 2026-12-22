@@ -244,19 +244,11 @@ const SLOW_POLL_MS = 30_000;
 const FAST_POLL_CYCLES = 24;
 
 let pollHandle: ReturnType<typeof setInterval> | null = null;
-let pollRunning = false;
 let pollPhase: "fast" | "slow" = "fast";
 let pollTickCount = 0;
 
-export async function runScheduledIngest(
-  dir: string = defaultMarkerDir(),
-): Promise<IngestResult[]> {
-  if (pollRunning) {
-    writeLog("[update-marker] previous ingest still running; skipping this tick");
-    return [];
-  }
+export function runScheduledIngest(dir: string = defaultMarkerDir()): IngestResult[] {
   if (dir === "") return [];
-  pollRunning = true;
   try {
     const results = ingestAllMarkers(dir);
     if (results.length > 0) {
@@ -268,8 +260,6 @@ export async function runScheduledIngest(
   } catch (e) {
     writeError("[update-marker] ingest cycle failed:", e instanceof Error ? e.message : e);
     return [];
-  } finally {
-    pollRunning = false;
   }
 }
 
@@ -277,12 +267,12 @@ export function startMarkerPoller(): void {
   pollPhase = "fast";
   pollTickCount = 0;
   const fastTick = () => {
-    void runScheduledIngest();
+    runScheduledIngest();
     pollTickCount++;
     if (pollPhase === "fast" && pollTickCount >= FAST_POLL_CYCLES) {
       if (pollHandle !== null) clearInterval(pollHandle);
       pollPhase = "slow";
-      pollHandle = setInterval(() => void runScheduledIngest(), SLOW_POLL_MS);
+      pollHandle = setInterval(() => runScheduledIngest(), SLOW_POLL_MS);
       writeLog(`[update-marker] switched to slow poll (${SLOW_POLL_MS / 1000}s)`);
     }
   };
@@ -299,8 +289,4 @@ export function stopMarkerPoller(): void {
   }
   pollPhase = "fast";
   pollTickCount = 0;
-}
-
-export function _setPollRunningForTest(value: boolean): void {
-  pollRunning = value;
 }

@@ -6,6 +6,7 @@ const { default: db, requireRow } = await import("./db");
 const { ingestDockerEvent } = await import("./docker-events");
 const { appendProjectEvent } = await import("./project-events");
 const { deriveHistory, getProjectHistory } = await import("./project-history");
+const { LABEL_PROJECT_ID } = await import("./docker");
 
 import type { ProjectEventRow, ResourceSampleRow } from "./project-history";
 
@@ -168,8 +169,8 @@ test("a crash recorded from Docker keeps its exit code in the project history", 
       Actor: { ID: "c9", Attributes },
       timeNano: second * 1e9,
     });
-  event("die", 1, { exitCode: "137" });
-  event("start", 2, {});
+  event("die", 1, { exitCode: "137", [LABEL_PROJECT_ID]: String(id) });
+  event("start", 2, { [LABEL_PROJECT_ID]: String(id) });
 
   expect(getProjectHistory(id, 0, 10_000)?.events).toMatchObject([
     { action: "die", exit_code: 137 },

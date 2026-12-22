@@ -26,8 +26,6 @@ export type NotRunningResponse = {
   pids: 0;
 };
 
-export type ContainerStatsResponse = StatsResponse | NotRunningResponse;
-
 export const NOT_RUNNING: NotRunningResponse = {
   running: false,
   cpu_percent: 0,

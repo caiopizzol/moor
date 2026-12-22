@@ -73,48 +73,6 @@ function toStored(row: FullRow): StoredCredential {
   };
 }
 
-function validateCreateInput(input: {
-  hostname: string;
-  label: string;
-  username: string;
-  secret: string;
-  state?: string;
-}): void {
-  if (typeof input.hostname !== "string" || normalizeHostname(input.hostname) === "") {
-    throw new Error("hostname is required and must not be empty");
-  }
-  if (typeof input.label !== "string" || input.label.trim() === "") {
-    throw new Error("label is required and must not be empty");
-  }
-  if (typeof input.username !== "string" || input.username.trim() === "") {
-    throw new Error("username is required and must not be empty");
-  }
-  if (typeof input.secret !== "string" || input.secret.trim() === "") {
-    throw new Error("secret is required and must not be empty");
-  }
-  if (input.state !== undefined && input.state !== "active" && input.state !== "failed") {
-    throw new Error("state must be one of: active | failed");
-  }
-}
-
-function validatePatchInput(patch: { username?: string; secret?: string; label?: string }): void {
-  if (patch.label !== undefined && (typeof patch.label !== "string" || patch.label.trim() === "")) {
-    throw new Error("label is required and must not be empty");
-  }
-  if (
-    patch.username !== undefined &&
-    (typeof patch.username !== "string" || patch.username.trim() === "")
-  ) {
-    throw new Error("username is required and must not be empty");
-  }
-  if (
-    patch.secret !== undefined &&
-    (typeof patch.secret !== "string" || patch.secret.trim() === "")
-  ) {
-    throw new Error("secret is required and must not be empty");
-  }
-}
-
 export function listCredentials(): CredentialMetadata[] {
   const rows = db
     .query<FullRow, import("bun:sqlite").SQLQueryBindings[]>(
@@ -159,7 +117,6 @@ export function createCredential(input: {
   state?: CredentialState;
   expires_at?: string | null;
 }): CredentialMetadata {
-  validateCreateInput(input);
   const state = input.state ?? "active";
   const row = requireRow(
     db
@@ -185,7 +142,6 @@ export function updateCredential(
   id: number,
   patch: { username?: string; secret?: string; label?: string; expires_at?: string | null },
 ): CredentialMetadata | null {
-  validatePatchInput(patch);
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
   if (patch.username !== undefined) {

@@ -26,11 +26,6 @@ export const ACTIVE_WORK_REASON_PATTERN =
   /build\/pull in flight|async exec in flight|cron run in flight|project terminal\(s\) open/;
 export const BACKUP_REASON_PATTERN = /no recent DB backup|last backup \d+h ago/;
 
-export function classifyUnsafeReason(reason: string): "active_work" | "backup" | "unknown" {
-  if (ACTIVE_WORK_REASON_PATTERN.test(reason)) return "active_work";
-  if (BACKUP_REASON_PATTERN.test(reason)) return "backup";
-  return "unknown";
-}
 export function isValidDigest(s: string | null | undefined): s is string {
   return typeof s === "string" && TARGET_DIGEST_RE.test(s);
 }
