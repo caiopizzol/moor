@@ -46,12 +46,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Commits come from git, fetched after release-please pushed. The PR API can still report the
+      # head from before that push.
       - name: Find the release PR
         id: pr
         run: |
-          gh pr list --state open --author app/github-actions --label "autorelease: pending" \
-            --json baseRefOid,headRefName,headRefOid \
-            --jq '.[0] // empty | "base=\(.baseRefOid)\nbranch=\(.headRefName)\nhead=\(.headRefOid)"' >> "$GITHUB_OUTPUT"
+          branch=$(gh pr list --state open --base main --author app/github-actions \
+            --label "autorelease: pending" --json headRefName --jq '.[0].headRefName // empty')
+          [ -n "$branch" ] || exit 0
+          base=$(git rev-parse --verify origin/main)
+          head=$(git rev-parse --verify "origin/$branch^{commit}")
+          printf 'branch=%s\nbase=%s\nhead=%s\n' "$branch" "$base" "$head" >> "$GITHUB_OUTPUT"
           sed -n 's/.*test-integrity@/action=/p' .github/workflows/test-integrity.yml >> "$GITHUB_OUTPUT"
       - name: Start CI
         if: steps.pr.outputs.head
