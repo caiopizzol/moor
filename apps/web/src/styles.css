@@ -1322,11 +1322,6 @@ code {
   transition: width 0.3s ease;
 }
 
-.server-terminal-section {
-  flex: 1;
-  min-height: 0;
-}
-
 /* Skeleton loading */
 .skeleton {
   background: var(--bg-hover);

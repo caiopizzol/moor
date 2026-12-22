@@ -11,9 +11,11 @@ const { handleRequest } = await import("./request-handler");
 
 const originalApiKey = process.env.MOOR_API_KEY;
 let upgradeCalls = 0;
+let upgradeData: unknown;
 const server = {
-  upgrade() {
+  upgrade(_request: Request, options: { data: unknown }) {
     upgradeCalls++;
+    upgradeData = options.data;
     return true;
   },
 };
@@ -29,6 +31,7 @@ function resetAuthState(): void {
   db.query("DELETE FROM auth").run();
   delete process.env.MOOR_API_KEY;
   upgradeCalls = 0;
+  upgradeData = undefined;
 }
 
 async function request(path: string, init?: RequestInit): Promise<Response | undefined> {
@@ -123,9 +126,7 @@ describe("HTTP authentication boundary", () => {
 
   test("terminal upgrades are rejected before the server upgrade hook", async () => {
     completeSetup();
-    const hostTerminal = await request("/api/terminal");
     const projectTerminal = await request("/api/projects/1/terminal");
-    expect(hostTerminal?.status).toBe(401);
     expect(projectTerminal?.status).toBe(401);
     expect(upgradeCalls).toBe(0);
   });
@@ -133,7 +134,7 @@ describe("HTTP authentication boundary", () => {
   test("terminal upgrades reject a lookalike Origin host", async () => {
     completeSetup();
     process.env.MOOR_API_KEY = "test-api-key";
-    const res = await request("/api/terminal", {
+    const res = await request("/api/projects/1/terminal", {
       headers: {
         Authorization: "Bearer test-api-key",
         Host: "example.com",
@@ -163,15 +164,35 @@ describe("HTTP authentication boundary", () => {
   test("terminal upgrades with a matching Origin reach the upgrade hook", async () => {
     completeSetup();
     process.env.MOOR_API_KEY = "test-api-key";
+    db.query("INSERT INTO projects (id, name, container_id) VALUES (1, 'app', 'c1')").run();
+    const docker = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ State: { Status: "running", Running: true } }),
+    );
+    try {
+      const res = await request("/api/projects/1/terminal", {
+        headers: {
+          Authorization: "Bearer test-api-key",
+          Host: "Example.com:8443",
+          Origin: "https://example.com:8443",
+        },
+      });
+      expect(res).toBeUndefined();
+      expect(upgradeCalls).toBe(1);
+      expect(upgradeData).toEqual({ projectId: 1, containerId: "c1" });
+    } finally {
+      docker.mockRestore();
+      db.query("DELETE FROM projects").run();
+    }
+  });
+
+  test("the removed server terminal route is not served", async () => {
+    completeSetup();
+    process.env.MOOR_API_KEY = "test-api-key";
     const res = await request("/api/terminal", {
-      headers: {
-        Authorization: "Bearer test-api-key",
-        Host: "Example.com:8443",
-        Origin: "https://example.com:8443",
-      },
+      headers: { Authorization: "Bearer test-api-key" },
     });
-    expect(res).toBeUndefined();
-    expect(upgradeCalls).toBe(1);
+    expect(res?.status).toBe(404);
+    expect(upgradeCalls).toBe(0);
   });
 });
 

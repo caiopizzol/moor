@@ -10,7 +10,6 @@ import { startBackupScheduler, stopBackupScheduler } from "./db-backup";
 import { startDockerEventConsumer, stopDockerEventConsumer } from "./docker-events";
 import { interruptActiveExecRuns } from "./exec-async";
 import { startHistoryRetention, stopHistoryRetention } from "./history-retention";
-import { hostTerminalHandlers, isHostTerminal } from "./host-terminal";
 import { startMetricsSampler, stopMetricsSampler } from "./metrics-sampler";
 import { handleRequest } from "./request-handler";
 import {
@@ -80,30 +79,7 @@ const server = Bun.serve({
 
   fetch: handleRequest,
 
-  websocket: {
-    open(ws: import("bun").ServerWebSocket<unknown>) {
-      writeLog(`[ws] open handler, isHost: ${isHostTerminal(ws.data)}`);
-      if (isHostTerminal(ws.data)) {
-        hostTerminalHandlers.open(ws);
-      } else {
-        void terminalWebSocket.open(ws);
-      }
-    },
-    message(ws: import("bun").ServerWebSocket<unknown>, message: string | Buffer) {
-      if (isHostTerminal(ws.data)) {
-        hostTerminalHandlers.message(ws, message);
-      } else {
-        terminalWebSocket.message(ws, message);
-      }
-    },
-    close(ws: import("bun").ServerWebSocket<unknown>, code: number, reason: string) {
-      if (isHostTerminal(ws.data)) {
-        hostTerminalHandlers.close(ws);
-      } else {
-        terminalWebSocket.close(ws, code, reason);
-      }
-    },
-  },
+  websocket: terminalWebSocket,
 });
 
 startCronScheduler();

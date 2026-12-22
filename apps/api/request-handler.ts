@@ -6,7 +6,6 @@ import {
   validateBearerToken,
   validateSession,
 } from "./auth";
-import { upgradeHostTerminal } from "./host-terminal";
 import { errorResponse } from "./http";
 import { handleAuth } from "./routes/auth";
 import { handleCaddy } from "./routes/caddy";
@@ -90,21 +89,13 @@ export async function handleRequest(
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
 
-      if (
-        url.pathname.match(/^\/api\/projects\/\d+\/terminal$/) ||
-        url.pathname === "/api/terminal"
-      ) {
+      if (url.pathname.match(/^\/api\/projects\/\d+\/terminal$/)) {
         const origin = req.headers.get("origin");
         const host = req.headers.get("host");
         if (origin && host && !originMatchesHost(origin, host)) {
           return errorResponse("Origin mismatch", 403);
         }
 
-        if (url.pathname === "/api/terminal") {
-          const wsRes = upgradeHostTerminal(req, server);
-          if (wsRes === true) return;
-          return wsRes ?? new Response("Upgrade failed", { status: 500 });
-        }
         const wsRes = await upgradeTerminal(req, server);
         if (wsRes === true) return;
         return wsRes ?? new Response("Upgrade failed", { status: 500 });
