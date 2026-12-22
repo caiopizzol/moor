@@ -34,9 +34,9 @@ moor login http://127.0.0.1:8080
 moor status
 ```
 
-Moor saves a 30-day session in `~/.config/moor/config.json`, or under `$XDG_CONFIG_HOME` if you set it, readable only by your user. It gives full admin access to the server, so keep it out of synced folders. Each machine holds one login; run `moor logout` before switching servers.
+On the server itself, skip the tunnel and use `http://127.0.0.1:3000`. To log in without a prompt, pipe the password to `moor login <url> --password-stdin`.
 
-For automation, set `MOOR_URL` and `MOOR_API_KEY` together. They override the saved login. An API key gives the same admin access; see the [self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md#api-keys).
+Moor saves a 30-day session in `~/.config/moor/config.json`, or under `$XDG_CONFIG_HOME` if you set it, readable only by your user. It gives full admin access to the server, so keep it out of synced folders. Each machine holds one login; run `moor logout` before switching servers. For automation, set `MOOR_URL` and `MOOR_API_KEY` together. They override the saved login. An API key gives the same admin access; see the [self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md#api-keys).
 
 ## Commands
 

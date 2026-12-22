@@ -73,9 +73,9 @@ KEY=$(grep '^MOOR_API_KEY=' .env | cut -d= -f2-)
 curl -i -H "Authorization: Bearer $KEY" http://127.0.0.1:3000/api/projects
 ```
 
-## Domains and ports
+## Restarts, domains and ports
 
-Only Caddy, on ports 80 and 443, is public. The host ports Moor assigns to a project listen on `127.0.0.1`, for debugging from the server.
+Moor and your apps start again when the server reboots, except apps you stopped. Only Caddy, on ports 80 and 443, is public. Moor also gives each app a port on `127.0.0.1`, for use on the server itself; `moor status` lists it.
 
 Point a domain's DNS at the server before you set it on a project. Caddy can't get a certificate until it resolves.
 
