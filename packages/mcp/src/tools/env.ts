@@ -16,6 +16,7 @@ const CronSchema = z.looseObject({
   schedule: z.string(),
   enabled: z.number(),
 });
+const CronRunSchema = z.object({ run_id: z.number() });
 const EnvListSchema = z.array(z.object({ key: z.string(), value: z.string() }));
 
 const MergeEnvVarsSchema: z.ZodType<MergeEnvVarsResponse> = z.object({
@@ -240,13 +241,14 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Run Cron Now",
       description:
-        "Triggers a cron to run immediately. Requires the project's container to be running. Returns triggered=true in structuredContent.",
+        "Triggers a cron to run immediately. Requires the project's container to be running. Returns immediately with a run_id; poll it with moor_run_get.",
       inputSchema: z.object({
         cron_id: z.number().int().positive().describe("Cron ID"),
       }),
     },
     async ({ cron_id }) => {
-      const res = await apiResponse.post(`/api/crons/${cron_id}/run`);
+      const path = `/api/crons/${cron_id}/run`;
+      const res = await apiResponse.post(path);
       if (!res.ok) {
         const text = await readErrorMessage(res);
         let message = text;
@@ -256,9 +258,15 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
         } catch {}
         throw new Error(message);
       }
+      const { run_id } = await readJsonResponse(res, path, CronRunSchema);
       return {
-        content: [{ type: "text", text: `Triggered cron ${cron_id}.` }],
-        structuredContent: { cron_id, triggered: true },
+        content: [
+          {
+            type: "text",
+            text: `Triggered cron ${cron_id} as run ${run_id}. Poll it with moor_run_get.`,
+          },
+        ],
+        structuredContent: { cron_id, triggered: true, run_id },
       };
     },
   );

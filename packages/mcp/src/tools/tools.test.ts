@@ -1057,6 +1057,16 @@ describe("exec tools", () => {
 });
 
 describe("env, cron, volume, and file tools", () => {
+  test("moor_cron_run returns the run id to poll", async () => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("POST", "/api/crons/3/run", () => json({ ok: true, run_id: 42 }));
+
+    const result = await server.call("moor_cron_run", { cron_id: 3 });
+
+    expect(structuredContent(result)).toEqual({ cron_id: 3, triggered: true, run_id: 42 });
+    expect(toolText(result)).toContain("run 42");
+  });
+
   test("moor_env_list hides secret values unless explicitly requested", async () => {
     const { api, server } = createHarness(registerEnvTools);
     api.on("GET", "/api/projects/7/envs", () =>
