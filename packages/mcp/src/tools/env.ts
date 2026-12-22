@@ -16,7 +16,10 @@ const CronSchema = z.looseObject({
   schedule: z.string(),
   enabled: z.number(),
 });
-const CronRunSchema = z.object({ run_id: z.number() });
+const CronRunSchema = z.object({
+  ok: z.literal(true),
+  run_id: z.number().int().positive().optional(),
+});
 const EnvListSchema = z.array(z.object({ key: z.string(), value: z.string() }));
 
 const MergeEnvVarsSchema: z.ZodType<MergeEnvVarsResponse> = z.object({
@@ -247,8 +250,7 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
       }),
     },
     async ({ cron_id }) => {
-      const path = `/api/crons/${cron_id}/run`;
-      const res = await apiResponse.post(path);
+      const res = await apiResponse.post(`/api/crons/${cron_id}/run`);
       if (!res.ok) {
         const text = await readErrorMessage(res);
         let message = text;
@@ -258,15 +260,24 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
         } catch {}
         throw new Error(message);
       }
-      const { run_id } = await readJsonResponse(res, path, CronRunSchema);
+      const started = CronRunSchema.safeParse(await res.json().catch(() => null));
+      if (!started.success) {
+        throw new Error(
+          `Unexpected response for cron ${cron_id}; it may have started a run. Check moor_runs before retrying.`,
+        );
+      }
+      const { run_id } = started.data;
+      const text =
+        run_id === undefined
+          ? `Triggered cron ${cron_id}. This server did not return a run_id; find the run with moor_runs.`
+          : `Triggered cron ${cron_id} as run ${run_id}. Poll it with moor_run_get.`;
       return {
-        content: [
-          {
-            type: "text",
-            text: `Triggered cron ${cron_id} as run ${run_id}. Poll it with moor_run_get.`,
-          },
-        ],
-        structuredContent: { cron_id, triggered: true, run_id },
+        content: [{ type: "text", text }],
+        structuredContent: {
+          cron_id,
+          triggered: true,
+          ...(run_id === undefined ? {} : { run_id }),
+        },
       };
     },
   );

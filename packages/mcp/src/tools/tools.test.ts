@@ -1067,6 +1067,31 @@ describe("env, cron, volume, and file tools", () => {
     expect(toolText(result)).toContain("run 42");
   });
 
+  test("moor_cron_run reports success when an older server omits the run id", async () => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("POST", "/api/crons/3/run", () => json({ ok: true }));
+
+    const result = await server.call("moor_cron_run", { cron_id: 3 });
+
+    expect(structuredContent(result)).toEqual({ cron_id: 3, triggered: true });
+    expect(toolText(result)).toContain("moor_runs");
+  });
+
+  test.each([
+    ["a non-JSON body", () => new Response("<html></html>")],
+    ["an invalid run id", () => json({ ok: true, run_id: 0 })],
+    ["a missing ok flag", () => json({})],
+  ])("moor_cron_run warns against a blind retry on %s", async (_name, respond) => {
+    const { api, server } = createHarness(registerEnvTools);
+    api.on("POST", "/api/crons/3/run", respond);
+
+    await Promise.resolve(
+      expect(server.call("moor_cron_run", { cron_id: 3 })).rejects.toThrow(
+        "may have started a run",
+      ),
+    );
+  });
+
   test("moor_env_list hides secret values unless explicitly requested", async () => {
     const { api, server } = createHarness(registerEnvTools);
     api.on("GET", "/api/projects/7/envs", () =>
