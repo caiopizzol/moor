@@ -38,8 +38,9 @@ curl -fsSL "$BASE/docker-compose.yml" -o docker-compose.yml
 (umask 077 && touch .env)
 chmod 600 .env
 
+# Root never needs sudo. Under sudo, .env belongs to root, so the caller does.
 COMPOSE="docker compose"
-if ! docker info >/dev/null 2>&1; then
+if [ -n "${SUDO_USER:-}" ] || { [ "$(id -u)" -ne 0 ] && ! docker info >/dev/null 2>&1; }; then
   COMPOSE="sudo docker compose"
 fi
 
@@ -102,15 +103,15 @@ if [ -n "$API_KEY" ]; then
   echo ""
   echo "MOOR_API_KEY (also stored in .env, grants full admin access):"
   echo "  $API_KEY"
-  echo "  CLI / MCP setup: https://github.com/caiopizzol/moor#cli"
+  echo "  CLI / MCP setup: https://github.com/caiopizzol/moor#cli-and-mcp"
 fi
 echo ""
 echo "Next steps:"
 echo "  1. Run: $COMPOSE up -d"
 echo "  2. Open an SSH tunnel from your laptop:"
-echo "       ssh -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:3000 your-server"
-echo "     If port 8080 is taken on your laptop, use another one in both places."
-echo "  3. Open http://localhost:8080 and log in with the password above."
+echo "       ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:3000 your-server"
+echo "     If port 8080 is taken on your laptop, use another one here and in step 3."
+echo "  3. Open http://127.0.0.1:8080 and log in with the password above."
 echo "  4. Optionally remove MOOR_INITIAL_PASSWORD from .env after first login."
 echo ""
 if [ -z "$API_KEY" ]; then
