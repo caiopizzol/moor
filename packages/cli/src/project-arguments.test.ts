@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { rebuildCommand } from "./commands/rebuild";
 import { restartCommand } from "./commands/restart";
+import { startCommand } from "./commands/start";
 import { parseProjectArguments } from "./project-arguments";
 
 for (const [name, command] of [
   ["restart", restartCommand],
   ["rebuild", rebuildCommand],
+  ["start", startCommand],
 ] as const) {
   for (const [args, error] of [
     [[], "Project is required"],

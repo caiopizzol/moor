@@ -16,6 +16,7 @@ const DOCKER_BACKOFF_RESET_MS = 10_000;
 export type ContainerState = {
   Running: boolean;
   Restarting?: boolean;
+  Paused?: boolean;
   ExitCode?: number;
   OOMKilled?: boolean;
   RestartCount?: number;
@@ -54,6 +55,7 @@ export function readContainerState(value: unknown, restartCount?: unknown): Cont
   if (!isJsonObject(value) || typeof value.Running !== "boolean") return null;
   const state: ContainerState = { Running: value.Running };
   if (typeof value.Restarting === "boolean") state.Restarting = value.Restarting;
+  if (typeof value.Paused === "boolean") state.Paused = value.Paused;
   if (typeof value.ExitCode === "number") state.ExitCode = value.ExitCode;
   if (typeof value.OOMKilled === "boolean") state.OOMKilled = value.OOMKilled;
   if (typeof value.StartedAt === "string") state.StartedAt = value.StartedAt;
@@ -176,10 +178,10 @@ function stopCount(projectId: number): number {
   return stopCounts.get(projectId) ?? 0;
 }
 
-async function refreshLiveState(
+export async function refreshLiveState(
   projectId: number,
   containerId: string,
-  inspect: Inspector,
+  inspect: Inspector = realInspect,
 ): Promise<void> {
   const stopsBefore = stopCount(projectId);
   const result = await inspect(containerId);

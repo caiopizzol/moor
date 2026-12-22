@@ -577,3 +577,28 @@ describe("#119 build-failure classification (pure helpers)", () => {
     });
   });
 });
+
+test("POST /api/projects/:id/start only reads a running container and corrects its status", async () => {
+  const { id } = insertProject("already-running");
+  db.query("UPDATE projects SET status = 'stopped', live_status = 'stopped' WHERE id = ?").run(id);
+  const methods: string[] = [];
+  const docker = async (_input: string | URL | Request, init?: RequestInit) => {
+    methods.push(init?.method ?? "GET");
+    return Response.json({ State: { Running: true } });
+  };
+  const spy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(docker, { preconnect: () => {} }),
+  );
+  try {
+    const response = await call("POST", `/api/projects/${id}/start`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ already_running: true });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(new Set(methods)).toEqual(new Set(["GET"]));
+  expect(db.query("SELECT status, live_status FROM projects WHERE id = ?").get(id)).toEqual({
+    status: "running",
+    live_status: "running",
+  });
+});
