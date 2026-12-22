@@ -6,7 +6,7 @@ import { resolveCredentialForBuild } from "./source-credential-resolver";
 import { reconcileGithubUrl } from "./redact";
 import { type CheckRequest, type CheckResult, parseRepoUrl } from "./source-check";
 
-export type DeployBlocker = {
+type DeployBlocker = {
   code: string;
   message: string;
   [key: string]: unknown;
