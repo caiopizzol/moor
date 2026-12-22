@@ -1,7 +1,8 @@
 name: Release
 
-# GITHUB_TOKEN opens release PRs, and GitHub starts no checks for its events, so check-release-pr
-# starts them. Pullfrog needs "Include PRs opened by bots" turned on.
+# GITHUB_TOKEN opens release PRs, so GitHub holds their CI for approval and never starts Test
+# integrity. check-release-pr runs both on the release PR's head instead. If Test integrity fails,
+# the tests-changed-ok label still accepts it. Pullfrog needs "Include PRs opened by bots" turned on.
 # If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
 # npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
 # Keep the empty package-name in release-please-config.json, or server-only releases are skipped.
@@ -70,8 +71,11 @@ jobs:
           ref: ${{ steps.pr.outputs.action }}
           path: .skills
           persist-credentials: false
+      # The Bun version the pinned test-integrity action sets up.
       - uses: oven-sh/setup-bun@v2
         if: steps.pr.outputs.head
+        with:
+          bun-version: 1.3.14
       - name: Report Test integrity
         if: steps.pr.outputs.head
         env:
