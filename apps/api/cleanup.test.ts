@@ -182,7 +182,7 @@ describe("#54 cleanup_audit table exists and is writable", () => {
   });
 });
 
-type FakeImage = { parent?: string; tagged?: boolean; inUse?: boolean };
+type FakeImage = { parent?: string; tagged?: boolean; inUse?: boolean; broken?: boolean };
 
 function fakeDocker(images: Map<string, FakeImage>, deletes: URL[]) {
   return async (input: string | URL | Request, init?: RequestInit) => {
@@ -198,6 +198,7 @@ function fakeDocker(images: Map<string, FakeImage>, deletes: URL[]) {
     if (init?.method !== "DELETE") return Response.json({ Id: id, Parent: image.parent ?? "" });
     deletes.push(url);
     if (image.inUse) return new Response("image is being used", { status: 409 });
+    if (image.broken) return new Response("disk error", { status: 500 });
     images.delete(id);
     return Response.json([{ Deleted: id }]);
   };
@@ -249,6 +250,28 @@ describe("executeCleanup on dangling images", () => {
     await clean(images, ["old"]);
 
     expect([...images.keys()]).toEqual(["shared", "live"]);
+  });
+
+  test("reports a parent that Docker failed to remove", async () => {
+    const images = new Map<string, FakeImage>([
+      ["stuck", { broken: true }],
+      ["old", { parent: "stuck" }],
+    ]);
+
+    const { results } = await clean(images, ["old"]);
+
+    expect(results).toMatchObject([{ id: "old", reclaimed_bytes: 60 }]);
+    expect(results[0]?.error).toContain("its unused parent stuck was not (500: disk error)");
+    expect([...images.keys()]).toEqual(["stuck"]);
+  });
+
+  test("removes an image that lists no parent, as BuildKit images do", async () => {
+    const images = new Map<string, FakeImage>([["old", {}]]);
+
+    const { results } = await clean(images, ["old"]);
+
+    expect(results).toMatchObject([{ id: "old", error: null }]);
+    expect(images.size).toBe(0);
   });
 
   test("stops at a parent a container uses without failing the candidate", async () => {

@@ -1,7 +1,6 @@
 import db, { requireRow } from "./db";
 import { SOCKET as SOCKET_PATH } from "./docker";
 import { isJsonObject } from "./http";
-import { writeWarn } from "./log";
 import { parseSystemDf, parseSystemDfResponse, type SystemDfResponse } from "./server-stats";
 
 const SCOPES = ["build_cache", "dangling_image"] as const;
@@ -260,17 +259,20 @@ function deleteImage(id: string): Promise<Response> {
   });
 }
 
-async function deleteUnusedParents(firstParent: string): Promise<void> {
+async function deleteUnusedParents(firstParent: string): Promise<string | null> {
   let id = firstParent;
   try {
     while (id !== "" && (await revalidateDanglingImage(id)) !== null) {
       const parent = await fetchParentImageId(id);
       const res = await deleteImage(id);
-      if (!res.ok) return;
+      if (res.status === 409) return null;
+      if (!res.ok && res.status !== 404) throw new Error(`${res.status}: ${await res.text()}`);
       id = parent;
     }
+    return null;
   } catch (e) {
-    writeWarn(`[cleanup] stopped at parent image ${id}:`, e instanceof Error ? e.message : e);
+    const reason = e instanceof Error ? e.message : String(e);
+    return `image removed, but its unused parent ${id} was not (${reason}); plan and run the cleanup again`;
   }
 }
 
@@ -307,13 +309,13 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
         error: `docker DELETE /images/${id} -> ${res.status}: ${body}`,
       };
     }
-    await deleteUnusedParents(parent);
+    const parentError = await deleteUnusedParents(parent);
 
     return {
       category: "dangling_image",
       id,
       reclaimed_bytes: res.status === 404 ? 0 : expected,
-      error: null,
+      error: parentError,
     };
   } catch (e) {
     return {
