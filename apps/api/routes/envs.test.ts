@@ -198,7 +198,7 @@ describe("POST /api/projects/:id/envs", () => {
     expect(restarted).toEqual([project.id]);
   });
 
-  test("serializes PUT and DELETE mutations across a running-project restart", async () => {
+  test("serializes PUT and key deletion across a running-project restart", async () => {
     const project = insertProject("running");
     db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', '1')").run(project.id);
     let markRestartStarted: () => void = () => {};
@@ -226,14 +226,18 @@ describe("POST /api/projects/:id/envs", () => {
       }),
       putUrl,
     );
-    const deleteUrl = new URL(`http://localhost/api/projects/${project.id}/envs/A`);
-    const deleteResponse = handleEnvs(new Request(deleteUrl, { method: "DELETE" }), deleteUrl);
+    const deleteResponse = call(
+      project.id,
+      { keys: ["A"] },
+      async () => ({ kind: "json", body: { message: "Container restarted" } }),
+      "/delete",
+    );
     await Promise.resolve();
 
     finishRestart();
     expect((await postResponse).status).toBe(200);
     expect((await putResponse)?.status).toBe(200);
-    expect((await deleteResponse)?.status).toBe(204);
+    expect((await deleteResponse).status).toBe(200);
     expect(envsDuringRestart).toEqual([
       { key: "A", value: "1" },
       { key: "B", value: "2" },
@@ -356,20 +360,6 @@ describe("env route body validation", () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'vars must not contain duplicate key "A"' });
     expect(envs(project.id)).toEqual([{ key: "A", value: "old" }]);
-  });
-
-  test("DELETE by key returns 400 for malformed percent-encoding", async () => {
-    const project = insertProject();
-    db.query("INSERT INTO env_vars (project_id, key, value) VALUES (?, 'A', '1')").run(project.id);
-    const request = new Request(`http://localhost/api/projects/${project.id}/envs/%E0%A4%A`, {
-      method: "DELETE",
-    });
-
-    const response = await handleEnvs(request, new URL(request.url));
-
-    expect(response?.status).toBe(400);
-    expect(await response?.json()).toEqual({ error: "env key is not valid URI encoding" });
-    expect(envs(project.id)).toEqual([{ key: "A", value: "1" }]);
   });
 
   test("POST stores a __proto__ key as an ordinary variable", async () => {

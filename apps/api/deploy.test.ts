@@ -6,7 +6,6 @@ import type { ContainerState, InspectResult } from "./status-reconciler";
 
 const {
   acquireProjectLifecycleLock,
-  buildProject,
   deployProject,
   restartProject,
   startProject,
@@ -87,8 +86,8 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
       ops.push(`pull:${imageRef}:aborted=${signal?.aborted ?? false}`);
       onLine("pull line\n");
     },
-    autoDetectPorts: async (projectId, imageTag, force) => {
-      ops.push(`detectPorts:${projectId}:${imageTag}:${force === true}`);
+    autoDetectPorts: async (projectId, imageTag) => {
+      ops.push(`detectPorts:${projectId}:${imageTag}`);
       return [{ host_port: 18080, container_port: 8080 }];
     },
     listEnvVars: (projectId) => {
@@ -270,7 +269,7 @@ describe("deployProject orchestration", () => {
       "image:1:moor/app:latest",
       "status:stopped:null",
       "stdout:\nBuild completed in 1.5s\n",
-      "detectPorts:1:moor/app:latest:true",
+      "detectPorts:1:moor/app:latest",
       "stdout:Port 8080 → host :18080\n",
       "stdout:Starting container...\n",
       "envs:1",
@@ -379,14 +378,6 @@ describe("deployProject orchestration", () => {
     );
 
     await expectErrorResult(result, 400, "Only GitHub URLs are supported");
-    expect(ops).toEqual(["drain"]);
-  });
-
-  test("build validation errors use the JSON error envelope", async () => {
-    const ops: string[] = [];
-    const result = await buildProject(makeProject({ github_url: null }), makeDeps(ops));
-
-    await expectErrorResult(result, 400, "No GitHub URL configured");
     expect(ops).toEqual(["drain"]);
   });
 

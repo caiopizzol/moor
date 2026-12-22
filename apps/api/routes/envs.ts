@@ -26,23 +26,6 @@ export async function handleEnvs(
   url: URL,
   partialDeps?: Partial<EnvRouteDeps>,
 ): Promise<Response | null> {
-  const keyMatch = url.pathname.match(/^\/api\/projects\/(\d+)\/envs\/(.+)$/);
-  if (keyMatch && req.method === "DELETE") {
-    const projectId = Number(keyMatch[1]);
-    const encodedKey = keyMatch[2];
-    if (encodedKey === undefined) return null;
-    let key: string;
-    try {
-      key = decodeURIComponent(encodedKey);
-    } catch {
-      return errorResponse("env key is not valid URI encoding", 400);
-    }
-    return await withProjectLifecycleLock(projectId, () => {
-      db.query("DELETE FROM env_vars WHERE project_id = ? AND key = ?").run(projectId, key);
-      return new Response(null, { status: 204 });
-    });
-  }
-
   const match = url.pathname.match(/^\/api\/projects\/(\d+)\/envs(\/delete)?$/);
   if (!match) return null;
 

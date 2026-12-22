@@ -17,7 +17,6 @@ import {
   logsSchema,
   messageSchema,
   okSchema,
-  portMappingsSchema,
   projectHistorySchema,
   projectSchema,
   projectsSchema,
@@ -31,7 +30,6 @@ export type {
   ContainerStats,
   Cron,
   EnvVar,
-  PortMapping,
   Project,
   ProjectHistory,
   Run,
@@ -163,10 +161,6 @@ export const api = {
     delete: (id: number) =>
       request(`/api/crons/${id}`, parse(undefinedSchema), { method: "DELETE" }),
     run: (id: number) => request(`/api/crons/${id}/run`, parse(okSchema), { method: "POST" }),
-  },
-  ports: {
-    list: (projectId: number) =>
-      request(`/api/projects/${projectId}/ports`, parse(portMappingsSchema)),
   },
   envs: {
     list: (projectId: number) => request(`/api/projects/${projectId}/envs`, parse(envVarsSchema)),

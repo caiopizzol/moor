@@ -52,9 +52,9 @@ test("a queued nonblocking rebuild can be cancelled before it starts Docker", as
       })
       .parse(await response.json());
     expect(activeBuildRuns.has(run_id)).toBe(true);
-    const build = await call("POST", `/api/projects/${project.id}/build`);
-    expect(build.status).toBe(409);
-    expect(await build.json()).toMatchObject({
+    const second = await call("POST", `/api/projects/${project.id}/run`);
+    expect(second.status).toBe(409);
+    expect(await second.json()).toMatchObject({
       code: "deployment_in_progress",
       project_id: project.id,
     });
@@ -220,7 +220,7 @@ describe("#34 POST /exec timeout_ms validation", () => {
 });
 
 const { getContainerLogs, parseDockerLogsBody } = await import("../docker");
-const { buildLogsResponse, buildErrorEvents, buildErrorResponse } = await import("./docker");
+const { buildLogsResponse, buildErrorEvents } = await import("./docker");
 
 function dockerFrame(text: string): Uint8Array {
   const bytes = new TextEncoder().encode(text);
@@ -357,7 +357,7 @@ describe("#74 GET /api/projects/:id/logs — end-to-end no_container path", () =
   });
 });
 
-describe("#112 build path credential resolution", () => {
+describe("#112 run path credential resolution", () => {
   beforeEach(() => {
     db.query("DELETE FROM projects").run();
     db.query("DELETE FROM source_credentials").run();
@@ -407,10 +407,10 @@ describe("#112 build path credential resolution", () => {
     return row.status;
   }
 
-  test("host mismatch returns 400 BEFORE flipping status to building", async () => {
+  test("host mismatch returns 400 before the stream opens or status flips to building", async () => {
     const wrongHost = makeCred("gitlab.com", "wrong-host");
     const pId = makeGithubProject("p1", wrongHost);
-    const res = await call("POST", `/api/projects/${pId}/build`);
+    const res = await call("POST", `/api/projects/${pId}/run`);
     expect(res.status).toBe(400);
     const body = z.object({ code: z.string() }).parse(await res.json());
     expect(body.code).toBe("credential_host_mismatch");
@@ -429,24 +429,14 @@ describe("#112 build path credential resolution", () => {
     expect(runCount.n).toBe(0);
   });
 
-  test("failed credential returns 400 with credential_not_active (build strict)", async () => {
+  test("failed credential returns 400 with credential_not_active", async () => {
     const dead = makeCred("github.com", "dead", "failed");
     const pId = makeGithubProject("p2", dead);
-    const res = await call("POST", `/api/projects/${pId}/build`);
+    const res = await call("POST", `/api/projects/${pId}/run`);
     expect(res.status).toBe(400);
     const body = z.object({ code: z.string(), state: z.string() }).parse(await res.json());
     expect(body.code).toBe("credential_not_active");
     expect(body.state).toBe("failed");
-    expect(statusOf(pId)).toBe("stopped");
-  });
-
-  test("/run resolves host_mismatch before opening the SSE stream", async () => {
-    const wrongHost = makeCred("gitlab.com", "wrong");
-    const pId = makeGithubProject("p-run-host", wrongHost);
-    const res = await call("POST", `/api/projects/${pId}/run`);
-    expect(res.status).toBe(400);
-    const body = z.object({ code: z.string() }).parse(await res.json());
-    expect(body.code).toBe("credential_host_mismatch");
     expect(statusOf(pId)).toBe("stopped");
   });
 
@@ -459,7 +449,7 @@ describe("#112 build path credential resolution", () => {
 
     for (const [name, githubUrl, requestHostname] of cases) {
       const pId = makeGithubProject(`p-${name}`, wrongHost, githubUrl);
-      const res = await call("POST", `/api/projects/${pId}/build`);
+      const res = await call("POST", `/api/projects/${pId}/run`);
       expect(res.status).toBe(400);
       const body = z
         .object({ code: z.string(), request_hostname: z.string() })
@@ -479,14 +469,14 @@ describe("#112 build path credential resolution", () => {
 
     for (const [name, githubUrl] of cases) {
       const pId = makeGithubProject(`p-${name}`, null, githubUrl);
-      const res = await call("POST", `/api/projects/${pId}/build`);
+      const res = await call("POST", `/api/projects/${pId}/run`);
       expect(res.status).toBe(400);
       expect(await errorMessage(res)).toBe("Only GitHub URLs are supported");
       expect(statusOf(pId)).toBe("stopped");
     }
   });
 
-  test("build and start action validation errors use the JSON error envelope", async () => {
+  test("run and start action validation errors use the JSON error envelope", async () => {
     const noGithubId = requireRow(
       db
         .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
@@ -494,9 +484,9 @@ describe("#112 build path credential resolution", () => {
         )
         .get(),
     ).id;
-    const buildRes = await call("POST", `/api/projects/${noGithubId}/build`);
-    expect(buildRes.status).toBe(400);
-    expect(await errorMessage(buildRes)).toBe("No GitHub URL configured");
+    const runRes = await call("POST", `/api/projects/${noGithubId}/run`);
+    expect(runRes.status).toBe(400);
+    expect(await errorMessage(runRes)).toBe("No GitHub URL or Docker image configured");
 
     const noImageId = makeGithubProject("p-no-image");
     const startRes = await call("POST", `/api/projects/${noImageId}/start`);
@@ -515,7 +505,7 @@ describe("#112 build path credential resolution", () => {
         )
         .get(),
     ).id;
-    const res = await call("POST", `/api/projects/${pId}/build`);
+    const res = await call("POST", `/api/projects/${pId}/run`);
 
     expect(res.status).toBe(400);
     const body = z.object({ code: z.string() }).parse(await res.json());
@@ -525,31 +515,6 @@ describe("#112 build path credential resolution", () => {
 });
 
 describe("#119 build-failure classification (pure helpers)", () => {
-  describe("buildErrorResponse — /build catch path", () => {
-    test("auth-shaped error → 401 with JSON {code, message}", async () => {
-      const msg = "ERROR: fatal: Authentication failed for 'https://github.com/owner/repo'";
-      const res = buildErrorResponse(msg);
-      expect(res.status).toBe(401);
-      expect(res.headers.get("content-type") || "").toContain("application/json");
-      const body = z.object({ code: z.string(), message: z.string() }).parse(await res.json());
-      expect(body.code).toBe("source_credential_required");
-      expect(body.message).toBe(msg);
-    });
-
-    test("unclassified error → 500 with JSON {error}", async () => {
-      const msg = "Docker build failed: 500 some unrelated error";
-      const res = buildErrorResponse(msg);
-      expect(res.status).toBe(500);
-      expect(res.headers.get("content-type") || "").toContain("application/json");
-      expect(await res.json()).toEqual({ error: msg });
-    });
-
-    test("repository-not-found stays unclassified (different remediation)", async () => {
-      const res = buildErrorResponse("remote: Repository not found");
-      expect(res.status).toBe(500);
-    });
-  });
-
   describe("buildErrorEvents — /run SSE catch path", () => {
     test("auth-shaped error → structured-error event THEN legacy error event", () => {
       const msg = "fatal: could not read Username for 'https://github.com'";

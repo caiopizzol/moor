@@ -36,15 +36,7 @@ export function findAvailableHostPort(
   throw new NoAvailablePortError(containerPort);
 }
 
-export async function autoDetectPorts(
-  projectId: number,
-  imageTag: string,
-  force = false,
-): Promise<PortMapping[]> {
-  if (!force) {
-    const existing = getProjectPorts(projectId);
-    if (existing.length > 0) return existing;
-  }
+export async function autoDetectPorts(projectId: number, imageTag: string): Promise<PortMapping[]> {
   const pending = new Set(await getImageExposedPorts(imageTag));
   const project = db
     .query<{ container_id: string | null }, import("bun:sqlite").SQLQueryBindings[]>(
