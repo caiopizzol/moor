@@ -149,6 +149,34 @@ export function setProjectRecordedStatus(
   }
 }
 
+function recordContainerState(
+  projectId: number,
+  containerId: string,
+  state: ContainerState,
+): Exclude<LiveStatus, "missing"> {
+  const { live_status, live_exit_code } = parseContainerState(state);
+  const project = db
+    .query<{ status: string | null }, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT status FROM projects WHERE id = ?",
+    )
+    .get(projectId);
+  const stoppedOnRequest = project?.status === "stopped" && !state.OOMKilled;
+  const shown = live_status === "error" && stoppedOnRequest ? "stopped" : live_status;
+  setProjectLiveState(projectId, containerId, shown, live_exit_code);
+  return shown;
+}
+
+export async function refreshLiveState(
+  projectId: number,
+  containerId: string,
+  inspect: Inspector = realInspect,
+): Promise<void> {
+  const result = await inspect(containerId);
+  if (result.ok) recordContainerState(projectId, containerId, result.state);
+  else if (result.kind === "missing") setProjectLiveState(projectId, containerId, "missing", null);
+  else writeLiveError(projectId, containerId, result.message);
+}
+
 function writeLiveError(projectId: number, containerId: string, message: string): void {
   db.query("UPDATE projects SET live_error = ? WHERE id = ? AND container_id = ?").run(
     message,
@@ -171,17 +199,7 @@ export async function reconcileOnce(inspect: Inspector = realInspect): Promise<v
       .all();
 
     for (const row of rows) {
-      const result = await inspect(row.container_id);
-      if (!result.ok) {
-        if (result.kind === "missing") {
-          setProjectLiveState(row.id, row.container_id, "missing", null);
-        } else {
-          writeLiveError(row.id, row.container_id, result.message);
-        }
-        continue;
-      }
-      const parsed = parseContainerState(result.state);
-      setProjectLiveState(row.id, row.container_id, parsed.live_status, parsed.live_exit_code);
+      await refreshLiveState(row.id, row.container_id, inspect);
     }
   } finally {
     cycleRunning = false;
@@ -225,10 +243,9 @@ export async function requireLiveContainer(
     writeLiveError(project.id, project.container_id, result.message);
     return { ok: false, reason: "docker_error", message: result.message };
   }
-  const parsed = parseContainerState(result.state);
-  setProjectLiveState(project.id, project.container_id, parsed.live_status, parsed.live_exit_code);
+  const live_status = recordContainerState(project.id, project.container_id, result.state);
   if (result.state.Running && !result.state.Restarting) return { ok: true };
-  return { ok: false, reason: "not_running", live_status: parsed.live_status };
+  return { ok: false, reason: "not_running", live_status };
 }
 
 export function liveRequireErrorResponse(result: LiveRequireResult): Response | null {

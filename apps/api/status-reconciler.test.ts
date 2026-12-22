@@ -12,7 +12,7 @@ const {
   realInspect,
 } = await import("./status-reconciler");
 
-import type { Inspector } from "./status-reconciler";
+import type { ContainerState, Inspector } from "./status-reconciler";
 
 function responseStatus(response: Response | null): number {
   if (!response) throw new Error("expected error response");
@@ -292,6 +292,40 @@ describe("#71 reconcileOnce — dual-field model, both directions", () => {
     expect(rows[0]).toMatchObject({ status: "running", live_status: "error" });
     expect(rows[1]).toMatchObject({ status: "stopped", live_status: "running" });
     expect(rows[2]).toMatchObject({ status: "error", live_status: "running" });
+  });
+});
+
+describe("an app that Moor stopped", () => {
+  beforeEach(() => {
+    db.query("DELETE FROM projects").run();
+  });
+
+  async function liveStateAfter(recorded: string, state: ContainerState) {
+    const { id } = makeProject("a", recorded, "C");
+    await reconcileOnce(async () => ({ ok: true, state }));
+    return db.query("SELECT live_status, live_exit_code FROM projects WHERE id = ?").get(id);
+  }
+  const killed = { Running: false, ExitCode: 137 };
+
+  test("is stopped, not crashed, when Docker had to kill it", async () => {
+    expect(await liveStateAfter("stopped", killed)).toEqual({
+      live_status: "stopped",
+      live_exit_code: 137,
+    });
+  });
+
+  test("still shows a crash when Moor did not stop it or it ran out of memory", async () => {
+    expect(await liveStateAfter("running", killed)).toMatchObject({ live_status: "error" });
+    db.query("DELETE FROM projects").run();
+    expect(await liveStateAfter("stopped", { ...killed, OOMKilled: true })).toMatchObject({
+      live_status: "error",
+    });
+  });
+
+  test("still shows as running if it is started outside Moor", async () => {
+    expect(await liveStateAfter("stopped", { Running: true })).toMatchObject({
+      live_status: "running",
+    });
   });
 });
 
