@@ -6,11 +6,7 @@ import type { SseReadResult, ToolContext } from "./context";
 import { registerRegistryAndDnsTools, registerSourceCredentialTools } from "./credentials";
 import { registerEnvTools, registerStorageTools } from "./env";
 import { registerAsyncExecTools, registerExecTools } from "./exec";
-import {
-  registerProjectAdminTools,
-  registerProjectRemovalTools,
-  registerProjectTools,
-} from "./projects";
+import { registerProjectRemovalTools, registerProjectTools } from "./projects";
 import { registerRunTools } from "./runs";
 import { registerObservabilityTools, registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
@@ -441,54 +437,15 @@ describe("project tools", () => {
     expect(toolText(result)).toContain("Call moor_deploy with update_existing=true");
   });
 
-  test("project create validates names before making API calls", async () => {
-    const { api, server } = createHarness(registerProjectAdminTools);
+  test("moor_deploy validates names before making API calls", async () => {
+    const { api, server } = createHarness(registerProjectTools);
 
     await Promise.resolve(
       expect(
-        server.call("moor_project_create", { name: "-bad", docker_image: "nginx:alpine" }),
-      ).rejects.toThrow("name must start with an alphanumeric character"),
+        server.call("moor_deploy", { name: "-bad", docker_image: "nginx:alpine" }),
+      ).rejects.toThrow("name must start alphanumeric"),
     );
     expect(api.calls).toHaveLength(0);
-  });
-
-  test("project create requires exactly one source", async () => {
-    const { api, server } = createHarness(registerProjectAdminTools);
-
-    await Promise.resolve(
-      expect(server.call("moor_project_create", { name: "app" })).rejects.toThrow(
-        "Provide exactly one of github_url or docker_image",
-      ),
-    );
-    expect(api.calls).toHaveLength(0);
-  });
-
-  test("project create shapes volume input into separate API calls", async () => {
-    const { api, server } = createHarness(registerProjectAdminTools);
-    api.on("POST", "/api/projects", () => json({ id: 10, name: "app" }, { status: 201 }));
-    api.on("POST", "/api/projects/10/volumes", () =>
-      json({ id: 2, name: "data", target: "/data", docker_name: "moor-app-data" }, { status: 201 }),
-    );
-
-    const result = await server.call("moor_project_create", {
-      name: "app",
-      docker_image: "nginx:alpine",
-      volumes: [{ name: "data", target: "/data" }],
-    });
-
-    expect(api.calls).toEqual([
-      {
-        method: "POST",
-        path: "/api/projects",
-        body: { name: "app", docker_image: "nginx:alpine" },
-      },
-      {
-        method: "POST",
-        path: "/api/projects/10/volumes",
-        body: { name: "data", target: "/data" },
-      },
-    ]);
-    expect(toolText(result)).toContain("Created volumes: data");
   });
 
   test("moor_deploy rejects non-repo GitHub URLs before side effects", async () => {

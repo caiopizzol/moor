@@ -2,11 +2,7 @@ import { registerCleanupTools } from "./cleanup";
 import { registerRegistryAndDnsTools, registerSourceCredentialTools } from "./credentials";
 import { registerEnvTools, registerStorageTools } from "./env";
 import { registerAsyncExecTools, registerExecTools } from "./exec";
-import {
-  registerProjectAdminTools,
-  registerProjectRemovalTools,
-  registerProjectTools,
-} from "./projects";
+import { registerProjectRemovalTools, registerProjectTools } from "./projects";
 import { registerRunTools } from "./runs";
 import { registerObservabilityTools, registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
@@ -23,7 +19,6 @@ export const coreTools = [
 ];
 
 export const advancedTools = [
-  { name: "Project administration", register: registerProjectAdminTools },
   { name: "Long-running commands", register: registerAsyncExecTools },
   { name: "Volumes & files", register: registerStorageTools },
   { name: "Registry credentials & DNS", register: registerRegistryAndDnsTools },

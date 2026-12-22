@@ -24,7 +24,6 @@ const core = [
   "moor_cron_run",
   "moor_env_delete",
   "moor_source_credentials_list",
-  "moor_source_credential_get",
   "moor_source_credential_add",
   "moor_source_credential_update",
   "moor_source_credential_delete",
@@ -36,8 +35,6 @@ const core = [
   "moor_cleanup_execute",
 ];
 const advanced = [
-  "moor_project_create",
-  "moor_project_update",
   "moor_exec_async",
   "moor_exec_status",
   "moor_exec_stop",
@@ -49,7 +46,6 @@ const advanced = [
   "moor_file_remove",
   "moor_dns_check",
   "moor_registry_credentials_list",
-  "moor_registry_credential_get",
   "moor_registry_credential_add",
   "moor_registry_credential_update",
   "moor_registry_credential_delete",
