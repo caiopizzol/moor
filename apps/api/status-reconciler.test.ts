@@ -6,6 +6,7 @@ const { default: db, requireRow } = await import("./db");
 const {
   parseContainerState,
   reconcileOnce,
+  recordLiveStop,
   requireLiveContainer,
   liveRequireErrorResponse,
   reconcileProjectStatusAfterInterrupt,
@@ -300,33 +301,89 @@ describe("an app that Moor stopped", () => {
     db.query("DELETE FROM projects").run();
   });
 
-  async function liveStateAfter(recorded: string, state: ContainerState) {
-    const { id } = makeProject("a", recorded, "C");
-    await reconcileOnce(async () => ({ ok: true, state }));
-    return db.query("SELECT live_status, live_exit_code FROM projects WHERE id = ?").get(id);
-  }
   const killed = { Running: false, ExitCode: 137 };
+  const inspected =
+    (state: ContainerState): Inspector =>
+    async () => ({ ok: true, state });
+  const inspectFails: Inspector = async () => ({ ok: false, kind: "error", message: "timeout" });
 
-  test("is stopped, not crashed, when Docker had to kill it", async () => {
-    expect(await liveStateAfter("stopped", killed)).toEqual({
+  function liveState(id: number) {
+    return db
+      .query("SELECT live_status, live_exit_code, live_error FROM projects WHERE id = ?")
+      .get(id);
+  }
+
+  test("is stopped at once, not crashed, when Docker had to kill it", async () => {
+    const { id } = makeProject("a", "running", "C");
+    await reconcileOnce(inspected({ Running: true }));
+    await recordLiveStop(id, "C", inspected(killed));
+    expect(liveState(id)).toEqual({
       live_status: "stopped",
       live_exit_code: 137,
+      live_error: null,
     });
   });
 
-  test("still shows a crash when Moor did not stop it or it ran out of memory", async () => {
-    expect(await liveStateAfter("running", killed)).toMatchObject({ live_status: "error" });
-    db.query("DELETE FROM projects").run();
-    expect(await liveStateAfter("stopped", { ...killed, OOMKilled: true })).toMatchObject({
-      live_status: "error",
+  test("stays stopped whatever a later build records", async () => {
+    const { id } = makeProject("a", "stopped", "C");
+    await recordLiveStop(id, "C", inspected(killed));
+    for (const status of ["building", "error", "stopped"]) {
+      db.query("UPDATE projects SET status = ? WHERE id = ?").run(status, id);
+      await reconcileOnce(inspected(killed));
+      expect(liveState(id)).toMatchObject({ live_status: "stopped", live_exit_code: 137 });
+    }
+    expect(await requireLiveContainer({ id, container_id: "C" }, inspected(killed))).toEqual({
+      ok: false,
+      reason: "not_running",
+      live_status: "stopped",
     });
   });
 
-  test("still shows as running if it is started outside Moor", async () => {
-    expect(await liveStateAfter("stopped", { Running: true })).toMatchObject({
-      live_status: "running",
+  test("is stopped even if Docker cannot be inspected right after the stop", async () => {
+    const { id } = makeProject("a", "stopped", "C");
+    await recordLiveStop(id, "C", inspectFails);
+    expect(liveState(id)).toEqual({
+      live_status: "stopped",
+      live_exit_code: null,
+      live_error: "timeout",
+    });
+    await reconcileOnce(inspected(killed));
+    expect(liveState(id)).toEqual({
+      live_status: "stopped",
+      live_exit_code: 137,
+      live_error: null,
     });
   });
+
+  test("shows a crash when it ran out of memory", async () => {
+    const { id } = makeProject("a", "stopped", "C");
+    await recordLiveStop(id, "C", inspected({ ...killed, OOMKilled: true }));
+    expect(liveState(id)).toMatchObject({ live_status: "error", live_exit_code: 137 });
+  });
+
+  test("shows a crash after it is started outside Moor", async () => {
+    const { id } = makeProject("a", "stopped", "C");
+    await recordLiveStop(id, "C", inspected(killed));
+    await reconcileOnce(inspected({ Running: true }));
+    expect(liveState(id)).toMatchObject({ live_status: "running" });
+    await reconcileOnce(inspected(killed));
+    expect(liveState(id)).toMatchObject({ live_status: "error" });
+  });
+});
+
+test("a crash is not hidden when a build recorded 'stopped' without stopping the app", async () => {
+  db.query("DELETE FROM projects").run();
+  const { id } = makeProject("a", "stopped", "C");
+  const target = { id, container_id: "C" };
+  for (const ExitCode of [1, 137]) {
+    await reconcileOnce(async () => ({ ok: true, state: { Running: true } }));
+    expect(
+      await requireLiveContainer(target, async () => ({
+        ok: true,
+        state: { Running: false, ExitCode },
+      })),
+    ).toEqual({ ok: false, reason: "not_running", live_status: "error" });
+  }
 });
 
 describe("#73 requireLiveContainer — action-path gate", () => {

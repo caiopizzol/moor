@@ -155,26 +155,39 @@ function recordContainerState(
   state: ContainerState,
 ): Exclude<LiveStatus, "missing"> {
   const { live_status, live_exit_code } = parseContainerState(state);
-  const project = db
-    .query<{ status: string | null }, import("bun:sqlite").SQLQueryBindings[]>(
-      "SELECT status FROM projects WHERE id = ?",
-    )
-    .get(projectId);
-  const stoppedOnRequest = project?.status === "stopped" && !state.OOMKilled;
-  const shown = live_status === "error" && stoppedOnRequest ? "stopped" : live_status;
+  const prev = db
+    .query<
+      { live_status: string | null; live_exit_code: number | null },
+      import("bun:sqlite").SQLQueryBindings[]
+    >("SELECT live_status, live_exit_code FROM projects WHERE id = ? AND container_id = ?")
+    .get(projectId, containerId);
+  const alreadyStopped =
+    prev?.live_status === "stopped" &&
+    (prev.live_exit_code === null || prev.live_exit_code === live_exit_code);
+  const shown =
+    live_status === "error" && alreadyStopped && !state.OOMKilled ? "stopped" : live_status;
   setProjectLiveState(projectId, containerId, shown, live_exit_code);
   return shown;
 }
 
-export async function refreshLiveState(
+async function refreshLiveState(
   projectId: number,
   containerId: string,
-  inspect: Inspector = realInspect,
+  inspect: Inspector,
 ): Promise<void> {
   const result = await inspect(containerId);
   if (result.ok) recordContainerState(projectId, containerId, result.state);
   else if (result.kind === "missing") setProjectLiveState(projectId, containerId, "missing", null);
   else writeLiveError(projectId, containerId, result.message);
+}
+
+export async function recordLiveStop(
+  projectId: number,
+  containerId: string,
+  inspect: Inspector = realInspect,
+): Promise<void> {
+  setProjectLiveState(projectId, containerId, "stopped", null);
+  await refreshLiveState(projectId, containerId, inspect);
 }
 
 function writeLiveError(projectId: number, containerId: string, message: string): void {

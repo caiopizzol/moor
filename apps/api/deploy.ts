@@ -21,7 +21,7 @@ import { getProjectVolumes } from "./routes/volumes";
 import { type ResolveFailure, resolveCredentialForBuild } from "./source-credential-resolver";
 import {
   reconcileProjectStatusAfterInterrupt,
-  refreshLiveState,
+  recordLiveStop,
   setProjectRecordedStatus,
 } from "./status-reconciler";
 import { type StartupResult, waitForStartup } from "./startup-check";
@@ -128,7 +128,7 @@ export type DeployDeps = {
   getResolvedProjectFiles: (projectId: number, envs: EnvVar[]) => ResolvedFile[];
   createAndStartContainer: typeof createAndStartContainer;
   stopContainer: typeof stopContainer;
-  refreshLiveState: (projectId: number, containerId: string) => Promise<void>;
+  recordLiveStop: (projectId: number, containerId: string) => Promise<void>;
   waitForStartup: (projectId: number, containerId: string) => Promise<StartupResult>;
   getProjectLifecycleState: (project: Project) => ProjectLifecycleState | null;
   syncCaddyRoutes: typeof syncCaddyRoutes;
@@ -158,7 +158,7 @@ function makeDefaultDeps(): DeployDeps {
     getResolvedProjectFiles,
     createAndStartContainer,
     stopContainer,
-    refreshLiveState,
+    recordLiveStop,
     waitForStartup,
     getProjectLifecycleState: (project) =>
       db
@@ -788,6 +788,6 @@ async function stopProjectAfterLifecycleLock(
   }
 
   deps.setProjectRecordedStatus(project.id, "stopped", containerId);
-  await deps.refreshLiveState(project.id, containerId);
+  await deps.recordLiveStop(project.id, containerId);
   return { kind: "json", body: { message: "Container stopped" } };
 }
