@@ -105,32 +105,6 @@ export function registerRegistryAndDnsTools(
   );
 
   server.registerTool(
-    "moor_registry_credential_get",
-    {
-      title: "Get Registry Credential",
-      description:
-        "Get a single stored registry credential by id. Returns metadata only - the raw secret is never returned. Use this before moor_registry_credential_delete to confirm the hostname you intend to delete.",
-      inputSchema: z.object({
-        id: z
-          .number()
-          .int()
-          .positive()
-          .describe("Credential id (from moor_registry_credentials_list)"),
-      }),
-    },
-    async ({ id }) => {
-      const res = await apiResponse.get(`${REGISTRY_PATH}/${id}`);
-      if (res.status === 404) throw new Error(`credential id=${id} not found`);
-      if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = await readJsonResponse(res, `${REGISTRY_PATH}/${id}`, RegistryCredentialSchema);
-      return {
-        content: [{ type: "text", text: renderCredentialLine(row) }],
-        structuredContent: row,
-      };
-    },
-  );
-
-  server.registerTool(
     "moor_registry_credential_add",
     {
       title: "Add Registry Credential",
@@ -224,7 +198,7 @@ export function registerRegistryAndDnsTools(
         confirm_hostname: z
           .string()
           .describe(
-            "Must equal the credential row's hostname exactly. Resolved via moor_registry_credential_get and compared before deletion.",
+            "Must equal the credential row's hostname exactly. moor_registry_credentials_list shows it.",
           ),
       }),
     },
@@ -286,32 +260,6 @@ export function registerSourceCredentialTools(
       return {
         content: [{ type: "text", text }],
         structuredContent: { rows: data.rows },
-      };
-    },
-  );
-
-  server.registerTool(
-    "moor_source_credential_get",
-    {
-      title: "Get Source Credential",
-      description:
-        "Get a single source credential by id. Returns metadata only. Use this before moor_source_credential_delete to confirm the label you intend to delete.",
-      inputSchema: z.object({
-        id: z
-          .number()
-          .int()
-          .positive()
-          .describe("Credential id (from moor_source_credentials_list)"),
-      }),
-    },
-    async ({ id }) => {
-      const res = await apiResponse.get(`${SOURCE_PATH}/${id}`);
-      if (res.status === 404) throw new Error(`source credential id=${id} not found`);
-      if (!res.ok) throw new Error(`Failed: ${res.status} ${await readErrorMessage(res)}`);
-      const row = await readJsonResponse(res, `${SOURCE_PATH}/${id}`, SourceCredentialSchema);
-      return {
-        content: [{ type: "text", text: renderSourceCredentialLine(row) }],
-        structuredContent: row,
       };
     },
   );
@@ -431,7 +379,7 @@ export function registerSourceCredentialTools(
         confirm_label: z
           .string()
           .describe(
-            "Must equal the credential row's label exactly. Resolved via moor_source_credential_get and compared before deletion.",
+            "Must equal the credential row's label exactly. moor_source_credentials_list shows it.",
           ),
       }),
     },

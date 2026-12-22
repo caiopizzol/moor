@@ -2,5 +2,5 @@
 144 docs/self-hosting.md
 17 fixtures/pickled/mcp-client-config/README.md
 93 packages/cli/README.md
-175 packages/mcp/README.md
+171 packages/mcp/README.md
 18 skills/use-moor/SKILL.md

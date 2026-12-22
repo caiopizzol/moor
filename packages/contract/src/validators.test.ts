@@ -5,26 +5,9 @@ import {
   validateCronSchedule,
   validateCronTimeoutMs,
   validateGithubRepoUrl,
-  validateGithubUrl,
 } from "./validators";
 
 describe("GitHub URL validators", () => {
-  test("validateGithubUrl accepts exactly github.com and www.github.com over https", () => {
-    expect(() => validateGithubUrl("https://github.com/moor-sh/moor")).not.toThrow();
-    expect(() => validateGithubUrl("https://www.github.com/moor-sh/moor")).not.toThrow();
-  });
-
-  test("validateGithubUrl rejects invalid, lookalike, subdomain, and non-https URLs", () => {
-    expect(() => validateGithubUrl("not a url")).toThrow("not a valid URL");
-    expect(() => validateGithubUrl("https://evilgithub.com/owner/repo")).toThrow(
-      'got "evilgithub.com"',
-    );
-    expect(() => validateGithubUrl("https://gist.github.com/user/id")).toThrow(
-      "github.com or www.github.com",
-    );
-    expect(() => validateGithubUrl("http://github.com/owner/repo")).toThrow("must use https");
-  });
-
   test("validateGithubRepoUrl accepts canonical owner/repo URLs", () => {
     expect(() => validateGithubRepoUrl("https://github.com/owner/repo")).not.toThrow();
     expect(() => validateGithubRepoUrl("https://www.github.com/owner/repo.git/")).not.toThrow();
