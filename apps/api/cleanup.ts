@@ -246,6 +246,36 @@ async function executeBuildCache(): Promise<ExecuteResult> {
   }
 }
 
+async function fetchParentImageId(id: string): Promise<string> {
+  const image = await dockerJson(`/v1.44/images/${encodeURIComponent(id)}/json`);
+  return isJsonObject(image) && typeof image.Parent === "string" ? image.Parent : "";
+}
+
+function deleteImage(id: string): Promise<Response> {
+  return fetch(`http://localhost/v1.44/images/${encodeURIComponent(id)}?noprune=true`, {
+    unix: SOCKET_PATH,
+    method: "DELETE",
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+async function deleteUnusedParents(firstParent: string): Promise<string | null> {
+  let id = firstParent;
+  try {
+    while (id !== "" && (await revalidateDanglingImage(id)) !== null) {
+      const parent = await fetchParentImageId(id);
+      const res = await deleteImage(id);
+      if (res.status === 409) return null;
+      if (!res.ok && res.status !== 404) throw new Error(`${res.status}: ${await res.text()}`);
+      id = parent;
+    }
+    return null;
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    return `image removed, but its unused parent ${id} was not (${reason}); plan and run the cleanup again`;
+  }
+}
+
 async function executeDanglingImage(id: string): Promise<ExecuteResult> {
   try {
     const expected = await revalidateDanglingImage(id);
@@ -259,14 +289,8 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
       };
     }
 
-    const res = await fetch(
-      `http://localhost/v1.44/images/${encodeURIComponent(id)}?noprune=true`,
-      {
-        unix: SOCKET_PATH,
-        method: "DELETE",
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
+    const parent = await fetchParentImageId(id);
+    const res = await deleteImage(id);
     if (!res.ok && res.status !== 404) {
       const body = await res.text();
 
@@ -285,12 +309,13 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
         error: `docker DELETE /images/${id} -> ${res.status}: ${body}`,
       };
     }
+    const parentError = await deleteUnusedParents(parent);
 
     return {
       category: "dangling_image",
       id,
       reclaimed_bytes: res.status === 404 ? 0 : expected,
-      error: null,
+      error: parentError,
     };
   } catch (e) {
     return {
