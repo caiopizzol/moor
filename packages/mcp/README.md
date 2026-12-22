@@ -87,8 +87,7 @@ Exit 0 with no output means the MCP connected, authenticated, and shut down clea
 
 ## Tools
 
-See the [recommended agent workflow](https://github.com/caiopizzol/moor/blob/main/docs/agent-workflow.md)
-for a deployment example. Run `bun run docs` in this package to regenerate the tables from the tool registrations.
+Run `bun run docs` in this package to regenerate the tables from the tool registrations.
 
 <!-- BEGIN generated-tools (bun run docs) -->
 
