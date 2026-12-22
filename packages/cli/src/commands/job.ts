@@ -10,6 +10,7 @@ const USAGE = `Usage:
 
 Start reads a JSON object with command and optional timeout_ms; - reads stdin.
 The API validates a shell command and timeout (60000–86400000 ms; default 24h).
+The server stores and logs the command; keep secrets in environment variables.
 Start returns run_id immediately; acceptance does not mean execution succeeded.
 Job IDs are async execution IDs, NOT the IDs used by moor run or cron.
 Status returns live output tails and state; exit 0 means retrieval succeeded.

@@ -17,7 +17,9 @@ export const ENV_USAGE = `Usage:
 
 Options:
   --env-file <path|->  Read a JSON object of environment values; - reads stdin
-  --json               Emit one JSON document; env set requires --env-file`;
+  --json               Emit one JSON document; env set requires --env-file
+
+Set and delete restart a running project. If the restart fails, the change stays saved.`;
 
 const ENV_LIST_USAGE = "Usage: moor env list <project> [--json]";
 

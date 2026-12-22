@@ -13,7 +13,8 @@ const USAGE = `Usage: moor exec <project> [--json] -- <shell command>
        moor exec <project> <shell command>
 
 --json requires -- before the command. Quote shell expressions to prevent local expansion.
-Arguments after -- are joined with spaces and sent as a shell command, not an argv array.`;
+Arguments after -- are joined with spaces and sent as a shell command, not an argv array.
+The server logs the command; keep secrets in environment variables.`;
 
 export async function execCommand(
   args: string[],
