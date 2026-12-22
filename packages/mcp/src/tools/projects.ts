@@ -345,7 +345,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .optional()
           .default(true)
           .describe(
-            "Build/pull and start after create/update. Default true. Setting false saves the settings and leaves the container untouched: domain changes apply right away, a new source, branch, or Dockerfile applies on moor_rebuild, and other changes apply on moor_restart. If a deployment is running for the project, the save waits for it to finish; if this call times out meanwhile, the save still applies.",
+            "Build/pull and start after create/update. Default true. Setting false saves the settings and leaves the container untouched: domain and domain_port changes apply right away; a new source, source credential, branch, or Dockerfile applies on moor_rebuild; other changes apply on moor_restart. If a deployment is running for the project, the save waits for it to finish; if this call times out meanwhile, the save still applies.",
           ),
         wait: z
           .boolean()
