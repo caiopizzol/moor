@@ -195,6 +195,26 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
   );
 
   server.registerTool(
+    "moor_stop",
+    {
+      title: "Stop Project",
+      description:
+        "Stop a project's container and keep its settings, env vars, crons, volumes and history. Right tool for pausing an app; use moor_project_delete only to remove it for good. The app stays stopped until moor_restart, moor_rebuild or moor_deploy starts it; a server reboot can also start it if its restart policy is always or on-failure. Its cron jobs do not run meanwhile; each one due is recorded as a failed run that says it was skipped. The app gets ten seconds to shut down before Docker kills it. If a deployment is running for the project, the stop waits for it to finish; if this call times out meanwhile, the stop still applies.",
+      inputSchema: z.object({
+        project: z.string().describe("Project name or ID"),
+      }),
+    },
+    async ({ project }) => {
+      const p = await resolveProject(project);
+      const res = await apiResponse.post(`/api/projects/${p.id}/stop`);
+      if (!res.ok) throw new Error(`Failed to stop: ${await readErrorMessage(res)}`);
+      return {
+        content: [{ type: "text", text: `${p.name} stopped. Start it again with moor_restart.` }],
+      };
+    },
+  );
+
+  server.registerTool(
     "moor_runs",
     {
       title: "List Project Run History",
