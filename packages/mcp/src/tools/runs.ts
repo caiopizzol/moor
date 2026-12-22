@@ -247,7 +247,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Get Run Detail",
       description:
-        "Fetch one cron or build run with its stdout and stderr. Output is tail-truncated (default 8 KiB per stream; max 65536) to keep responses under typical agent token limits. Use tail_bytes=0 for metadata-only.",
+        "Fetch one deploy or cron run with its stdout and stderr. Output is tail-truncated (default 8 KiB per stream; max 65536) to keep responses under typical agent token limits. Use tail_bytes=0 for metadata-only.",
       inputSchema: z.object({
         run_id: z
           .number()
@@ -299,7 +299,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Stop or Cancel a Run",
       description:
-        "Stops an active cron run or cancels an active build/pull run (from moor_rebuild / moor_deploy). Closing the connection to the Docker build/pull endpoint aborts the daemon-side job. Cancellation is only valid during the build/pull streaming phase — once the build finishes and container start has begun, the call returns not_cancellable. Returns one of: cancelled, cancelled_cron, not_cancellable, already_finished, not_active, not_found. These are all expected outcomes, not errors — the tool throws only on unexpected server failures.",
+        "Stops an active cron run or cancels an active deploy run (from moor_rebuild / moor_deploy). Closing the connection to the Docker build/pull endpoint aborts the daemon-side job. Cancellation is only valid during the build/pull streaming phase — once the build finishes and container start has begun, the call returns not_cancellable. Returns one of: cancelled, cancelled_cron, not_cancellable, already_finished, not_active, not_found. These are all expected outcomes, not errors — the tool throws only on unexpected server failures.",
       inputSchema: z.object({
         run_id: z.number().int().positive().describe("Run ID from moor_runs"),
       }),

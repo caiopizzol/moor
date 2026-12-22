@@ -12,7 +12,7 @@ List returns 20 deploy and cron run summaries per page without output bodies (de
 Get returns metadata and the last 8192 bytes per stream (0–65536 with --tail-bytes).
 Output may already be truncated on the server; total byte counts are preserved.
 List/get exit 0 means retrieval succeeded, even when the recorded run failed.
-Stop attempts cron/build cancellation once; use run IDs, never job IDs.
+Stop attempts deploy/cron cancellation once; use run IDs, never job IDs.
 Stop exits 0 only for a successful cancellation outcome; inspect result/message.
 Incomplete cancellation may leave processes running. Do not retry blindly.
 HTTP errors go to stderr; HTTP-success outcomes go to stdout. --json emits one document.`;
