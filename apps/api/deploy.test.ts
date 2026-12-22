@@ -2,6 +2,7 @@ process.env.MOOR_DB_PATH = ":memory:";
 
 import { describe, expect, test } from "bun:test";
 import type { BuildRunLike, DeployDeps, Project, ProjectActionResult } from "./deploy";
+import type { ContainerState, InspectResult } from "./status-reconciler";
 
 const {
   acquireProjectLifecycleLock,
@@ -128,6 +129,10 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     },
     recordLiveStop: async (_projectId, containerId, wasRunning) => {
       ops.push(`live-stop:${containerId}${wasRunning ? "" : ":already-stopped"}`);
+    },
+    inspectContainer: async () => ({ ok: true, state: { Running: false } }),
+    refreshLiveState: async (_projectId, containerId) => {
+      ops.push(`refresh:${containerId}`);
     },
     waitForStartup: async (_projectId, containerId) => {
       ops.push(`startup:${containerId}`);
@@ -413,6 +418,99 @@ describe("deployProject orchestration", () => {
       "create:throw",
       "status:error:null",
     ]);
+  });
+});
+
+describe("startProject with an existing container", () => {
+  const project = makeProject({ image_tag: "moor/app:latest", container_id: "container-old" });
+  const lifecycleOps = (ops: string[]) =>
+    ops
+      .filter((op) => /^(stop|create|status):/.test(op))
+      .map((op) => (op.startsWith("create:") ? "create" : op));
+
+  async function startWith(inspected: InspectResult) {
+    const ops: string[] = [];
+    const result = await startProject(
+      project,
+      makeDeps(ops, { inspectContainer: async () => inspected }),
+    );
+    return { ops, result };
+  }
+
+  test("leaves a running one alone and records it as running", async () => {
+    const { ops, result } = await startWith({ ok: true, state: { Running: true } });
+    expect(result).toMatchObject({ kind: "json", body: { already_running: true } });
+    expect(ops).toEqual(["drain", "status:running:container-old", "refresh:container-old"]);
+  });
+
+  for (const [name, inspected] of [
+    ["stopped", { ok: true, state: { Running: false, ExitCode: 1 } }],
+    ["missing", { ok: false, kind: "missing" }],
+  ] satisfies [string, InspectResult][]) {
+    test(`replaces a ${name} one without stopping it`, async () => {
+      const { ops, result } = await startWith(inspected);
+      expect(result).toEqual({ kind: "json", body: { message: "Container started" } });
+      expect(lifecycleOps(ops)).toEqual(["create", "status:running:container-1"]);
+    });
+  }
+
+  for (const [name, state] of [
+    ["paused", { Running: true, Paused: true }],
+    ["waiting to restart after a crash", { Running: true, Restarting: true }],
+    [
+      "briefly up in a crash loop",
+      { Running: true, RestartCount: 3, StartedAt: new Date().toISOString() },
+    ],
+  ] satisfies [string, ContainerState][]) {
+    test(`stops and replaces one that is ${name}`, async () => {
+      const { ops, result } = await startWith({ ok: true, state });
+      expect(result).toEqual({ kind: "json", body: { message: "Container restarted" } });
+      expect(lifecycleOps(ops)).toEqual([
+        "stop:container-old",
+        "status:stopped:container-old",
+        "create",
+        "status:running:container-1",
+      ]);
+    });
+  }
+
+  test("changes nothing when Docker cannot be reached", async () => {
+    const { ops, result } = await startWith({ ok: false, kind: "error", message: "ECONNREFUSED" });
+    expect(result).toMatchObject({ status: 503, body: { reason: "docker_error" } });
+    expect(ops).toEqual(["drain"]);
+  });
+
+  test("checks the container only after a stop in progress has finished", async () => {
+    let running = true;
+    let releaseStop: () => void = () => {};
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStop = resolve;
+    });
+    const deps = makeDeps([], {
+      inspectContainer: async () => ({ ok: true, state: { Running: running } }),
+      stopContainer: async () => {
+        await stopGate;
+        running = false;
+      },
+    });
+
+    const stopped = stopProject(project, deps);
+    const started = startProject(project, deps);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseStop();
+    await stopped;
+
+    expect(await started).toEqual({ kind: "json", body: { message: "Container started" } });
+  });
+
+  test("a deploy without a source still replaces a running one", async () => {
+    const ops: string[] = [];
+    await deployProject(
+      { ...project, github_url: null },
+      { noCache: false },
+      makeDeps(ops, { inspectContainer: async () => ({ ok: true, state: { Running: true } }) }),
+    );
+    expect(lifecycleOps(ops)).toEqual(["create", "status:running:container-1"]);
   });
 });
 

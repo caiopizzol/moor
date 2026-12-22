@@ -578,38 +578,27 @@ describe("#119 build-failure classification (pure helpers)", () => {
   });
 });
 
-describe("POST /api/projects/:id/start", () => {
-  async function startWithContainer(state: Record<string, unknown>) {
-    db.query("DELETE FROM projects").run();
-    const { id } = requireRow(
-      db
-        .query<{ id: number }, []>(
-          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
-        )
-        .get(),
-    );
-    const methods: string[] = [];
-    const docker = async (_input: string | URL | Request, init?: RequestInit) => {
-      methods.push(init?.method ?? "GET");
-      return Response.json({ State: state });
-    };
-    const spy = spyOn(globalThis, "fetch").mockImplementation(
-      Object.assign(docker, { preconnect: () => {} }),
-    );
+test("POST /api/projects/:id/start only reads a running container and corrects its status", async () => {
+  const { id } = insertProject("already-running");
+  db.query("UPDATE projects SET status = 'stopped', live_status = 'stopped' WHERE id = ?").run(id);
+  const methods: string[] = [];
+  const docker = async (_input: string | URL | Request, init?: RequestInit) => {
+    methods.push(init?.method ?? "GET");
+    return Response.json({ State: { Running: true } });
+  };
+  const spy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(docker, { preconnect: () => {} }),
+  );
+  try {
     const response = await call("POST", `/api/projects/${id}/start`);
-    spy.mockRestore();
-    return { response, methods };
-  }
-
-  test("leaves a running container alone", async () => {
-    const { response, methods } = await startWithContainer({ Running: true });
+    expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ already_running: true });
-    expect(methods).toEqual(["GET"]);
-  });
-
-  test("tries to start a stopped one", async () => {
-    const { response } = await startWithContainer({ Running: false, ExitCode: 0 });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: "No image built yet" });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(new Set(methods)).toEqual(new Set(["GET"]));
+  expect(db.query("SELECT status, live_status FROM projects WHERE id = ?").get(id)).toEqual({
+    status: "running",
+    live_status: "running",
   });
 });

@@ -20,8 +20,12 @@ import { getResolvedProjectFiles } from "./routes/files";
 import { getProjectVolumes } from "./routes/volumes";
 import { type ResolveFailure, resolveCredentialForBuild } from "./source-credential-resolver";
 import {
+  type Inspector,
+  parseContainerState,
+  realInspect,
   reconcileProjectStatusAfterInterrupt,
   recordLiveStop,
+  refreshLiveState,
   setProjectRecordedStatus,
 } from "./status-reconciler";
 import { type StartupResult, waitForStartup } from "./startup-check";
@@ -104,6 +108,10 @@ export type RestartProjectInput = {
   lifecycleLockHeld?: boolean;
 };
 
+type StartProjectInput = {
+  replaceRunning?: boolean;
+};
+
 export type BuildRunLike = {
   readonly id: number;
   readonly abort: AbortController;
@@ -129,6 +137,8 @@ export type DeployDeps = {
   createAndStartContainer: typeof createAndStartContainer;
   stopContainer: typeof stopContainer;
   recordLiveStop: (projectId: number, containerId: string, wasRunning: boolean) => Promise<void>;
+  inspectContainer: Inspector;
+  refreshLiveState: (projectId: number, containerId: string) => Promise<void>;
   waitForStartup: (projectId: number, containerId: string) => Promise<StartupResult>;
   getProjectLifecycleState: (project: Project) => ProjectLifecycleState | null;
   syncCaddyRoutes: typeof syncCaddyRoutes;
@@ -159,6 +169,8 @@ function makeDefaultDeps(): DeployDeps {
     createAndStartContainer,
     stopContainer,
     recordLiveStop,
+    inspectContainer: realInspect,
+    refreshLiveState,
     waitForStartup,
     getProjectLifecycleState: (project) =>
       db
@@ -378,7 +390,7 @@ export async function deployProject(
       writeLog("[run] no source, starting existing image");
       return input.lifecycleLockHeld
         ? startProjectAfterDrainCheck(project, deps)
-        : startProject(project, deps);
+        : startProject(project, deps, { replaceRunning: true });
     }
     writeLog("[run] no source or image_tag — nothing to do");
     return errorResult("No GitHub URL or Docker image configured", 400);
@@ -662,6 +674,7 @@ export async function buildProject(
 export async function startProject(
   project: Project,
   partialDeps?: Partial<DeployDeps>,
+  input: StartProjectInput = {},
 ): Promise<ProjectActionResult> {
   const deps = makeDeployDeps(partialDeps);
 
@@ -671,8 +684,45 @@ export async function startProject(
 
     const currentProject = refreshProjectLifecycleState(project, deps);
     if (!currentProject) return errorResult("Not found", 404);
+    if (!input.replaceRunning) {
+      const handled = await handleExistingContainer(currentProject, deps);
+      if (handled) return handled;
+    }
     return startProjectAfterDrainCheck(currentProject, deps);
   });
+}
+
+async function handleExistingContainer(
+  project: Project,
+  deps: DeployDeps,
+): Promise<ProjectActionResult | null> {
+  const containerId = project.container_id;
+  if (!containerId) return null;
+
+  const inspected = await deps.inspectContainer(containerId);
+  if (!inspected.ok) {
+    if (inspected.kind === "missing") return null;
+    return {
+      kind: "json",
+      body: { error: "Docker unreachable", reason: "docker_error", message: inspected.message },
+      status: 503,
+    };
+  }
+
+  const { state } = inspected;
+  if (!state.Running) return null;
+  if (state.Paused || parseContainerState(state).live_status !== "running") {
+    writeLog(`[start] container ${containerId} is paused or restarting, replacing it`);
+    return restartProject(project, deps, { lifecycleLockHeld: true });
+  }
+
+  writeLog(`[start] container ${containerId} is already running`);
+  deps.setProjectRecordedStatus(project.id, "running", containerId);
+  await deps.refreshLiveState(project.id, containerId);
+  return {
+    kind: "json",
+    body: { message: "Container is already running", already_running: true },
+  };
 }
 
 async function startProjectAfterDrainCheck(
