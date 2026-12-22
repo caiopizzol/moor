@@ -1,5 +1,4 @@
 92 README.md
 144 docs/self-hosting.md
 93 packages/cli/README.md
-171 packages/mcp/README.md
 18 skills/use-moor/SKILL.md

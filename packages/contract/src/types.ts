@@ -66,12 +66,6 @@ export type DeploySummary = {
   env_changes_pending_restart: boolean;
 };
 
-export type RunStartedEvent = {
-  run_id: number;
-  project_id: number;
-  status: "running";
-};
-
 export type Cron = {
   id: number;
   project_id: number;
@@ -142,17 +136,6 @@ export type MergeEnvVarsRequest = {
   vars: Record<string, string>;
 };
 
-export type DeleteEnvVarsResponse = {
-  deleted_keys: string[];
-  missing_keys: string[];
-  restarted: boolean;
-};
-
-export type MergeEnvVarsResponse = {
-  updated_keys: string[];
-  restarted: boolean;
-};
-
 export type PortMapping = {
   id: number;
   project_id: number;
@@ -164,38 +147,6 @@ export type PortMapping = {
 export type CreateProjectFileRequest =
   | { path: string; content: string; env_ref?: never; mode?: string }
   | { path: string; env_ref: string; content?: never; mode?: string };
-
-export type RedactedSecretKind = "github_classic_pat" | "github_fine_grained_pat" | "unknown";
-
-export type RedactedSecret = {
-  configured: true;
-  kind: RedactedSecretKind;
-};
-
-export type RegistryCredential = {
-  id: number;
-  hostname: string;
-  username: string;
-  secret: RedactedSecret;
-  created_at: IsoDateString;
-  updated_at: IsoDateString;
-};
-
-export type SourceCredentialState = "active" | "failed";
-
-export type SourceCredential = {
-  id: number;
-  hostname: string;
-  label: string;
-  username: string;
-  secret: RedactedSecret;
-  state: SourceCredentialState;
-  expires_at: IsoDateString | null;
-  last_checked_at: IsoDateString | null;
-  last_check_status: string | null;
-  created_at: IsoDateString;
-  updated_at: IsoDateString;
-};
 
 export type SourceCredentialCheckRequest = {
   github_url: string;
@@ -296,37 +247,6 @@ export type DockerDisk = {
   containers: DockerDiskCategory & { stopped_count: number };
   volumes: DockerDiskCategory;
   build_cache: { bytes: number; reclaimable_bytes: number; count: number };
-};
-
-export type ActiveWorkCounts = {
-  builds_in_flight: number;
-  execs_in_flight: number;
-  crons_in_flight: number;
-  terminals_open: number;
-};
-
-export type UpdateStatus = {
-  current: {
-    version: string;
-    image_id: string | null;
-    repo_digest: string | null;
-    started_at: IsoDateString;
-  };
-  available: {
-    latest_tag: string;
-    latest_digest: string | null;
-    update_available: boolean | null;
-    registry_error: string | null;
-  };
-  active_work: ActiveWorkCounts;
-  db_backup: {
-    last_backup_at: IsoDateString | null;
-    age_seconds: number | null;
-    location: string | null;
-  };
-  safe_to_update: boolean;
-  unsafe_reasons: string[];
-  recommended_command: string;
 };
 
 export type LogsResponse = {

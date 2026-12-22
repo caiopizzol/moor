@@ -43,8 +43,6 @@ moor exec api -- 'printf "%s\n" "$PORT"'
 moor project delete api --confirm api
 ```
 
-To connect an AI agent over MCP, run `moor mcp config --client claude-code` or `--client codex`.
-
 ## Input files
 
 Commands that take secrets or structured input read JSON from a file, or from stdin with `-`. Keep secrets out of command arguments.
@@ -82,7 +80,6 @@ moor project deploy app --github-url https://github.com/acme/app --source-creden
 
 - [moor](https://github.com/caiopizzol/moor) - install the server
 - [Self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md) - password reset, API keys, admin domain, backups
-- [`@moor-sh/mcp`](https://www.npmjs.com/package/@moor-sh/mcp) - MCP server for AI agents
 
 ## License
 

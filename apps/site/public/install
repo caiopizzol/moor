@@ -71,7 +71,7 @@ else
   PASSWORD_NOTE="generated new MOOR_INITIAL_PASSWORD in .env"
 fi
 
-# Optional: generate a MOOR_API_KEY for CLI/MCP/bearer-token access.
+# Optional: generate a MOOR_API_KEY for CLI or bearer-token access.
 # Opt-in via --with-api-key. Grants full admin (Docker socket) access -
 # treat the value like SSH access.
 API_KEY=""
@@ -107,7 +107,7 @@ if [ -n "$API_KEY" ]; then
   echo ""
   echo "MOOR_API_KEY (also stored in .env, grants full admin access):"
   echo "  $API_KEY"
-  echo "  CLI / MCP setup: https://github.com/caiopizzol/moor#cli-and-mcp"
+  echo "  CLI setup: https://github.com/caiopizzol/moor#cli"
 fi
 echo ""
 echo "Next steps:"
@@ -119,7 +119,7 @@ echo "  3. Open http://127.0.0.1:8080 and log in with the password above."
 echo "  4. Optionally remove MOOR_INITIAL_PASSWORD from .env after first login."
 echo ""
 if [ -z "$API_KEY" ]; then
-  echo "To enable CLI/MCP later, add MOOR_API_KEY=<random> to .env and run"
+  echo "To give scripts and agents access later, add MOOR_API_KEY=<random> to .env and run"
   echo "$COMPOSE up -d. See the README for details."
   echo ""
 fi
