@@ -21,7 +21,6 @@ import { getProjectVolumes } from "./routes/volumes";
 import { type ResolveFailure, resolveCredentialForBuild } from "./source-credential-resolver";
 import {
   type Inspector,
-  parseContainerState,
   realInspect,
   reconcileProjectStatusAfterInterrupt,
   recordLiveStop,
@@ -711,7 +710,7 @@ async function handleExistingContainer(
 
   const { state } = inspected;
   if (!state.Running) return null;
-  if (state.Paused || parseContainerState(state).live_status !== "running") {
+  if (state.Paused || state.Restarting) {
     writeLog(`[start] container ${containerId} is paused or restarting, replacing it`);
     return restartProject(project, deps, { lifecycleLockHeld: true });
   }

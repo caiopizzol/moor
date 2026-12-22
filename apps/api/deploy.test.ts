@@ -437,6 +437,13 @@ describe("startProject with an existing container", () => {
     return { ops, result };
   }
 
+  test("leaves one alone that Docker restarted moments ago", async () => {
+    const state = { Running: true, RestartCount: 1, StartedAt: new Date().toISOString() };
+    const { ops, result } = await startWith({ ok: true, state });
+    expect(result).toMatchObject({ kind: "json", body: { already_running: true } });
+    expect(lifecycleOps(ops)).toEqual(["status:running:container-old"]);
+  });
+
   test("leaves a running one alone and records it as running", async () => {
     const { ops, result } = await startWith({ ok: true, state: { Running: true } });
     expect(result).toMatchObject({ kind: "json", body: { already_running: true } });
@@ -457,10 +464,6 @@ describe("startProject with an existing container", () => {
   for (const [name, state] of [
     ["paused", { Running: true, Paused: true }],
     ["waiting to restart after a crash", { Running: true, Restarting: true }],
-    [
-      "briefly up in a crash loop",
-      { Running: true, RestartCount: 3, StartedAt: new Date().toISOString() },
-    ],
   ] satisfies [string, ContainerState][]) {
     test(`stops and replaces one that is ${name}`, async () => {
       const { ops, result } = await startWith({ ok: true, state });
@@ -491,6 +494,7 @@ describe("startProject with an existing container", () => {
       stopContainer: async () => {
         await stopGate;
         running = false;
+        return { wasRunning: true };
       },
     });
 
