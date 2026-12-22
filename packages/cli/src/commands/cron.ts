@@ -13,7 +13,9 @@ Create/update read a JSON object; - reads stdin. The API validates fields.
 Create requires name, schedule and command; optional timeout_ms and enabled.
 Jobs are enabled by default. Use enabled:false to create a disabled job.
 The server stores and logs the command; keep secrets in environment variables.
-Schedules use server-local time; commands run through the container's shell.
+Schedules use the Moor container's time zone, UTC by default. A job starts within
+a minute after its scheduled time, or is skipped if Moor or the app is down.
+Commands run through the container's shell.
 Update can change those fields or enabled. It does not trigger a run.
 Run triggers once, even if disabled, and returns run_id without waiting.
 Inspect that ID with moor run get, not moor job status. Do not retry blindly.

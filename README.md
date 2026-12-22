@@ -59,7 +59,7 @@ bunx @moor-sh/cli status
 # Or install globally: bun add -g @moor-sh/cli
 ```
 
-CLI logins last 30 days. Existing `MOOR_URL` and `MOOR_API_KEY` pairs remain supported for automation.
+On the server itself, no tunnel is needed: use `http://127.0.0.1:3000`. CLI logins last 30 days. Existing `MOOR_URL` and `MOOR_API_KEY` pairs remain supported for automation.
 
 To connect an AI agent over MCP, generate a config snippet for the [MCP server](packages/mcp/README.md) with the `MOOR_API_KEY` from the server's `.env`:
 
