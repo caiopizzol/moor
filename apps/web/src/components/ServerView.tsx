@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { type XTermHandle, XTermPanel } from "./XTermPanel";
 
 type Stats = {
   hostname: string;
@@ -16,8 +15,6 @@ type Stats = {
 
 export function ServerView() {
   const [stats, setStats] = useState<Stats | null>(null);
-  const xtermRef = useRef<XTermHandle>(null);
-  const wsRef = useRef<WebSocket | null>(null);
 
   const loadStats = useCallback(async () => {
     try {
@@ -31,52 +28,6 @@ export function ServerView() {
     const interval = setInterval(loadStats, 10000);
     return () => clearInterval(interval);
   }, [loadStats]);
-
-  useEffect(() => {
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${protocol}//${window.location.host}/api/terminal`);
-    wsRef.current = ws;
-    ws.binaryType = "arraybuffer";
-
-    ws.onopen = () => {
-      xtermRef.current?.focus();
-    };
-
-    ws.onmessage = (e) => {
-      if (e.data instanceof ArrayBuffer) {
-        xtermRef.current?.write(new Uint8Array(e.data));
-      } else if (typeof e.data === "string") {
-        xtermRef.current?.write(e.data);
-      }
-    };
-
-    ws.onclose = (e) => {
-      xtermRef.current?.write(
-        `\r\n\x1b[90m[Connection closed: ${e.reason || "disconnected"}]\x1b[0m\r\n`,
-      );
-    };
-
-    ws.onerror = () => {
-      xtermRef.current?.write("\r\n\x1b[31m[Connection error]\x1b[0m\r\n");
-    };
-
-    return () => {
-      ws.close();
-      wsRef.current = null;
-    };
-  }, []);
-
-  const handleData = (data: string) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(data);
-    }
-  };
-
-  const handleResize = (cols: number, rows: number) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "resize", cols, rows }));
-    }
-  };
 
   return (
     <div className="detail">
@@ -141,10 +92,6 @@ export function ServerView() {
           ))}
         </div>
       )}
-
-      <div className="server-terminal-section">
-        <XTermPanel handle={xtermRef} interactive onData={handleData} onResize={handleResize} />
-      </div>
     </div>
   );
 }

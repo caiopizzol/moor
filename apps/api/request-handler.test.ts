@@ -123,9 +123,7 @@ describe("HTTP authentication boundary", () => {
 
   test("terminal upgrades are rejected before the server upgrade hook", async () => {
     completeSetup();
-    const hostTerminal = await request("/api/terminal");
     const projectTerminal = await request("/api/projects/1/terminal");
-    expect(hostTerminal?.status).toBe(401);
     expect(projectTerminal?.status).toBe(401);
     expect(upgradeCalls).toBe(0);
   });
@@ -133,7 +131,7 @@ describe("HTTP authentication boundary", () => {
   test("terminal upgrades reject a lookalike Origin host", async () => {
     completeSetup();
     process.env.MOOR_API_KEY = "test-api-key";
-    const res = await request("/api/terminal", {
+    const res = await request("/api/projects/1/terminal", {
       headers: {
         Authorization: "Bearer test-api-key",
         Host: "example.com",
@@ -163,15 +161,34 @@ describe("HTTP authentication boundary", () => {
   test("terminal upgrades with a matching Origin reach the upgrade hook", async () => {
     completeSetup();
     process.env.MOOR_API_KEY = "test-api-key";
+    db.query("INSERT INTO projects (id, name, container_id) VALUES (1, 'app', 'c1')").run();
+    const docker = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ State: { Status: "running", Running: true } }),
+    );
+    try {
+      const res = await request("/api/projects/1/terminal", {
+        headers: {
+          Authorization: "Bearer test-api-key",
+          Host: "Example.com:8443",
+          Origin: "https://example.com:8443",
+        },
+      });
+      expect(res).toBeUndefined();
+      expect(upgradeCalls).toBe(1);
+    } finally {
+      docker.mockRestore();
+      db.query("DELETE FROM projects").run();
+    }
+  });
+
+  test("the removed server terminal route is not served", async () => {
+    completeSetup();
+    process.env.MOOR_API_KEY = "test-api-key";
     const res = await request("/api/terminal", {
-      headers: {
-        Authorization: "Bearer test-api-key",
-        Host: "Example.com:8443",
-        Origin: "https://example.com:8443",
-      },
+      headers: { Authorization: "Bearer test-api-key" },
     });
-    expect(res).toBeUndefined();
-    expect(upgradeCalls).toBe(1);
+    expect(res?.status).toBe(404);
+    expect(upgradeCalls).toBe(0);
   });
 });
 
