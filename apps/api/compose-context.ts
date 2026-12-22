@@ -104,7 +104,7 @@ export function parseLabels(
         ok: false,
         error: {
           reason: "config_file_outside_working_dir",
-          message: `Compose config_files entry ${cf} is not under working_dir ${workingDir}; the respawner only bind-mounts working_dir, so this file is invisible to it. Recreate moor without the host-only -f override (e.g. \`docker compose up -d --force-recreate moor\` with just the in-repo compose files) before invoking moor_update_apply. See #99.`,
+          message: `Compose config_files entry ${cf} is not under working_dir ${workingDir}; the respawner only bind-mounts working_dir, so this file is invisible to it. Recreate moor without the host-only -f override (e.g. \`docker compose up -d --force-recreate moor\` with just the in-repo compose files) before running moor server update apply. See #99.`,
         },
       };
     }

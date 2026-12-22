@@ -130,7 +130,7 @@ write_marker() {
 # config_files captured at moor's launch). #105: we used to append
 # `-f .update-{override,rollback}-<id>.yml` here, which Compose then
 # baked into the new container's `config_files` label permanently,
-# poisoning the next moor_update_apply (the #99 validator rejects
+# poisoning the next update apply (the #99 validator rejects
 # entries outside working_dir). The fix is to never append our own
 # `-f` and let the retag handle the image swap: callers pull-and-tag
 # the target (apply) or tag prev_image_id (rollback) onto :latest, and

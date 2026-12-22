@@ -79,7 +79,7 @@ db.exec(`
   -- explicitly stoppable, with bounded output. state is one of:
   --   'running'   exec is in flight; in-memory map holds the kill handle
   --   'exited'    process completed naturally; exit_code is set
-  --   'stopped'   killed by moor_exec_stop, kill confirmed (no survivors)
+  --   'stopped'   killed by a job stop request, kill confirmed (no survivors)
   --   'timed_out' safety timer (timeout_ms) expired; kill ran
   --   'error'     something went wrong (e.g. lost during restart, no handle)
   CREATE TABLE IF NOT EXISTS exec_runs (

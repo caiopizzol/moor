@@ -230,7 +230,7 @@ describe("update-apply: unsafe reason categories (default-deny contract)", () =>
 
   test("every backup reason is accepted", async () => {
     for (const reason of [
-      "no recent DB backup (run moor_db_backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
+      "no recent DB backup (run moor server backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
       "last backup 73h ago (older than 24h)",
     ]) {
       reset();
@@ -266,6 +266,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
+    expect(errorReason(r.error)).toContain("1 build/pull in flight");
     expect(listAudit().length).toBe(0);
     expect(getDrainState().enabled).toBe(false);
   });
@@ -412,6 +413,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
     expect(errorReason(r.error)).toContain("already on the latest digest");
+    expect(errorReason(r.error)).toContain("moor server update apply --target-digest");
     expect(listAudit().length).toBe(0);
   });
 

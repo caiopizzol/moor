@@ -132,7 +132,7 @@ export async function applyUpdate(
         code: "preflight_failed",
         reason:
           status.available.registry_error ??
-          'update_available is unknown (locally-built image?); pass bypass: ["unknown_digest"] to apply anyway',
+          'update_available is unknown (locally-built image?). Only a direct API call with a target_digest and bypass: ["unknown_digest"] can apply an update anyway',
       },
     };
   }
@@ -162,7 +162,7 @@ export async function applyUpdate(
       ok: false,
       error: {
         code: "preflight_failed",
-        reason: `active work in flight; pass bypass: ["active_work"] to interrupt and proceed`,
+        reason: `active work in flight: ${activeWorkReasons.join("; ")}. Wait for it to finish or stop it, then try again. A direct API call with bypass: ["active_work"] interrupts it instead.`,
         unsafe_reasons: status.unsafe_reasons,
       },
     };
@@ -174,7 +174,7 @@ export async function applyUpdate(
       error: {
         code: "preflight_failed",
         reason:
-          "already on the latest digest; no update to apply. Pass an explicit target_digest if you want to re-apply intentionally.",
+          "already on the latest digest; no update to apply. Pass an explicit target_digest (moor server update apply --target-digest sha256:<64 lowercase hex characters>) if you want to re-apply intentionally.",
       },
     };
   }

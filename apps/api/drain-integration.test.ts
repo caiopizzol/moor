@@ -60,7 +60,7 @@ async function expectDrain503(res: Response): Promise<void> {
   expect(body.error).toBe("moor is draining");
   expect(body.reason).toBe("upgrading");
   expect(body.expires_at).not.toBeNull();
-  expect(body.hint).toContain("moor_drain_disable");
+  expect(body.hint).toContain("moor server drain disable");
 }
 
 describe("#79 drain gates on action routes", () => {
@@ -166,7 +166,7 @@ describe("#79 drain gates on action routes", () => {
     expect(res.status).toBe(503);
     const body = z.object({ error: z.string(), hint: z.string() }).parse(await res.json());
     expect(body.error).toBe("moor is draining");
-    expect(body.hint).toContain("moor_drain_disable");
+    expect(body.hint).toContain("moor server drain disable");
   });
 });
 

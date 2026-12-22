@@ -152,7 +152,7 @@ describe("POST /api/deploy", () => {
     expect(await toGithub.json()).toMatchObject({
       ready: true,
       action: "update",
-      next_action: "Call moor_deploy with update_existing=true and run=false.",
+      next_action: "Run moor project deploy app --update-existing --no-run with the same options.",
     });
 
     db.query("UPDATE projects SET github_url = ?, docker_image = NULL WHERE name = 'app'").run(
@@ -322,7 +322,7 @@ describe("POST /api/deploy", () => {
       [
         { ok: true, reachable: true, auto_selected_credential_id: 8 },
         "source_credential_required",
-        "source_credential_id=8",
+        "source_credential_id=8 (add --source-credential-id 8 to moor project deploy)",
       ],
       [{ ok: false, code: "branch_not_found", branch: "main" }, "branch_not_found", '"main"'],
       [
@@ -765,7 +765,8 @@ describe("POST /api/deploy", () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'Project "app" already exists. Pass update_existing: true to update it.',
+      error:
+        'Project "app" already exists. Pass update_existing: true (moor project deploy app --update-existing) to update it.',
     });
     expect(db.query("SELECT docker_image FROM projects WHERE name = 'app'").get()).toEqual({
       docker_image: "nginx:old",
@@ -1100,7 +1101,7 @@ describe("POST /api/deploy", () => {
     expect(conflict.status).toBe(409);
     expect(await conflict.json()).toEqual({
       error:
-        '[volumes] conflict adding data: existing target "/data" differs from requested "/other". Keep the existing target or omit this volume from moor_deploy. To move the mount, set MOOR_MCP_PROFILE=full and restart the MCP client, then use moor_volume_remove and moor_volume_add, followed by moor_restart.',
+        '[volumes] conflict adding data: existing target "/data" differs from requested "/other". Keep the existing target or omit this volume from moor project deploy. To move the mount and keep its data, run moor volume remove app data, then deploy again with --volume data:/other.',
     });
   });
 });

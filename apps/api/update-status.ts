@@ -85,7 +85,7 @@ export function buildUnsafeReasons(input: {
   }
   if (input.backup_age_seconds === null) {
     reasons.push(
-      "no recent DB backup (run moor_db_backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
+      "no recent DB backup (run moor server backup or set MOOR_DB_BACKUP_INTERVAL_HOURS; see #90)",
     );
   } else if (input.backup_age_seconds > BACKUP_MAX_AGE_SECONDS) {
     const hours = Math.round(input.backup_age_seconds / 3600);

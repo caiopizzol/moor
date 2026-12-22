@@ -43,7 +43,7 @@ describe("#65 BuildRun lifecycle", () => {
     projectId = makeProject();
   });
 
-  test("INSERTs a row at construction with finished_at NULL — visible to moor_run_get mid-build", () => {
+  test("INSERTs a row at construction with finished_at NULL — visible to moor run get mid-build", () => {
     const run = new BuildRun(projectId);
     const row = requireRow(
       db
