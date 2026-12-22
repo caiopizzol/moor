@@ -101,7 +101,7 @@ describe("appendProjectEvent — dedup contract", () => {
 
 describe("setProjectLiveState — writes live_* and emits poll event on change", () => {
   test("emits live:<status> only when live_status actually changes", () => {
-    const id = makeProject("p1");
+    const id = makeProject("p1", "stopped", "abc");
 
     setProjectLiveState(id, "abc", "running", null);
 
@@ -129,7 +129,7 @@ describe("setProjectLiveState — writes live_* and emits poll event on change",
   });
 
   test("never mutates recorded status (#71 dual-field semantic)", () => {
-    const id = makeProject("p1", "running");
+    const id = makeProject("p1", "running", "abc");
     setProjectLiveState(id, "abc", "stopped", 0);
     const proj = requireRow(
       db
@@ -155,7 +155,7 @@ describe("setProjectRecordedStatus — writes status and emits moor_action event
   });
 
   test("never mutates live_* state", () => {
-    const id = makeProject("p1");
+    const id = makeProject("p1", "stopped", "abc");
     setProjectLiveState(id, "abc", "running", null);
     setProjectRecordedStatus(id, "stopped", "abc");
     const proj = requireRow(

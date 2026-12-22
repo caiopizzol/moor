@@ -1,3 +1,4 @@
+import { currentProjectStatus } from "@moor-sh/contract";
 import type { Project } from "../lib/api";
 import { Logo } from "./Logo";
 
@@ -91,7 +92,7 @@ function CollapsedSidebar({
             onClick={() => onSelect(p.id)}
           >
             <span className="project-letter">{p.name[0]?.toUpperCase()}</span>
-            <span className={`status-dot-overlay ${p.status}`} />
+            <span className={`status-dot-overlay ${currentProjectStatus(p)}`} />
             <span className="icon-tooltip">{p.name}</span>
           </button>
         ))}
@@ -169,7 +170,7 @@ export function ProjectList({
             className={`project-item ${!serverSelected && p.id === selectedId ? "active" : ""}`}
             onClick={() => onSelect(p.id)}
           >
-            <span className={`status-dot ${p.status}`} />
+            <span className={`status-dot ${currentProjectStatus(p)}`} />
             <span className="name">{p.name}</span>
           </button>
         ))}

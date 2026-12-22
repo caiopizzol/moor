@@ -165,10 +165,12 @@ body,
 .status-dot.stopped {
   background: var(--text-dim);
 }
+.status-dot.restarting,
 .status-dot.building,
 .status-dot.pulling {
   background: var(--yellow);
 }
+.status-dot.missing,
 .status-dot.error {
   background: var(--red);
 }
@@ -264,10 +266,12 @@ body,
 .status-dot-overlay.stopped {
   background: var(--text-dim);
 }
+.status-dot-overlay.restarting,
 .status-dot-overlay.building,
 .status-dot-overlay.pulling {
   background: var(--yellow);
 }
+.status-dot-overlay.missing,
 .status-dot-overlay.error {
   background: var(--red);
 }
@@ -792,6 +796,7 @@ code,
 .badge-status.stopped {
   color: var(--text-muted);
 }
+.badge-status.missing,
 .badge-status.error {
   color: var(--red);
 }

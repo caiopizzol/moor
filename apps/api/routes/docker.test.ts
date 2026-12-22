@@ -310,6 +310,11 @@ describe("#74 buildLogsResponse — each state branch", () => {
     expect(r.body.state).toBe("exited");
   });
 
+  test("ok + live_status='restarting' → state='restarting'", () => {
+    const r = buildLogsResponse({ ok: true, logs: "x", lastTimestamp: 0 }, "restarting");
+    expect(r.body.state).toBe("restarting");
+  });
+
   test("ok + live_status=null (reconciler hasn't ticked) → state='ok'", () => {
     const r = buildLogsResponse({ ok: true, logs: "x", lastTimestamp: 0 }, null);
     expect(r.body.state).toBe("ok");

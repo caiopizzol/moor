@@ -9,20 +9,39 @@ const INTERVAL_MS = 30_000;
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
 let cycleRunning = false;
 
-export type LiveStatus = "running" | "stopped" | "error" | "missing";
+export type LiveStatus = "running" | "restarting" | "stopped" | "error" | "missing";
+
+const DOCKER_BACKOFF_RESET_MS = 10_000;
 
 export type ContainerState = {
   Running: boolean;
+  Restarting?: boolean;
   ExitCode?: number;
   OOMKilled?: boolean;
+  RestartCount?: number;
+  StartedAt?: string;
 };
 
-export function parseContainerState(state: ContainerState): {
+function restartedRecently(state: ContainerState, nowMs: number): boolean {
+  if (!state.RestartCount || !state.StartedAt) return false;
+  return nowMs - Date.parse(state.StartedAt) < DOCKER_BACKOFF_RESET_MS;
+}
+
+export function parseContainerState(
+  state: ContainerState,
+  nowMs = Date.now(),
+): {
   live_status: Exclude<LiveStatus, "missing">;
   live_exit_code: number | null;
 } {
+  if (state.Restarting) {
+    return { live_status: "restarting", live_exit_code: state.ExitCode ?? null };
+  }
   if (state.Running) {
-    return { live_status: "running", live_exit_code: null };
+    return {
+      live_status: restartedRecently(state, nowMs) ? "restarting" : "running",
+      live_exit_code: null,
+    };
   }
   const exitCode = state.ExitCode ?? 0;
   if (exitCode === 0 && !state.OOMKilled) {
@@ -31,11 +50,14 @@ export function parseContainerState(state: ContainerState): {
   return { live_status: "error", live_exit_code: exitCode };
 }
 
-export function readContainerState(value: unknown): ContainerState | null {
+export function readContainerState(value: unknown, restartCount?: unknown): ContainerState | null {
   if (!isJsonObject(value) || typeof value.Running !== "boolean") return null;
   const state: ContainerState = { Running: value.Running };
+  if (typeof value.Restarting === "boolean") state.Restarting = value.Restarting;
   if (typeof value.ExitCode === "number") state.ExitCode = value.ExitCode;
   if (typeof value.OOMKilled === "boolean") state.OOMKilled = value.OOMKilled;
+  if (typeof value.StartedAt === "string") state.StartedAt = value.StartedAt;
+  if (typeof restartCount === "number") state.RestartCount = restartCount;
   return state;
 }
 
@@ -57,7 +79,7 @@ export const realInspect: Inspector = async (containerId: string) => {
       return { ok: false, kind: "error", message: `inspect ${res.status}` };
     }
     const data = await readJsonValue(res);
-    const state = isJsonObject(data) ? readContainerState(data.State) : null;
+    const state = isJsonObject(data) ? readContainerState(data.State, data.RestartCount) : null;
     if (!state) {
       return { ok: false, kind: "error", message: "inspect returned no valid State object" };
     }
@@ -83,14 +105,15 @@ export function setProjectLiveState(
         live_status: string | null;
       },
       import("bun:sqlite").SQLQueryBindings[]
-    >("SELECT live_status FROM projects WHERE id = ?")
-    .get(projectId);
+    >("SELECT live_status FROM projects WHERE id = ? AND container_id IS ?")
+    .get(projectId, containerId);
+  if (!prev) return;
   db.query(
     `UPDATE projects
      SET live_status = ?, live_exit_code = ?, live_checked_at = datetime('now'), live_error = NULL
      WHERE id = ?`,
   ).run(liveStatus, liveExitCode, projectId);
-  if (prev && prev.live_status !== liveStatus) {
+  if (prev.live_status !== liveStatus) {
     appendProjectEvent({
       projectId,
       containerId,
@@ -200,7 +223,7 @@ export async function requireLiveContainer(
   }
   const parsed = parseContainerState(result.state);
   setProjectLiveState(project.id, project.container_id, parsed.live_status, parsed.live_exit_code);
-  if (parsed.live_status === "running") return { ok: true };
+  if (result.state.Running && !result.state.Restarting) return { ok: true };
   return { ok: false, reason: "not_running", live_status: parsed.live_status };
 }
 

@@ -1,3 +1,4 @@
+import { currentProjectStatus } from "@moor-sh/contract";
 import { useCallback, useEffect, useState } from "react";
 import { api, type PortMapping, type Project, type Run, type TerminalSession } from "../lib/api";
 import { BuildOutput } from "./BuildOutput";
@@ -84,7 +85,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
   const isImageProject = !!project.docker_image;
   const actionLoading = action !== null;
 
-  const displayStatus = action || project.status;
+  const displayStatus = action || currentProjectStatus(project);
 
   const startStreamingRun = async (noCache = false) => {
     setAction("building");

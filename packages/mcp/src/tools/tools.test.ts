@@ -759,6 +759,18 @@ describe("run and log tools", () => {
     expect(toolText(result)).toBe("(project hasn't been started yet \u2014 no container)");
   });
 
+  test("moor_logs tells the agent when the app is crash looping", async () => {
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
+    api.on("GET", "/api/projects/7/logs?tail=100", () =>
+      json({ logs: "missing DATABASE_URL", state: "restarting" }),
+    );
+
+    const result = await server.call("moor_logs", { project: "app" });
+
+    expect(toolText(result)).toContain("missing DATABASE_URL");
+    expect(toolText(result)).toContain("container keeps exiting");
+  });
+
   test("moor_logs surfaces API error JSON and Docker 502 details", async () => {
     const { api, server } = createHarness((server, client) => registerRunTools(server, client));
     api.on("GET", "/api/projects/7/logs?tail=25", () => errorJson("container inspect failed", 500));
