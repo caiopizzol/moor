@@ -35,29 +35,41 @@ export async function waitForStartup(
 ): Promise<StartupResult> {
   const startedWatchingAt = clock.now();
   let lastCrash: ContainerState | null = null;
+  let currentStart: string | undefined;
+  let upSince = startedWatchingAt;
 
   while (true) {
     const result = await inspect(containerId);
-    if (!result.ok) {
-      return result.kind === "missing" ? crashed("container was removed") : { ok: true };
-    }
-
-    const { state } = result;
     const now = clock.now();
-    const { live_status, live_exit_code } = parseContainerState(state, now);
-    setProjectLiveState(projectId, containerId, live_status, live_exit_code);
+    const timedOut = now - startedWatchingAt >= GIVE_UP_AFTER_MS;
 
-    if (live_status === "error") return crashed(exitDetail(state));
-    if (live_status === "stopped") return { ok: true };
+    if (result.ok) {
+      const { state } = result;
+      const { live_status, live_exit_code } = parseContainerState(state, now);
+      setProjectLiveState(projectId, containerId, live_status, live_exit_code);
 
-    if (state.Restarting) lastCrash = state;
-    const watchedMs = now - startedWatchingAt;
-    if (live_status === "running" && watchedMs >= STABLE_AFTER_MS) return { ok: true };
-    if (watchedMs >= GIVE_UP_AFTER_MS) {
-      return crashed(
-        lastCrash ? `keeps restarting (last ${exitDetail(lastCrash)})` : "keeps restarting",
-      );
+      if (live_status === "error") return crashed(exitDetail(state));
+      if (live_status === "stopped") return { ok: true };
+
+      if (state.Restarting) lastCrash = state;
+      if (state.Restarting || state.StartedAt !== currentStart) {
+        currentStart = state.StartedAt;
+        upSince = now;
+      }
+      if (now - upSince >= STABLE_AFTER_MS) return { ok: true };
+      if (timedOut && live_status === "running") return { ok: true };
+      if (timedOut) {
+        return crashed(
+          lastCrash ? `keeps restarting (last ${exitDetail(lastCrash)})` : "keeps restarting",
+        );
+      }
+    } else if (result.kind === "missing") {
+      setProjectLiveState(projectId, containerId, "missing", null);
+      return crashed("container was removed");
+    } else if (timedOut) {
+      return { ok: true };
     }
+
     await clock.sleep(POLL_INTERVAL_MS);
   }
 }

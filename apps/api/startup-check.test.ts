@@ -53,13 +53,14 @@ describe("waitForStartup", () => {
   });
 
   test("a crash loop fails with the app's exit code, even when last seen briefly up", async () => {
-    const { result } = await watch((elapsed) =>
+    const { result, elapsedMs } = await watch((elapsed) =>
       elapsed % 2_000 < 1_000
         ? upSince(elapsed, Math.floor(elapsed / 2_000))
         : container({ Running: true, Restarting: true, ExitCode: 7 }),
     );
     expect(result.ok).toBe(false);
     expect(result).toHaveProperty("message", expect.stringContaining("exited with code 7"));
+    expect(elapsedMs).toBe(15_000);
     expect(liveStatus()).toEqual({ live_status: "restarting" });
   });
 
@@ -70,6 +71,26 @@ describe("waitForStartup", () => {
         : upSince(1_000, 1),
     );
     expect(result).toEqual({ ok: true });
+  });
+
+  test("an app that crashes late still gets five seconds to prove it recovered", async () => {
+    const { result, elapsedMs } = await watch((elapsed) => {
+      if (elapsed < 4_750) return upSince(0, 0);
+      if (elapsed < 5_250) {
+        return container({ Running: true, Restarting: true, ExitCode: 1, RestartCount: 1 });
+      }
+      return upSince(5_250, 1);
+    });
+    expect(result).toEqual({ ok: true });
+    expect(elapsedMs).toBe(10_250);
+  });
+
+  test("a restart that falls between two checks starts the five seconds again", async () => {
+    const { result, elapsedMs } = await watch((elapsed) =>
+      elapsed < 3_000 ? upSince(0, 0) : upSince(3_000, 1),
+    );
+    expect(result).toEqual({ ok: true });
+    expect(elapsedMs).toBe(8_000);
   });
 
   test("a crash with no restart policy fails immediately", async () => {
@@ -86,5 +107,27 @@ describe("waitForStartup", () => {
   test("an unreachable Docker does not turn a started container into a failure", async () => {
     const { result } = await watch(() => ({ ok: false, kind: "error", message: "timeout" }));
     expect(result).toEqual({ ok: true });
+  });
+
+  test("one failed inspect does not hide a crash", async () => {
+    const { result } = await watch((elapsed) =>
+      elapsed === 0
+        ? { ok: false, kind: "error", message: "timeout" }
+        : container({ Running: false, ExitCode: 3 }),
+    );
+    expect(result).toHaveProperty("message", expect.stringContaining("exited with code 3"));
+  });
+
+  test("an app that never restarted passes when Docker only answers near the deadline", async () => {
+    const { result } = await watch((elapsed) =>
+      elapsed < 12_000 ? { ok: false, kind: "error", message: "timeout" } : upSince(0, 0),
+    );
+    expect(result).toEqual({ ok: true });
+  });
+
+  test("a container removed during the check fails and is recorded as missing", async () => {
+    const { result } = await watch(() => ({ ok: false, kind: "missing" }));
+    expect(result).toHaveProperty("message", expect.stringContaining("was removed"));
+    expect(liveStatus()).toEqual({ live_status: "missing" });
   });
 });
