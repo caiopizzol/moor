@@ -174,7 +174,7 @@ export async function applyUpdate(
       error: {
         code: "preflight_failed",
         reason:
-          "already on the latest digest; no update to apply. Pass an explicit target_digest (moor server update apply --target-digest) if you want to re-apply intentionally.",
+          "already on the latest digest; no update to apply. Pass an explicit target_digest (moor server update apply --target-digest sha256:<digest>) if you want to re-apply intentionally.",
       },
     };
   }

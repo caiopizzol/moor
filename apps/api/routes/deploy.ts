@@ -128,7 +128,7 @@ export async function handleDeploy(
       .get(input.name);
     if (existing && !input.update_existing) {
       return errorResponse(
-        `Project "${input.name}" already exists. Pass update_existing: true (moor project deploy --update-existing) to update it.`,
+        `Project "${input.name}" already exists. Pass update_existing: true (moor project deploy ${input.name} --update-existing) to update it.`,
         409,
       );
     }

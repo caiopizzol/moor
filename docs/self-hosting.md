@@ -86,7 +86,7 @@ Add tokens with [`moor credential`](../packages/cli/README.md#private-source-cre
 - **GitHub repositories:** a fine-grained token with `Contents: read` and the username `x-access-token`. SSH keys, submodules and Git LFS aren't supported.
 - **Registry images:** one credential per registry. For GHCR, use a classic token with `read:packages`. Private base images inside a Dockerfile aren't supported.
 
-There is no auto-attach for repositories: without a `source_credential_id`, a build is an anonymous clone. Run `moor credential source check` first and pass the ID it returns to `moor project deploy --source-credential-id`. After you replace a rejected token, run the check again; until it passes, deploys keep failing.
+There is no auto-attach for repositories: without a `source_credential_id`, a build is an anonymous clone. Run `moor credential source check --github-url <url>` first, then pass the ID it returns to `moor project deploy <name> --github-url <url> --source-credential-id <id>`. After you replace a rejected token, run the check again; until it passes, deploys keep failing.
 
 Tokens and environment variables are stored unencrypted in Moor's database, and so in its backups. API and MCP reads never return tokens.
 

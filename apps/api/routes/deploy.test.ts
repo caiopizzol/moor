@@ -322,7 +322,7 @@ describe("POST /api/deploy", () => {
       [
         { ok: true, reachable: true, auto_selected_credential_id: 8 },
         "source_credential_required",
-        "source_credential_id=8 (moor project deploy --source-credential-id 8)",
+        "source_credential_id=8 (moor project deploy <name> --source-credential-id 8)",
       ],
       [{ ok: false, code: "branch_not_found", branch: "main" }, "branch_not_found", '"main"'],
       [
@@ -766,7 +766,7 @@ describe("POST /api/deploy", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
       error:
-        'Project "app" already exists. Pass update_existing: true (moor project deploy --update-existing) to update it.',
+        'Project "app" already exists. Pass update_existing: true (moor project deploy app --update-existing) to update it.',
     });
     expect(db.query("SELECT docker_image FROM projects WHERE name = 'app'").get()).toEqual({
       docker_image: "nginx:old",
