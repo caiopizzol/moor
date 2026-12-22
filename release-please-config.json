@@ -4,18 +4,15 @@
   "skip-changelog": true,
   "bump-minor-pre-major": true,
   "always-update": true,
-  "plugins": ["node-workspace"],
+  "separate-pull-requests": false,
   "packages": {
     ".": {
       "include-component-in-tag": false,
-      "exclude-paths": ["packages/cli", "apps/site", "docs", ".github"],
-      "package-name": ""
-    },
-    "packages/cli": {
-      "component": "cli"
-    },
-    "packages/contract": {
-      "component": "contract"
+      "exclude-paths": ["apps/site", "docs", ".github"],
+      "package-name": "",
+      "extra-files": [
+        { "type": "json", "path": "packages/cli/package.json", "jsonpath": "$.version" }
+      ]
     }
   },
   "bootstrap-sha": "fbccc031d69ca8966a3f80a1593bea56d514466a"
