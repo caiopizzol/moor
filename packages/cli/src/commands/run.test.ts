@@ -178,6 +178,12 @@ test("run list requests paginated summaries with auth and exact-name precedence"
     ]);
   });
 });
+test("run list names deployments and cron jobs", async () => {
+  await fixture(async (run) => {
+    const { stdout } = await run(["list", "7"]);
+    expect(stdout).toContain("id=11 deploy exit=3 started=today");
+  });
+});
 test("run get preserves failed run metadata and trims UTF-8 output without corrupting characters", async () => {
   await fixture(async (run, calls) => {
     const result = await run(["get", "0011", "--tail-bytes", "4", "--json"]);

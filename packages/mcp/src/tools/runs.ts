@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { readJsonResponse, readStructuredApiError, RunStartedSchema } from "../api-schemas";
-import { appendStream, deriveRunStatus, deriveRunType, formatMsShort } from "../format";
+import { runKind } from "../../../contract/src/index";
+import { appendStream, deriveRunStatus, formatMsShort } from "../format";
 import type { ToolContext, ToolServer } from "./context";
 
 const LogsSchema = z.object({ logs: z.string(), state: z.string().optional() });
@@ -197,7 +198,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "List Project Run History",
       description:
-        "Paginated list of cron runs and build runs for a project. Returns one compact line per run (id, type, status, exit code, duration, output byte counts, timestamps) — stdout/stderr bodies are NOT included to avoid blowing token budgets on large build outputs. Use moor_run_get(run_id) to fetch the stored output for a single run (cron rows store full output; build/manual rows store at most a 64 KiB tail with the original total bytes recorded separately).",
+        "Paginated list of deploy and cron runs for a project. Returns one compact line per run (id, type, status, exit code, duration, output byte counts, timestamps) — stdout/stderr bodies are NOT included to avoid blowing token budgets on large build outputs. Use moor_run_get(run_id) to fetch the stored output for a single run (cron rows store full output; deploy rows store at most a 64 KiB tail with the original total bytes recorded separately).",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         page: z
@@ -222,10 +223,10 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
       }
       const lines: string[] = [];
       lines.push(
-        `${p.name}: ${data.runs.length} run(s) on page ${page}, ${data.total} total. Use moor_run_get(run_id) for stored output (build/manual rows are tail-truncated; total bytes shown below).`,
+        `${p.name}: ${data.runs.length} run(s) on page ${page}, ${data.total} total. Use moor_run_get(run_id) for stored output (deploy rows are tail-truncated; total bytes shown below).`,
       );
       for (const r of data.runs) {
-        const type = deriveRunType(r);
+        const type = runKind(r);
         const status = deriveRunStatus(r);
         const exit = r.exit_code != null ? ` exit=${r.exit_code}` : "";
         const cmd = r.cron_command ? ` cmd="${r.cron_command}"` : "";
@@ -271,7 +272,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
       if (!res.ok) throw new Error(`Failed: ${await readErrorMessage(res)}`);
       const r = await readJsonResponse(res, path, RunDetailSchema);
       const lines: string[] = [];
-      const type = deriveRunType(r);
+      const type = runKind(r);
       const status = deriveRunStatus(r);
       const exit = r.exit_code != null ? ` exit_code=${r.exit_code}` : "";
       lines.push(

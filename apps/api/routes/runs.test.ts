@@ -359,3 +359,19 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
     activeRuns.delete(rid);
   });
 });
+
+test("deploy and cron runs report their times in the same format", async () => {
+  const projectId = makeProject("times");
+  db.query(
+    "INSERT INTO runs (project_id, started_at, finished_at) VALUES (?, '2026-12-22 11:16:49', NULL), (?, '2026-12-22T11:18:38.862Z', '2026-12-22 11:18:39')",
+  ).run(projectId, projectId);
+
+  const { runs } = runsOf(
+    z.object({ started_at: z.string(), finished_at: z.string().nullable() }),
+  ).parse(await (await call("GET", `/api/projects/${projectId}/runs`)).json());
+
+  expect(runs.map((run) => [run.started_at, run.finished_at])).toEqual([
+    ["2026-12-22T11:18:38.862Z", "2026-12-22T11:18:39Z"],
+    ["2026-12-22T11:16:49Z", null],
+  ]);
+});

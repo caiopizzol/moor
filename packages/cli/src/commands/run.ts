@@ -1,3 +1,4 @@
+import { runKind } from "../../../contract/src/index";
 import { apiGet, apiPost, findProject } from "../client";
 import { requestProjects } from "../project-response";
 import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
@@ -7,7 +8,7 @@ export const RUN_USAGE = `Usage:
   moor run get <id> [--tail-bytes N] [--json]
   moor run stop <id> [--json]
 
-List returns 20 run summaries per page without output bodies (default page 1).
+List returns 20 deploy and cron run summaries per page without output bodies (default page 1).
 Get returns metadata and the last 8192 bytes per stream (0–65536 with --tail-bytes).
 Output may already be truncated on the server; total byte counts are preserved.
 List/get exit 0 means retrieval succeeded, even when the recorded run failed.
@@ -18,6 +19,8 @@ HTTP errors go to stderr; HTTP-success outcomes go to stdout. --json emits one d
 
 type RunSummary = Record<string, unknown> & {
   id: number;
+  cron_id?: unknown;
+  cron_name?: unknown;
   exit_code: number | null;
   started_at: string;
   finished_at: string | null;
@@ -169,7 +172,7 @@ export async function runCommand(
       );
       for (const run of value.runs)
         output.stdout(
-          `id=${run.id} exit=${formatDisplayValue(run.exit_code)} started=${formatDisplayValue(run.started_at)} finished=${formatDisplayValue(run.finished_at)}\n`,
+          `id=${run.id} ${runKind(run)} exit=${formatDisplayValue(run.exit_code)} started=${formatDisplayValue(run.started_at)} finished=${formatDisplayValue(run.finished_at)}\n`,
         );
     }
   } else {

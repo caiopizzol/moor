@@ -7,11 +7,25 @@ const PAGE_SIZE = 20;
 
 type RunStatus = "running" | "success" | "failed";
 
-type RunRow = { finished_at: string | null; exit_code: number | null };
+type RunRow = { started_at: string; finished_at: string | null; exit_code: number | null };
 
 function deriveRunStatus(row: RunRow): RunStatus {
   if (!row.finished_at) return "running";
   return row.exit_code === 0 ? "success" : "failed";
+}
+
+function isoTime(stored: string): string {
+  const sqliteUtc = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(stored);
+  return sqliteUtc ? `${stored.replace(" ", "T")}Z` : stored;
+}
+
+function presentRun(row: RunRow) {
+  return {
+    ...row,
+    started_at: isoTime(row.started_at),
+    finished_at: row.finished_at === null ? null : isoTime(row.finished_at),
+    status: deriveRunStatus(row),
+  };
 }
 
 export async function handleRuns(
@@ -48,7 +62,7 @@ export async function handleRuns(
       )
       .all(projectId, PAGE_SIZE, offset);
 
-    const runs = rows.map((row) => ({ ...row, status: deriveRunStatus(row) }));
+    const runs = rows.map(presentRun);
     const { total } = requireRow(
       db
         .query<{ total: number }, import("bun:sqlite").SQLQueryBindings[]>(
@@ -73,7 +87,7 @@ export async function handleRuns(
       .get(projectId);
 
     if (!row) return Response.json({ output: null });
-    return Response.json({ ...row, status: deriveRunStatus(row) });
+    return Response.json(presentRun(row));
   }
 
   const runMatch = url.pathname.match(/^\/api\/runs\/(\d+)$/);
@@ -89,10 +103,7 @@ export async function handleRuns(
       .get(id);
 
     if (!row) return errorResponse("Not found", 404);
-    return Response.json({
-      ...row,
-      status: deriveRunStatus(row),
-    });
+    return Response.json(presentRun(row));
   }
 
   const stopMatch = url.pathname.match(/^\/api\/runs\/(\d+)\/stop$/);
