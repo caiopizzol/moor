@@ -23,6 +23,7 @@ import {
   reconcileProjectStatusAfterInterrupt,
   setProjectRecordedStatus,
 } from "./status-reconciler";
+import { type StartupResult, waitForStartup } from "./startup-check";
 
 export type Project = {
   id: number;
@@ -126,6 +127,7 @@ export type DeployDeps = {
   getResolvedProjectFiles: (projectId: number, envs: EnvVar[]) => ResolvedFile[];
   createAndStartContainer: typeof createAndStartContainer;
   stopContainer: typeof stopContainer;
+  waitForStartup: (projectId: number, containerId: string) => Promise<StartupResult>;
   getProjectLifecycleState: (project: Project) => ProjectLifecycleState | null;
   syncCaddyRoutes: typeof syncCaddyRoutes;
   updateProjectImageTag: (projectId: number, imageTag: string) => void;
@@ -154,6 +156,7 @@ function makeDefaultDeps(): DeployDeps {
     getResolvedProjectFiles,
     createAndStartContainer,
     stopContainer,
+    waitForStartup,
     getProjectLifecycleState: (project) =>
       db
         .query<ProjectLifecycleState, import("bun:sqlite").SQLQueryBindings[]>(
@@ -529,6 +532,16 @@ export async function deployProject(
 
           if (currentProject.domain) {
             log(`Route: ${currentProject.domain} -> :${currentProject.domain_port}\n`);
+          }
+
+          log("Checking that the app stays up...\n");
+          const startup = await deps.waitForStartup(project.id, containerId);
+          if (!startup.ok) {
+            writeError(`[run] STARTUP CHECK FAILED: ${startup.message}`);
+            run.appendStderr(`${startup.message}\n`);
+            run.finalize(1);
+            send("error", startup.message);
+            return;
           }
 
           run.finalize(0);

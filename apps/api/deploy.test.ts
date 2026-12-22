@@ -125,6 +125,10 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     stopContainer: async (containerId) => {
       ops.push(`stop:${containerId}`);
     },
+    waitForStartup: async (_projectId, containerId) => {
+      ops.push(`startup:${containerId}`);
+      return { ok: true };
+    },
     getProjectLifecycleState: (project) => ({
       image_tag: project.image_tag,
       container_id: project.container_id,
@@ -259,11 +263,33 @@ describe("deployProject orchestration", () => {
       "status:running:container-1",
       "caddy",
       "stdout:Route: app.example.com -> :8080\n",
+      "stdout:Checking that the app stays up...\n",
+      "startup:container-1",
       "run:finalize:0",
     ]);
     expect(sse).toContain('event: log\ndata: "build line\\n"');
     expect(sse).toContain('event: log\ndata: "Starting container...\\n"');
     expect(sse).toContain('event: done\ndata: "Container started"');
+  });
+
+  test("an app that crashes on startup fails the run but stays recorded as started", async () => {
+    const ops: string[] = [];
+    const deps = makeDeps(ops, {
+      waitForStartup: async () => ({ ok: false, message: "app exited with code 7" }),
+    });
+    const result = await deployProject(makeProject(), { noCache: false }, deps);
+
+    if (result.kind !== "stream") throw new Error("expected a stream");
+    const sse = await readStream(result.stream);
+
+    expect(ops.slice(-3)).toEqual([
+      "stdout:Checking that the app stays up...\n",
+      "stderr:app exited with code 7\n",
+      "run:finalize:1",
+    ]);
+    expect(ops.filter((op) => op.startsWith("status:")).at(-1)).toBe("status:running:container-1");
+    expect(sse).toContain('event: error\ndata: "app exited with code 7"');
+    expect(sse).not.toContain("event: done");
   });
 
   test("finalizes build failure without image update or container start", async () => {

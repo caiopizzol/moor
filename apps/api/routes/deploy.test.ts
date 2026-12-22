@@ -78,6 +78,7 @@ function realDeployDeps(options: { gate?: Promise<void>; failure?: string }): Pa
       if (options.failure) throw new Error(options.failure);
     },
     createAndStartContainer: async () => "container-agent-smoke",
+    waitForStartup: async () => ({ ok: true }),
     autoDetectPorts: async () => [],
     syncCaddyRoutes: async () => {},
   };
