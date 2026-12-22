@@ -27,21 +27,21 @@ Install [Docker Engine 25.0+](https://docs.docker.com/engine/install/) with the 
 
 ```bash
 mkdir -p moor && cd moor
-curl -fsSL moor.sh/install | sh
-docker compose up -d
+curl -fsSL moor.sh/install | sh -s -- --with-api-key
+sudo docker compose up -d
 ```
 
-The installer creates `docker-compose.yml` and `.env` in the current directory. It saves a random `MOOR_INITIAL_PASSWORD` in `.env` and prints it for your first login.
+Drop `sudo` if your user can already run Docker. The installer creates `docker-compose.yml` and `.env` in the current directory. It saves a random admin password and an API key for agents in `.env`, readable only by you, and prints both.
 
 ## First login
 
 The admin UI listens on `127.0.0.1:3000` by default. Caddy on ports 80/443 serves only project domains you add later. To reach the admin UI, open an SSH tunnel from your laptop:
 
 ```bash
-ssh -L 8080:127.0.0.1:3000 your-server
+ssh -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:3000 your-server
 ```
 
-Then open `http://localhost:8080` and log in with the password from `.env`.
+Then open `http://localhost:8080` and log in with the password from `.env`. If SSH says the address is already in use, pick another local port, such as `8081:127.0.0.1:3000`, and use it in place of 8080 below.
 
 > **Host access:** Moor mounts `/var/run/docker.sock`. Anyone with admin access or a valid `MOOR_API_KEY` effectively controls the host. Treat both like SSH access.
 
@@ -61,13 +61,13 @@ bunx @moor-sh/cli status
 
 CLI logins last 30 days. Existing `MOOR_URL` and `MOOR_API_KEY` pairs remain supported for automation.
 
-To connect an AI agent over MCP, configure an API key and generate a config snippet for the [MCP server](packages/mcp/README.md):
+To connect an AI agent over MCP, generate a config snippet for the [MCP server](packages/mcp/README.md) with the `MOOR_API_KEY` from the server's `.env`:
 
 ```bash
-bunx @moor-sh/cli mcp config --client claude-code   # or --client codex
+MOOR_API_KEY=your-api-key bunx @moor-sh/cli mcp config --client claude-code   # or --client codex
 ```
 
-The generator reads `MOOR_API_KEY` from your environment or `.env` and defaults to the SSH tunnel at `http://127.0.0.1:8080`. Pass `--url` for another address. Paste the output into your MCP client. For host administration, set [`MOOR_MCP_PROFILE=full`](packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client.
+The generator reads `MOOR_API_KEY` from your environment or `.env` and defaults to the SSH tunnel at `http://127.0.0.1:8080`. Pass `--url` for another address or port. Paste the output into your MCP client. For host administration, set [`MOOR_MCP_PROFILE=full`](packages/mcp/README.md#tool-profiles) in the MCP server environment and restart the client.
 
 ## Development
 

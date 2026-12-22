@@ -4,5 +4,5 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["vite.config.ts", "fixtures/**/*.test.ts"]
+  "include": ["vite.config.ts", "fixtures/**/*.test.ts", "apps/site/*.test.ts"]
 }

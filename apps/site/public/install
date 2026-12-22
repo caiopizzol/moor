@@ -34,7 +34,14 @@ fi
 # Download compose file
 curl -fsSL "$BASE/docker-compose.yml" -o docker-compose.yml
 
-touch .env
+# .env holds the admin password and API key, so only its owner may read it.
+(umask 077 && touch .env)
+chmod 600 .env
+
+COMPOSE="docker compose"
+if ! docker info >/dev/null 2>&1; then
+  COMPOSE="sudo docker compose"
+fi
 
 # Default compose project name to "moor" for predictable container names in
 # docker ps output. Moor resolves the actual project from compose labels at
@@ -99,15 +106,16 @@ if [ -n "$API_KEY" ]; then
 fi
 echo ""
 echo "Next steps:"
-echo "  1. Run: docker compose up -d"
+echo "  1. Run: $COMPOSE up -d"
 echo "  2. Open an SSH tunnel from your laptop:"
-echo "       ssh -L 8080:127.0.0.1:3000 your-server"
+echo "       ssh -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:3000 your-server"
+echo "     If port 8080 is taken on your laptop, use another one in both places."
 echo "  3. Open http://localhost:8080 and log in with the password above."
 echo "  4. Optionally remove MOOR_INITIAL_PASSWORD from .env after first login."
 echo ""
 if [ -z "$API_KEY" ]; then
   echo "To enable CLI/MCP later, add MOOR_API_KEY=<random> to .env and run"
-  echo "docker compose up -d. See the README for details."
+  echo "$COMPOSE up -d. See the README for details."
   echo ""
 fi
 echo "The admin UI is bound to 127.0.0.1:3000 by default; Caddy on 80/443"

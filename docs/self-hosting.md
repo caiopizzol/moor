@@ -35,10 +35,10 @@ Keep port 3000 private. For public admin access, terminate HTTPS at a trusted re
 Open an SSH tunnel from your laptop:
 
 ```bash
-ssh -L 8080:127.0.0.1:3000 your-server
+ssh -o ExitOnForwardFailure=yes -L 8080:127.0.0.1:3000 your-server
 ```
 
-Then open `http://localhost:8080`. For a persistent tunnel that survives sleep and reboots, see the [Persistent tunnel](#persistent-tunnel) section below.
+Then open `http://localhost:8080`. If the address is already in use, change the first 8080 to a free local port. For a persistent tunnel that survives sleep and reboots, see the [Persistent tunnel](#persistent-tunnel) section below.
 
 ## Admin on a custom domain
 

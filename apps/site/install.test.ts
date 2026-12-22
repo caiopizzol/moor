@@ -1,0 +1,61 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const installer = join(import.meta.dir, "public/install");
+let root = "";
+let target = "";
+
+function stub(name: string, body: string): void {
+  const path = join(root, "bin", name);
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "moor-install-"));
+  target = join(root, "moor");
+  mkdirSync(join(root, "bin"));
+  mkdirSync(target);
+  stub("curl", 'while [ "$1" != "-o" ]; do shift; done; echo "services: {}" > "$2"');
+  stub("docker", "exit 0");
+});
+
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+function install(...args: string[]): string {
+  const result = Bun.spawnSync(["sh", installer, ...args], {
+    cwd: target,
+    env: { PATH: `${join(root, "bin")}:/usr/bin:/bin` },
+  });
+  expect(result.exitCode).toBe(0);
+  return result.stdout.toString();
+}
+
+function envFileMode(): number {
+  return statSync(join(target, ".env")).mode & 0o777;
+}
+
+test("only the owner can read the generated password and API key", async () => {
+  install("--with-api-key");
+
+  expect(envFileMode()).toBe(0o600);
+  const env = await Bun.file(join(target, ".env")).text();
+  expect(env).toMatch(/^MOOR_INITIAL_PASSWORD=\w{24}$/m);
+  expect(env).toMatch(/^MOOR_API_KEY=\w{40}$/m);
+});
+
+test("an existing readable .env is locked down without changing its values", async () => {
+  writeFileSync(join(target, ".env"), "MOOR_INITIAL_PASSWORD=mine\n", { mode: 0o644 });
+  install();
+
+  expect(envFileMode()).toBe(0o600);
+  expect(await Bun.file(join(target, ".env")).text()).toContain("MOOR_INITIAL_PASSWORD=mine\n");
+});
+
+test("the next step uses sudo only when this user cannot reach Docker", () => {
+  expect(install()).toContain("Run: docker compose up -d");
+  stub("docker", '[ "$1" != "info" ]');
+  expect(install()).toContain("Run: sudo docker compose up -d");
+});

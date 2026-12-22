@@ -62,7 +62,7 @@ Profiles control which tools the server registers. The API key keeps its admin p
 By default moor's admin is bound to `127.0.0.1:3000` on the server. The MCP client connects to whatever `MOOR_URL` resolves to on the client machine, so for a remote moor, open a tunnel from your laptop:
 
 ```bash
-ssh -fNL 8080:127.0.0.1:3000 your-server
+ssh -o ExitOnForwardFailure=yes -fNL 8080:127.0.0.1:3000 your-server
 ```
 
 `MOOR_URL=http://127.0.0.1:8080` matches the laptop side of that tunnel. The tunnel must stay up while the MCP client is in use. For a tunnel that survives sleep and reboots, see the [self-hosting guide](https://github.com/caiopizzol/moor/blob/main/docs/self-hosting.md#persistent-tunnel).
