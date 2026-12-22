@@ -67,7 +67,13 @@ test("the next step uses sudo only when this user cannot reach Docker", () => {
   expect(install()).toContain("Run: docker compose up -d");
 });
 
-test("the next step uses sudo when the installer itself ran under sudo", () => {
+test("an install run with sudo hands its files back and keeps using sudo", async () => {
+  const log = join(root, "chown.log");
   stub("id", "echo 0");
-  expect(install([], { SUDO_USER: "me" })).toContain("Run: sudo docker compose up -d");
+  stub("chown", `echo "$@" > "${log}"`);
+  const output = install([], { SUDO_USER: "me", SUDO_UID: "1001", SUDO_GID: "1002" });
+
+  expect(output).toContain("Run: sudo docker compose up -d");
+  expect(await Bun.file(log).text()).toBe("1001:1002 .env docker-compose.yml\n");
+  expect(envFileMode()).toBe(0o600);
 });

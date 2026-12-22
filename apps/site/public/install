@@ -35,10 +35,14 @@ fi
 curl -fsSL "$BASE/docker-compose.yml" -o docker-compose.yml
 
 # .env holds the admin password and API key, so only its owner may read it.
+# Under sudo, the owner is the person who ran the installer, not root.
 (umask 077 && touch .env)
 chmod 600 .env
+if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
+  chown "$SUDO_UID:$SUDO_GID" .env docker-compose.yml
+fi
 
-# Root never needs sudo. Under sudo, .env belongs to root, so the caller does.
+# Root never needs sudo. Someone who installed with sudo probably does.
 COMPOSE="docker compose"
 if [ -n "${SUDO_USER:-}" ] || { [ "$(id -u)" -ne 0 ] && ! docker info >/dev/null 2>&1; }; then
   COMPOSE="sudo docker compose"

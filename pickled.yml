@@ -40,7 +40,7 @@ facts:
   admin_tunnel:
     statement: Explains that the admin is private by default and reached through an SSH tunnel.
     match:
-      allOf: ["ssh", "8080:127.0.0.1:3000"]
+      allOf: ["127.0.0.1:3000", "-L 127.0.0.1:8080:127.0.0.1:3000"]
   docker_socket_trust:
     statement: Names the Docker socket trust boundary.
     match:
