@@ -51,7 +51,8 @@ function storedUrl(id: number): string | null {
   return row?.github_url ?? null;
 }
 
-test("project reads include published ports", async () => {
+test("project reads include assigned ports", async () => {
+  db.query("DELETE FROM projects").run();
   const { id } = insertProject("with-port", null);
   db.query(
     "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, 8181, 80, 'tcp')",
