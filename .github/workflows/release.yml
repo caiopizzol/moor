@@ -7,7 +7,9 @@ name: Release
 # label still works. Pullfrog needs "Include PRs opened by bots" turned on.
 # If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
 # npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
-# Keep the empty package-name in release-please-config.json, or server-only releases are skipped.
+# The server and CLI share one version. Keep the empty package-name in release-please-config.json,
+# or releases are skipped. Keep separate-pull-requests false: with one package it defaults to true,
+# which changes the release PR's title, branch and body.
 on:
   push:
     branches: [main]
@@ -26,11 +28,9 @@ jobs:
       pull-requests: write
     outputs:
       pr_head: ${{ steps.pr.outputs.head }}
-      moor_released: ${{ steps.release.outputs.release_created }}
-      moor_version: ${{ steps.release.outputs.version }}
-      moor_sha: ${{ steps.release.outputs.sha }}
-      cli_released: ${{ steps.release.outputs['packages/cli--release_created'] }}
-      cli_sha: ${{ steps.release.outputs['packages/cli--sha'] }}
+      released: ${{ steps.release.outputs.release_created }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -99,7 +99,7 @@ jobs:
 
   publish-moor:
     needs: release
-    if: needs.release.outputs.moor_released == 'true'
+    if: needs.release.outputs.released == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release.outputs.moor_sha }}
+          ref: ${{ needs.release.outputs.sha }}
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -121,7 +121,7 @@ jobs:
           push: true
           tags: |
             ghcr.io/caiopizzol/moor:latest
-            ghcr.io/caiopizzol/moor:${{ needs.release.outputs.moor_version }}
+            ghcr.io/caiopizzol/moor:${{ needs.release.outputs.version }}
           cache-from: type=gha,scope=moor
           cache-to: type=gha,mode=max,scope=moor
       # The server launches the respawner matching its own version.
@@ -132,17 +132,17 @@ jobs:
           push: true
           tags: |
             ghcr.io/caiopizzol/moor-respawner:latest
-            ghcr.io/caiopizzol/moor-respawner:${{ needs.release.outputs.moor_version }}
+            ghcr.io/caiopizzol/moor-respawner:${{ needs.release.outputs.version }}
           cache-from: type=gha,scope=respawner
           cache-to: type=gha,mode=max,scope=respawner
 
   publish-cli:
     needs: release
-    if: needs.release.outputs.cli_released == 'true'
+    if: needs.release.outputs.released == 'true'
     uses: ./.github/workflows/release-npm.yml
     permissions:
       contents: read
       id-token: write
     with:
       package: cli
-      sha: ${{ needs.release.outputs.cli_sha }}
+      sha: ${{ needs.release.outputs.sha }}
