@@ -51,7 +51,7 @@ export function createDeployPreflightPlan(
   if (existing && !updateExisting) {
     blockers.push({
       code: "project_exists",
-      message: `Project "${name}" already exists. Pass update_existing: true to update it.`,
+      message: `Project "${name}" already exists. Pass update_existing: true (moor project deploy --update-existing) to update it.`,
       project_id: existing.id,
     });
     checks.push({ name: "project", ok: false, code: "project_exists", project_id: existing.id });
@@ -284,7 +284,7 @@ function repositoryBlocker(result: CheckResult): DeployPreflightBlocker | null {
     if (id === undefined) return null;
     return {
       code: "source_credential_required",
-      message: `This repository is private. Pass source_credential_id=${id} to use the saved credential that can read it.`,
+      message: `This repository is private. Pass source_credential_id=${id} (moor project deploy --source-credential-id ${id}) to use the saved credential that can read it.`,
       suggested_source_credential_id: id,
     };
   }

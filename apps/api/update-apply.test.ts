@@ -412,6 +412,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
     expect(errorReason(r.error)).toContain("already on the latest digest");
+    expect(errorReason(r.error)).toContain("moor server update apply --target-digest");
     expect(listAudit().length).toBe(0);
   });
 
