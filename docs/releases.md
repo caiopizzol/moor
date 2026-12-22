@@ -1,9 +1,13 @@
 # Releases
 
 Release-please opens one release PR with independently versioned Moor, CLI, and MCP
-changes. Merge it after CI passes to create tags and publish the affected artifacts.
+changes. Merge it after its required checks pass to create tags and publish the affected artifacts.
 Conventional `fix:` and `feat:` commits determine version bumps and release notes.
 Release notes live only in GitHub releases; release-please writes no changelog files.
+
+GitHub starts no workflows on that PR by itself, because `GITHUB_TOKEN` opens it. Choose
+**Approve workflows to run** for CI, and add or remove an unrelated label, such as
+`documentation`, for Test integrity. Repeat both each time release-please updates the PR.
 
 - Moor keeps `v*` tags and publishes the server and respawner images at the same SHA
   and version.
@@ -29,11 +33,8 @@ release. Normal releases then use each component's latest tag.
 
 ## One-time setup
 
-Add the repository Actions secret `RELEASE_PLEASE_TOKEN`: a fine-grained GitHub PAT
-scoped to `caiopizzol/moor` with **Contents: read and write** and **Pull requests:
-read and write**. This lets release PRs trigger the required CI and review checks.
-The default `GITHUB_TOKEN` suppresses those workflow triggers. Image publishing
-uses `GITHUB_TOKEN`.
+In the repository's Actions settings, allow GitHub Actions to create pull requests. In the
+Pullfrog console, turn on **Include PRs opened by bots** so it reviews release PRs.
 
 Both npm packages use trusted publishing through GitHub Actions OIDC, without an
 npm token. Configure each package for owner `caiopizzol`, repository `moor`, workflow
@@ -48,5 +49,4 @@ Use **Re-run failed jobs** on the original release workflow run. Those jobs reta
 the release SHA and version outputs. Starting a new workflow run does not recreate
 an existing release and therefore does not retry its publishing jobs.
 
-See the [release-please manifest documentation](https://github.com/googleapis/release-please/blob/main/docs/manifest-releaser.md#node-workspace)
-and [Action credential requirements](https://github.com/googleapis/release-please-action#other-actions-on-release-please-prs).
+See the [release-please manifest documentation](https://github.com/googleapis/release-please/blob/main/docs/manifest-releaser.md#node-workspace).
