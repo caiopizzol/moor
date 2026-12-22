@@ -596,7 +596,7 @@ test("env list sends bearer auth and emits one JSON document", async () => {
     ]);
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(stdout)).toEqual(variables);
+    expect(JSON.parse(stdout)).toEqual([{ key: "PORT", configured: true }]);
     expect(stderr).toBe("");
     expect(requests).toEqual([
       { path: "/api/projects", authorization: "Bearer test-key" },

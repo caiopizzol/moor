@@ -105,7 +105,12 @@ export async function requestJson(
   try {
     return { ok: true, value: await response.json() };
   } catch (error) {
-    writeError(output, error instanceof Error ? error.message : String(error), json);
+    const message = error instanceof Error ? error.message : String(error);
+    writeError(
+      output,
+      error instanceof SyntaxError ? "Server returned invalid JSON" : message,
+      json,
+    );
     return { ok: false };
   }
 }

@@ -38,7 +38,12 @@ function captureOutput(readText: (path: string) => Promise<string> = async () =>
 
 describe("env list command", () => {
   test("parses JSON mode and rejects unknown or extra arguments", () => {
-    expect(parseEnvListArgs(["app", "--json"])).toEqual({ project: "app", json: true });
+    expect(parseEnvListArgs(["app", "--json"])).toEqual({
+      project: "app",
+      json: true,
+      showValues: false,
+    });
+    expect(parseEnvListArgs(["--show-values", "app"]).showValues).toBe(true);
     expect(parseEnvListArgs(["app", "extra", "--json"]).error).toBe("Unexpected argument: extra");
     expect(parseEnvListArgs(["app", "--unknown"]).error).toBe("Unknown option: --unknown");
   });
@@ -58,7 +63,7 @@ describe("env list command", () => {
 
     expect(exitCode).toBe(0);
     expect(fetchCalled).toBe(false);
-    expect(capture.stdout).toEqual(["Usage: moor env list <project> [--json]\n"]);
+    expect(capture.stdout.join("")).toContain("--show-values");
     expect(capture.stderr).toEqual([]);
   });
 
@@ -81,7 +86,7 @@ describe("env list command", () => {
     expect(capture.stderr).toEqual(['{"error":"Unexpected argument: extra"}\n']);
   });
 
-  test("emits one JSON document while preserving human output", async () => {
+  test("hides values in both outputs unless they are requested", async () => {
     configureClientEnv();
     const variables = [
       { id: 1, project_id: 7, key: "A", value: "1" },
@@ -95,15 +100,49 @@ describe("env list command", () => {
           : Response.json(variables);
       },
     });
-    const jsonCapture = captureOutput();
-    const humanCapture = captureOutput();
+    async function list(...flags: string[]) {
+      const capture = captureOutput();
+      expect(await envCommand(["list", "app", ...flags], capture.output)).toBe(0);
+      return { stdout: capture.stdout.join(""), stderr: capture.stderr.join("") };
+    }
 
-    expect(await envCommand(["list", "app", "--json"], jsonCapture.output)).toBe(0);
-    expect(parseJsonUnknown(jsonCapture.stdout.join(""))).toEqual(variables);
-    expect(jsonCapture.stderr).toEqual([]);
-    expect(await envCommand(["list", "app"], humanCapture.output)).toBe(0);
-    expect(humanCapture.stdout).toEqual(["A=1\n", "TOKEN=secret\n"]);
-    expect(humanCapture.stderr).toEqual([]);
+    const human = await list();
+    expect(human.stdout).toBe("A\nTOKEN\n");
+    expect(human.stderr).toContain("--show-values");
+    expect(human.stderr).not.toContain("secret");
+    expect(parseJsonUnknown((await list("--json")).stdout)).toEqual([
+      { key: "A", configured: true },
+      { key: "TOKEN", configured: true },
+    ]);
+    expect(await list("--show-values")).toEqual({ stdout: "A=1\nTOKEN=secret\n", stderr: "" });
+    expect(parseJsonUnknown((await list("--json", "--show-values")).stdout)).toEqual(variables);
+  });
+
+  test("never prints a value from a malformed response", async () => {
+    configureClientEnv();
+    for (const body of [
+      '[{"key":"TOKEN","value": private_fixture}]',
+      '[{"key":"TOKEN","value":["private_fixture"]}]',
+      '{"TOKEN":"private_fixture"}',
+    ]) {
+      Object.assign(globalThis, {
+        fetch: async (input: string | URL | Request): Promise<Response> => {
+          const url = new URL(
+            typeof input === "string" || input instanceof URL ? input : input.url,
+          );
+          return url.pathname === "/api/projects"
+            ? Response.json([{ id: 7, name: "app", status: "running" }])
+            : new Response(body);
+        },
+      });
+      for (const flags of [[], ["--json"]]) {
+        const capture = captureOutput();
+        expect(await envCommand(["list", "app", ...flags], capture.output)).toBe(1);
+        expect(capture.stdout).toEqual([]);
+        expect(capture.stderr.join("")).toContain("nvalid");
+        expect(capture.stderr.join("")).not.toContain("private_fixture");
+      }
+    }
   });
 
   test("human env list and set reject malformed success payloads", async () => {
@@ -302,6 +341,15 @@ describe("env set command", () => {
       updated_keys: ["TOKEN"],
       status: 500,
     });
+  });
+
+  test("does not echo the contents of an unparseable env file", async () => {
+    const capture = captureOutput(async () => '{"TOKEN": private_fixture}');
+
+    expect(await envCommand(["set", "app", "--env-file", "-"], capture.output)).toBe(1);
+    expect(capture.stderr).toEqual([
+      "Error: Failed to read --env-file: expected a JSON object of string values\n",
+    ]);
   });
 
   test("rejects invalid env JSON before resolving the project", async () => {

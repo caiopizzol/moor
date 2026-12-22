@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { DeployRequest, DeploySummary } from "../../../contract/src/index";
 import { apiPost, streamSSE } from "../client";
+import { parseEnvJson } from "./env";
 import {
   type CommandOutput,
   defaultCommandOutput,
@@ -353,17 +354,6 @@ export async function deployCommand(
     return 1;
   }
   return failed ? 1 : 0;
-}
-
-function parseEnvJson(text: string): Record<string, string> {
-  const value: unknown = JSON.parse(text);
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error("expected a JSON object of string values");
-  }
-  if (Object.values(value).some((entry) => typeof entry !== "string")) {
-    throw new Error("expected every environment value to be a string");
-  }
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, String(entry)]));
 }
 
 function isDeploySummary(value: unknown): value is DeploySummary {
