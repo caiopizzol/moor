@@ -124,6 +124,10 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     },
     stopContainer: async (containerId) => {
       ops.push(`stop:${containerId}`);
+      return { wasRunning: true };
+    },
+    recordLiveStop: async (_projectId, containerId, wasRunning) => {
+      ops.push(`live-stop:${containerId}${wasRunning ? "" : ":already-stopped"}`);
     },
     waitForStartup: async (_projectId, containerId) => {
       ops.push(`startup:${containerId}`);
@@ -170,6 +174,15 @@ describe("stop failure reporting", () => {
     expect(ops.filter((op) => op.startsWith("status:"))).toEqual([]);
   });
 
+  test("a stop passes on whether the container was still running", async () => {
+    const ops: string[] = [];
+    await stopProject(
+      makeProject({ container_id: "container-1" }),
+      makeDeps(ops, { stopContainer: async () => ({ wasRunning: false }) }),
+    );
+    expect(ops).toContain("live-stop:container-1:already-stopped");
+  });
+
   test("restart does not start a replacement after stop failure", async () => {
     const ops: string[] = [];
     const result = await restartProject(
@@ -197,6 +210,7 @@ describe("stop failure reporting", () => {
       expect(ops).toEqual([
         ...(container_id ? [`stop:${container_id}`] : []),
         `status:stopped:${container_id ?? "null"}`,
+        ...(container_id ? [`live-stop:${container_id}`] : []),
       ]);
     }
   });
@@ -449,6 +463,7 @@ describe("restartProject orchestration", () => {
       "drain",
       "stop:container-old",
       "status:stopped:container-old",
+      "live-stop:container-old",
       "envs:1",
       "ports:1",
       "volumes:1",
@@ -500,6 +515,7 @@ describe("restartProject orchestration", () => {
       "drain",
       "stop:container-old",
       "status:stopped:container-old",
+      "live-stop:container-old",
       "envs:1",
       "ports:1",
       "volumes:1",
@@ -600,6 +616,7 @@ describe("project lifecycle serialization", () => {
           markFirstStopStarted();
           await firstStopGate;
         }
+        return { wasRunning: true };
       },
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
@@ -710,7 +727,7 @@ describe("project lifecycle serialization", () => {
       "stop:container-new",
     ]);
     expect(currentContainerId).toBe("container-new");
-    expect(ops.at(-1)).toBe("status:stopped:container-new");
+    expect(ops.slice(-2)).toEqual(["status:stopped:container-new", "live-stop:container-new"]);
   });
 
   test("a start queued behind deploy uses the new image tag", async () => {
@@ -869,6 +886,7 @@ describe("project lifecycle serialization", () => {
       stopContainer: async (containerId) => {
         stopCalls += 1;
         ops.push(`stop:${containerId}`);
+        return { wasRunning: true };
       },
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
@@ -895,7 +913,7 @@ describe("project lifecycle serialization", () => {
 
     expect(stopCallsBeforeBuildRelease).toBe(0);
     expect(ops.indexOf("create:container-new")).toBeLessThan(ops.indexOf("stop:container-new"));
-    expect(ops.at(-1)).toBe("status:stopped:container-new");
+    expect(ops.slice(-2)).toEqual(["status:stopped:container-new", "live-stop:container-new"]);
   });
 });
 

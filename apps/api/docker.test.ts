@@ -12,6 +12,7 @@ const {
   execInContainer,
   execInContainerStreaming,
   pullImageStreaming,
+  stopContainer,
 } = await import("./docker");
 const { classifyBuildError } = await import("./build-error-classifier");
 const { default: db } = await import("./db");
@@ -616,4 +617,15 @@ describe("exec exit-code inspection", () => {
     });
     await settled(daemon, 2);
   });
+});
+
+test.each([
+  [204, true],
+  [304, false],
+  [404, false],
+])("a stop that Docker answers with %d reports wasRunning=%p", async (status, wasRunning) => {
+  const docker = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status }));
+  const result = await stopContainer("C");
+  docker.mockRestore();
+  expect(result).toEqual({ wasRunning });
 });
