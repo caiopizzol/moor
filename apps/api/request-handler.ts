@@ -18,7 +18,6 @@ import { handleDocker } from "./routes/docker";
 import { handleEnvs } from "./routes/envs";
 import { handleExec } from "./routes/exec";
 import { handleFiles } from "./routes/files";
-import { handlePorts } from "./routes/ports";
 import { handleProjectHistory } from "./routes/project-history";
 import { handleProjects } from "./routes/projects";
 import { handleRegistryCredentials } from "./routes/registry-credentials";
@@ -43,7 +42,6 @@ const apiRoutes: ApiRoute[] = [
   handleDocker,
   handleCrons,
   handleEnvs,
-  handlePorts,
   handleRuns,
   handleTerminalSessions,
   handleCaddy,

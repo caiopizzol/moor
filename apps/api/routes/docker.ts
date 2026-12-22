@@ -1,7 +1,6 @@
 import { writeError, writeLog } from "../log";
 import db from "../db";
 import {
-  buildProject,
   deployProject,
   drainProjectAction,
   type Project,
@@ -26,12 +25,10 @@ import {
   setProjectLiveState,
 } from "../status-reconciler";
 
-export { buildErrorEvents, buildErrorResponse } from "../deploy";
+export { buildErrorEvents } from "../deploy";
 
 export async function handleDocker(req: Request, url: URL): Promise<Response | null> {
-  const match = url.pathname.match(
-    /^\/api\/projects\/(\d+)\/(build|start|stop|restart|run|logs|exec)$/,
-  );
+  const match = url.pathname.match(/^\/api\/projects\/(\d+)\/(start|stop|restart|run|logs|exec)$/);
   if (!match) return null;
 
   const id = Number(match[1]);
@@ -49,7 +46,6 @@ export async function handleDocker(req: Request, url: URL): Promise<Response | n
     `[docker] project: name=${project.name} status=${project.status} image=${project.image_tag} container=${project.container_id}`,
   );
 
-  if (action === "build" && req.method === "POST") return handleBuild(project);
   if (action === "start" && req.method === "POST") return handleStart(project);
   if (action === "stop" && req.method === "POST") return handleStop(project);
   if (action === "restart" && req.method === "POST") return handleRestart(project);
@@ -231,12 +227,6 @@ async function handleExec(req: Request, project: Project): Promise<Response> {
     writeError(`[exec] FAILED: ${message}`);
     return errorResponse(message, 500);
   }
-}
-
-async function handleBuild(project: Project): Promise<Response> {
-  const validationResponse = validateProjectGithubUrl(project);
-  if (validationResponse) return validationResponse;
-  return projectActionResultToResponse(await buildProject(project));
 }
 
 async function handleStart(project: Project): Promise<Response> {

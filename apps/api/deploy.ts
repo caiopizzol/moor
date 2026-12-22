@@ -15,7 +15,7 @@ import { requireNotDraining } from "./drain";
 import { validateGithubUrl } from "./github-url";
 import { errorResponse, responseErrorMessage } from "./http";
 import { autoDetectPorts, getProjectPorts } from "./ports";
-import { redactCredentials, redactCredentialsInText } from "./redact";
+import { redactCredentialsInText } from "./redact";
 import { getResolvedProjectFiles } from "./routes/files";
 import { getProjectVolumes } from "./routes/volumes";
 import { type ResolveFailure, resolveCredentialForBuild } from "./source-credential-resolver";
@@ -128,7 +128,7 @@ export type DeployDeps = {
   createBuildRun: (projectId: number) => BuildRunLike;
   buildImageStreaming: typeof buildImageStreaming;
   pullImageStreaming: typeof pullImageStreaming;
-  autoDetectPorts: (projectId: number, imageTag: string, force?: boolean) => Promise<PortBinding[]>;
+  autoDetectPorts: (projectId: number, imageTag: string) => Promise<PortBinding[]>;
   listEnvVars: (projectId: number) => EnvVar[];
   getProjectPorts: (projectId: number) => PortBinding[];
   getProjectVolumes: (projectId: number) => VolumeMount[];
@@ -266,14 +266,6 @@ function errorResult(message: string, status: number): ProjectActionResult {
   return { kind: "response", response: errorResponse(message, status) };
 }
 
-export function buildErrorResponse(message: string): Response {
-  const code = classifyBuildError(message);
-  if (code !== "unknown") {
-    return Response.json({ code, message }, { status: 401 });
-  }
-  return errorResponse(message, 500);
-}
-
 export function buildErrorEvents(
   message: string,
 ): Array<
@@ -287,14 +279,6 @@ export function buildErrorEvents(
   }
   events.push({ event: "error", data: message });
   return events;
-}
-
-function buildErrorResult(message: string): ProjectActionResult {
-  const code = classifyBuildError(message);
-  if (code !== "unknown") {
-    return { kind: "json", body: { code, message }, status: 401 };
-  }
-  return errorResult(message, 500);
 }
 
 function buildContainerStartConfig(
@@ -513,7 +497,7 @@ export async function deployProject(
 
           log(`\n${verb} completed in ${elapsed}s\n`);
 
-          const detectedPorts = await deps.autoDetectPorts(project.id, tag, true);
+          const detectedPorts = await deps.autoDetectPorts(project.id, tag);
           for (const { host_port, container_port } of detectedPorts) {
             log(`Port ${container_port} → host :${host_port}\n`);
           }
@@ -592,82 +576,6 @@ export async function deployProject(
   });
 
   return { kind: "stream", stream, completion, runId: run.id };
-}
-
-export async function buildProject(
-  project: Project,
-  partialDeps?: Partial<DeployDeps>,
-): Promise<ProjectActionResult> {
-  const deps = makeDeployDeps(partialDeps);
-
-  const drained = deps.requireNotDraining();
-  if (drained) return { kind: "response", response: drained };
-  const conflict = activeBuildConflict(project);
-  if (conflict) return conflict;
-
-  writeLog(
-    `[build] project=${project.name} github_url=${redactCredentials(project.github_url) ?? ""}`,
-  );
-  if (!project.github_url) {
-    writeLog("[build] rejected — no github_url");
-    return errorResult("No GitHub URL configured", 400);
-  }
-  const urlError = validateGithubUrl(project.github_url);
-  if (urlError) return errorResult(urlError, 400);
-
-  const resolved = deps.resolveCredentialForBuild(
-    project.github_url,
-    project.source_credential_id ?? undefined,
-  );
-  if (!resolved.ok) {
-    return resolverFailureResult(resolved);
-  }
-  const { cloneUrl, used_credential_id } = resolved.value;
-
-  const tag = `moor/${project.name}:latest`;
-  writeLog(
-    `[build] tag=${tag} branch=${project.branch} dockerfile=${project.dockerfile} ` +
-      (used_credential_id !== null
-        ? `source_credential_id=${used_credential_id}`
-        : "anonymous-clone"),
-  );
-  deps.setProjectRecordedStatus(project.id, "building", project.container_id);
-
-  const run = deps.createBuildRun(project.id);
-
-  try {
-    writeLog("[build] starting docker build...");
-    await deps.buildImageStreaming(
-      cloneUrl,
-      project.branch,
-      project.dockerfile,
-      tag,
-      (line) => run.appendStdout(line),
-      false,
-      run.abort.signal,
-    );
-    run.markStreamingDone();
-    deps.updateProjectImageTag(project.id, tag);
-    deps.setProjectRecordedStatus(project.id, "stopped", project.container_id);
-
-    await deps.autoDetectPorts(project.id, tag, true);
-
-    run.finalize(0);
-    writeLog("[build] done — status set to 'stopped'");
-    return { kind: "json", body: { message: "Build complete" } };
-  } catch (e) {
-    if (run.abort.signal.aborted) {
-      await deps.reconcileProjectStatusAfterInterrupt(project.id, project.container_id);
-      return errorResult("cancelled by user", 499);
-    }
-    deps.setProjectRecordedStatus(project.id, "error", project.container_id);
-    const rawMessage = e instanceof Error ? e.message : "Unknown error";
-    const message = redactCredentialsInText(rawMessage);
-    writeError(`[build] FAILED: ${message}`);
-    run.appendStderr(`${message}\n`);
-    run.finalize(1);
-    return buildErrorResult(message);
-  }
 }
 
 export async function startProject(

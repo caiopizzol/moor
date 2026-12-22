@@ -81,13 +81,6 @@ describe("#79 drain gates on action routes", () => {
     await expectDrain503(res);
   });
 
-  test("POST /api/projects/:id/build returns 503 when drained", async () => {
-    const p = insertProject("p");
-    enableDrain({ reason: "upgrading", ttl_minutes: 30 });
-    const res = await call(handleDocker, "POST", `/api/projects/${p.id}/build`);
-    await expectDrain503(res);
-  });
-
   test("POST /api/projects/:id/start returns 503 when drained", async () => {
     const p = insertProject("p");
     enableDrain({ reason: "upgrading", ttl_minutes: 30 });

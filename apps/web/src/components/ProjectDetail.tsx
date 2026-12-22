@@ -1,6 +1,6 @@
 import { currentProjectStatus, isProjectUp } from "@moor-sh/contract";
 import { useCallback, useEffect, useState } from "react";
-import { api, type PortMapping, type Project, type Run, type TerminalSession } from "../lib/api";
+import { api, type Project, type Run, type TerminalSession } from "../lib/api";
 import { BuildOutput } from "./BuildOutput";
 import { ContainerLogs } from "./ContainerLogs";
 import { CronJobs } from "./CronJobs";
@@ -35,7 +35,6 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
   const [streamingLines, setStreamingLines] = useState<string[] | undefined>(undefined);
   const [activeCronRuns, setActiveCronRuns] = useState<Run[]>([]);
   const [terminalSessions, setTerminalSessions] = useState<TerminalSession[]>([]);
-  const [ports, setPorts] = useState<PortMapping[]>([]);
 
   const loadActiveCrons = useCallback(async () => {
     try {
@@ -68,17 +67,6 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
     }, 5000);
     return () => clearInterval(interval);
   }, [loadActiveCrons, loadTerminalSessions]);
-
-  const loadPorts = useCallback(() => {
-    api.ports
-      .list(project.id)
-      .then(setPorts)
-      .catch(() => {});
-  }, [project.id]);
-
-  useEffect(() => {
-    loadPorts();
-  }, [loadPorts, project.status]);
 
   const currentStatus = currentProjectStatus(project);
   const isRunning = isProjectUp(currentStatus);
@@ -219,7 +207,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
               <span className={actionLoading ? "spinner" : "dot"} />
               {displayStatus}
             </span>
-            {ports.map((p) => (
+            {(project.ports ?? []).map((p) => (
               <span key={p.id} className="port-badge">
                 :{p.host_port}
               </span>

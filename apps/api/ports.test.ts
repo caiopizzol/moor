@@ -57,7 +57,7 @@ describe("autoDetectPorts error handling", () => {
     const project = insertProject("app");
     restoreFetch = imageExposes(["8080/tcp", "9090/tcp"]);
 
-    const ports = await autoDetectPorts(project, "app:latest", true);
+    const ports = await autoDetectPorts(project, "app:latest");
 
     expect(ports.map(({ host_port, container_port }) => ({ host_port, container_port }))).toEqual([
       { host_port: 9090, container_port: 9090 },
@@ -83,7 +83,7 @@ describe("autoDetectPorts error handling", () => {
         },
       ],
     );
-    const ports = await autoDetectPorts(id, "app:latest", true);
+    const ports = await autoDetectPorts(id, "app:latest");
     expect(ports.map((p) => [p.container_port, p.host_port])).toEqual([
       [8080, 8081],
       [8081, 8083],
@@ -100,13 +100,13 @@ describe("autoDetectPorts error handling", () => {
       ["8080/tcp"],
       [{ Id: "elsewhere", Ports: [{ Type: "tcp", PublicPort: 8080 }] }],
     );
-    expect(await autoDetectPorts(id, "app:latest", true)).toMatchObject([{ host_port: 8081 }]);
+    expect(await autoDetectPorts(id, "app:latest")).toMatchObject([{ host_port: 8081 }]);
   });
 
   test("rethrows a database write failure instead of skipping the port", async () => {
     restoreFetch = imageExposes(["8080/tcp"]);
 
-    const error = await rejectionOf(autoDetectPorts(999_999, "app:latest", true));
+    const error = await rejectionOf(autoDetectPorts(999_999, "app:latest"));
 
     expect(error.message).toContain("FOREIGN KEY constraint failed");
   });
