@@ -2,7 +2,6 @@ import { writeError, writeLog } from "../log";
 import db from "../db";
 import {
   deployProject,
-  drainProjectAction,
   type Project,
   type ProjectActionResult,
   restartProject,
@@ -78,18 +77,9 @@ function projectActionResultToResponse(result: ProjectActionResult): Response {
 async function handleRun(req: Request, project: Project): Promise<Response> {
   const url = new URL(req.url);
   const noCache = url.searchParams.get("nocache") === "true";
-  const wait = url.searchParams.get("wait") !== "false";
   const validationResponse = validateProjectGithubUrl(project);
   if (validationResponse) return validationResponse;
-  const result = await deployProject(project, { noCache });
-  if (!wait && result.kind === "stream" && result.runId !== undefined) {
-    drainProjectAction(result);
-    return Response.json(
-      { run_id: result.runId, project_id: project.id, status: "running" },
-      { status: 202 },
-    );
-  }
-  return projectActionResultToResponse(result);
+  return projectActionResultToResponse(await deployProject(project, { noCache }));
 }
 
 function validateProjectGithubUrl(project: Project): Response | null {

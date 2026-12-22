@@ -50,19 +50,10 @@ async function call(
   return response;
 }
 
-async function preflightCall(
-  body: Record<string, unknown>,
-  checkSource: CheckSource = readable,
-): Promise<Response> {
-  const req = new Request("http://localhost/api/deploy/preflight", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const response = await handleDeploy(req, new URL(req.url), { checkSource });
-  if (!response) throw new Error("handleDeploy returned null");
-  return response;
-}
+const started: Parameters<typeof handleDeploy>[2] = {
+  requireNotDraining: () => null,
+  runProject: async () => ({ kind: "json", body: { message: "Container started" } }),
+};
 
 async function getRun(runId: number): Promise<Record<string, unknown>> {
   const req = new Request(`http://localhost/api/runs/${runId}`, { method: "GET" });
@@ -101,70 +92,18 @@ describe("POST /api/deploy", () => {
     db.query("DELETE FROM drain_state").run();
   });
 
-  test("POST /api/deploy/preflight returns a ready create plan without side effects", async () => {
-    const response = await preflightCall({ name: "app", docker_image: "nginx:alpine" });
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      ready: true,
-      action: "create",
-      project_name: "app",
-      project_id: null,
-      blockers: [],
-    });
-    expect(db.query("SELECT id FROM projects").get()).toBeNull();
-  });
-
-  test("POST /api/deploy/preflight reports project conflicts and invalid requests", async () => {
+  test("an existing project can switch its source", async () => {
     db.query(
       "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
     ).run();
-
-    const conflict = await preflightCall({ name: "app", docker_image: "nginx:new" });
-    expect(await conflict.json()).toMatchObject({
-      ready: false,
-      action: "update",
-      blockers: [{ code: "project_exists" }],
-    });
-
-    const invalid = await preflightCall({
-      name: "bad",
-      github_url: "https://github.com/owner/repo/tree/main",
-    });
-    const invalidBody = z
-      .object({ ready: z.boolean(), blockers: z.array(z.object({ code: z.string() })) })
-      .parse(await invalid.json());
-    expect(invalidBody.ready).toBe(false);
-    expect(invalidBody.blockers[0]?.code).toBe("invalid_request");
-    expect(db.query("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
-  });
-
-  test("preflight allows an explicit source switch on an existing project", async () => {
-    db.query(
-      "INSERT INTO projects (name, docker_image, branch) VALUES ('app', 'nginx:old', 'main')",
-    ).run();
-    const toGithub = await preflightCall({
-      name: "app",
-      github_url: "https://github.com/acme/app",
-      update_existing: true,
-      run: false,
-    });
-    expect(await toGithub.json()).toMatchObject({
-      ready: true,
-      action: "update",
-      next_action: "Run moor project deploy app --update-existing --no-run with the same options.",
-    });
-
-    db.query("UPDATE projects SET github_url = ?, docker_image = NULL WHERE name = 'app'").run(
-      "https://github.com/acme/app",
-    );
-    const toDocker = await preflightCall({
-      name: "app",
-      docker_image: "nginx:new",
-      update_existing: true,
-      run: false,
-    });
-    expect(await toDocker.json()).toMatchObject({ ready: true, action: "update" });
+    const source = () =>
+      db.query("SELECT github_url, docker_image FROM projects WHERE name = 'app'").get();
+    const github_url = "https://github.com/acme/app";
+    const update = { name: "app", update_existing: true, run: false };
+    expect((await call({ ...update, github_url })).status).toBe(200);
+    expect(source()).toEqual({ github_url, docker_image: null });
+    expect((await call({ ...update, docker_image: "nginx:new" })).status).toBe(200);
+    expect(source()).toEqual({ github_url: null, docker_image: "nginx:new" });
   });
 
   test("empty optional sources preserve the existing project source", async () => {
@@ -179,7 +118,6 @@ describe("POST /api/deploy", () => {
         docker_image: "",
         run: false,
       };
-      expect(await (await preflightCall(update)).json()).toMatchObject({ ready: true });
       expect((await call(update)).status).toBe(200);
       expect(
         db.query("SELECT github_url, docker_image FROM projects WHERE name = 'app'").get(),
@@ -189,7 +127,6 @@ describe("POST /api/deploy", () => {
 
   test("a blank optional source does not conflict with an explicit source on create", async () => {
     const input = { name: "app", github_url: "   ", docker_image: "alpine", run: false };
-    expect(await (await preflightCall(input)).json()).toMatchObject({ ready: true });
     expect((await call(input)).status).toBe(200);
     expect(
       db.query("SELECT github_url, docker_image FROM projects WHERE name = 'app'").get(),
@@ -199,15 +136,14 @@ describe("POST /api/deploy", () => {
   test("source-less updates allow saving or starting a cached image", async () => {
     db.query("INSERT INTO projects (name) VALUES ('app')").run();
     const update = { name: "app", update_existing: true };
-    expect(await (await preflightCall(update)).json()).toMatchObject({
-      ready: false,
-      blockers: [{ code: "source_required" }],
+    const missing = await call(update);
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toEqual({
+      error: "Provide exactly one of github_url or docker_image.",
     });
     const saved = { ...update, run: false, env: { MODE: "demo" } };
-    expect(await (await preflightCall(saved)).json()).toMatchObject({ ready: true });
     expect((await call(saved)).status).toBe(200);
     db.query("UPDATE projects SET image_tag = 'app:cached' WHERE name = 'app'").run();
-    expect(await (await preflightCall(update)).json()).toMatchObject({ ready: true });
     const response = await call(update, {
       requireNotDraining: () => null,
       runProject: async (project) => {
@@ -219,7 +155,7 @@ describe("POST /api/deploy", () => {
     expect(await response.text()).toContain("Container started");
   });
 
-  test("a redacted URL still uses the stored legacy credential during preflight", async () => {
+  test("a redacted URL still uses the stored legacy credential", async () => {
     db.query("INSERT INTO projects (name, github_url) VALUES ('app', ?)").run(
       "https://user:legacy-token@github.com/acme/repo",
     );
@@ -228,39 +164,27 @@ describe("POST /api/deploy", () => {
       github_url: "https://github.com/acme/repo",
       update_existing: true,
     };
-    expect(await (await preflightCall(input)).json()).toMatchObject({ ready: true });
-    const conflict = await preflightCall({ ...input, source_credential_id: 42 });
+    expect((await call(input, started)).status).toBe(200);
+    const conflict = await call({ ...input, source_credential_id: 42 });
+    expect(conflict.status).toBe(400);
     const body = await conflict.json();
-    expect(body).toMatchObject({
-      ready: false,
-      blockers: [{ code: "embedded_credentials_conflict" }],
-    });
+    expect(body).toMatchObject({ code: "embedded_credentials_conflict" });
     expect(JSON.stringify(body)).not.toContain("legacy-token");
   });
 
-  test("preflight and deployment reject invalid or missing credential ids before saving", async () => {
+  test("rejects invalid or missing credential ids before saving", async () => {
     const input = { name: "app", github_url: "https://github.com/acme/repo", run: false };
     for (const id of [0, -1, 1.5, "7", {}]) {
-      const invalid = { ...input, source_credential_id: id };
-      expect(await (await preflightCall(invalid)).json()).toMatchObject({
-        ready: false,
-        blockers: [{ code: "invalid_request" }],
-      });
-      expect((await call(invalid)).status).toBe(400);
+      expect((await call({ ...input, source_credential_id: id })).status).toBe(400);
     }
-    const missing = { ...input, source_credential_id: 99999 };
-    expect(await (await preflightCall(missing)).json()).toMatchObject({
-      ready: false,
-      blockers: [{ code: "credential_not_found" }],
-    });
-    expect((await call(missing)).status).toBe(400);
+    const missing = await call({ ...input, source_credential_id: 99999 });
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toMatchObject({ code: "credential_not_found" });
     expect(db.query("SELECT id FROM projects").get()).toBeNull();
-    expect(
-      await (await preflightCall({ ...input, source_credential_id: null })).json(),
-    ).toMatchObject({ ready: true });
+    expect((await call({ ...input, source_credential_id: null })).status).toBe(200);
   });
 
-  test("POST /api/deploy/preflight catches an inactive pinned source credential", async () => {
+  test("an inactive pinned source can be saved when the deployment does not run", async () => {
     const credential = requireRow(
       db
         .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
@@ -269,23 +193,16 @@ describe("POST /api/deploy", () => {
         .get(),
     );
 
-    const deferred = await preflightCall({
+    const response = await call({
       name: "private-app",
       github_url: "https://github.com/acme/private-app",
       source_credential_id: credential.id,
       run: false,
     });
-    expect(await deferred.json()).toMatchObject({ ready: true, blockers: [] });
-    const response = await preflightCall({
-      name: "private-app",
-      github_url: "https://github.com/acme/private-app",
+    expect(response.status).toBe(200);
+    expect(db.query("SELECT source_credential_id FROM projects").get()).toEqual({
       source_credential_id: credential.id,
     });
-    expect(await response.json()).toMatchObject({
-      ready: false,
-      blockers: [{ code: "credential_not_active", source_credential_id: credential.id }],
-    });
-    expect(db.query("SELECT id FROM projects").get()).toBeNull();
   });
 
   test("POST /api/deploy rejects an inactive pinned source before mutating the project", async () => {
@@ -333,12 +250,13 @@ describe("POST /api/deploy", () => {
     ];
     for (const [result, code, message] of cases) {
       const checkSource: CheckSource = async () => result;
-      const plan = await (await preflightCall(input, checkSource)).text();
-      expect(JSON.parse(plan)).toMatchObject({ ready: false, blockers: [{ code }] });
-      expect(plan).toContain(JSON.stringify(message).slice(1, -1));
       const deployed = await call(input, { checkSource });
       expect(deployed.status).toBe(400);
-      expect(await deployed.json()).toMatchObject({ code });
+      const blocker = z
+        .object({ code: z.string(), message: z.string() })
+        .parse(await deployed.json());
+      expect(blocker.code).toBe(code);
+      expect(blocker.message).toContain(message);
     }
     expect(db.query("SELECT id FROM projects").get()).toBeNull();
   });
@@ -410,11 +328,12 @@ describe("POST /api/deploy", () => {
 
   test("an unreachable Git host does not block a deployment", async () => {
     const input = { name: "app", github_url: "https://github.com/acme/app" };
-    const plan = await preflightCall(input, async () => ({
-      ok: false,
-      code: "network_unreachable",
-    }));
-    expect(await plan.json()).toMatchObject({ ready: true, blockers: [] });
+    const response = await call(input, {
+      ...started,
+      checkSource: async () => ({ ok: false, code: "network_unreachable" }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Container started");
   });
 
   test("creates project configuration and runs it through one request", async () => {
@@ -771,6 +690,29 @@ describe("POST /api/deploy", () => {
     expect(db.query("SELECT docker_image FROM projects WHERE name = 'app'").get()).toEqual({
       docker_image: "nginx:old",
     });
+  });
+
+  test("refuses a domain another project uses before creating the project", async () => {
+    const other = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, domain) VALUES ('other', 'nginx:old', 'app.example.com') RETURNING id",
+        )
+        .get(),
+    );
+
+    const response = await call({
+      name: "app",
+      docker_image: "nginx:new",
+      domain: " App.Example.COM ",
+      run: false,
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: `Domain "app.example.com" is already used by project "other" (id=${other.id}). Refusing before Caddy reload.`,
+    });
+    expect(db.query("SELECT id FROM projects WHERE name = 'app'").get()).toBeNull();
   });
 
   test("updates metadata through the same SSE protocol without Docker work when run is false", async () => {
