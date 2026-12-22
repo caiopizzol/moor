@@ -9,10 +9,12 @@ const registry = { id: 3, hostname: "ghcr.io", username: "bot" };
 
 let server: ReturnType<typeof Bun.serve>;
 let respondDelete: () => Response;
+let label: string;
 const requests: string[] = [];
 
 beforeEach(() => {
   requests.length = 0;
+  label = source.label;
   respondDelete = () => new Response(null, { status: 204 });
   server = Bun.serve({
     hostname: "127.0.0.1",
@@ -22,7 +24,8 @@ beforeEach(() => {
       requests.push(`${req.method} ${url.pathname}${url.search}`);
       if (url.pathname !== SOURCE && url.pathname !== REGISTRY)
         return Response.json({ error: "not found" }, { status: 404 });
-      if (req.method === "GET") return Response.json(url.pathname === SOURCE ? source : registry);
+      if (req.method === "GET")
+        return Response.json(url.pathname === SOURCE ? { ...source, label } : registry);
       return respondDelete();
     },
   });
@@ -97,6 +100,16 @@ test("source delete sends the confirmed label and reports what it deleted", asyn
     `GET ${SOURCE}`,
     `DELETE ${SOURCE}?confirm_label=work`,
   ]);
+});
+
+test("a label that starts with dashes can be confirmed with an equals sign", async () => {
+  label = "--prod";
+  const spaced = await run(["source", "delete", "6", "--confirm", "--prod"]);
+  expect(spaced.exitCode).toBe(1);
+  expect(spaced.stderr).toContain("--confirm requires a value; write --confirm=<value>");
+  expect(requests).toEqual([]);
+  expect((await run(["source", "delete", "6", "--confirm=--prod"])).exitCode).toBe(0);
+  expect(requests).toEqual([`GET ${SOURCE}`, `DELETE ${SOURCE}?confirm_label=--prod`]);
 });
 
 test("registry delete says pulls from that host become anonymous", async () => {

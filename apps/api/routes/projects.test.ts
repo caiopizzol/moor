@@ -115,6 +115,23 @@ describe("project deletion when Docker misbehaves", () => {
     expect(db.query("SELECT id FROM projects WHERE id = ?").get(id)).toBeNull();
   });
 
+  test("a project renamed since it was confirmed keeps its record and container", async () => {
+    const id = insertRunning();
+    const requests = dockerAnswers({ stop: 204, remove: 204 });
+
+    const refused = await call(
+      "DELETE",
+      `/api/projects/${id}?confirm_name=before&purge_volumes=true`,
+    );
+
+    expect(refused.status).toBe(409);
+    expect(await errorMessage(refused)).toContain('it is now named "running", not "before"');
+    expect(requests).toEqual([]);
+    expect(db.query("SELECT name FROM projects WHERE id = ?").get(id)).toEqual({ name: "running" });
+    expect((await call("DELETE", `/api/projects/${id}?confirm_name=running`)).status).toBe(204);
+    expect(db.query("SELECT id FROM projects WHERE id = ?").get(id)).toBeNull();
+  });
+
   test("forces removal when stopping fails", async () => {
     const id = insertRunning();
     const requests = dockerAnswers({ stop: 500, remove: 204 });

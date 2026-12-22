@@ -63,7 +63,10 @@ test("a confirmation that does not match the project name sends no delete", asyn
 test("a missing confirmation or bad argument fails before any request", async () => {
   for (const [args, error] of [
     [["api"], "--confirm <name> is required"],
-    [["api", "--confirm"], "--confirm requires a value"],
+    [
+      ["api", "--confirm"],
+      "--confirm requires a value; write --confirm=<value> if it starts with --",
+    ],
     [["api", "--confirm", "api", "--confirm", "api"], "--confirm may be used only once"],
     [["--confirm", "api"], "Project is required"],
     [["api", "extra", "--confirm", "api"], "Unexpected argument: extra"],
@@ -93,11 +96,11 @@ test("deletes the project by name or ID and says the volume data is kept", async
   expect(await run(["7", "--confirm", "7", "--json"])).toMatchObject({ exitCode: 0 });
   expect(requests).toEqual([
     lookup,
-    { method: "DELETE", path: "/api/projects/9", auth: "Bearer test-key" },
+    { method: "DELETE", path: "/api/projects/9?confirm_name=api", auth: "Bearer test-key" },
     lookup,
-    { method: "DELETE", path: "/api/projects/9", auth: "Bearer test-key" },
+    { method: "DELETE", path: "/api/projects/9?confirm_name=api", auth: "Bearer test-key" },
     lookup,
-    { method: "DELETE", path: "/api/projects/8", auth: "Bearer test-key" },
+    { method: "DELETE", path: "/api/projects/8?confirm_name=7", auth: "Bearer test-key" },
   ]);
 });
 
@@ -122,8 +125,8 @@ test("--purge-volumes asks the server to delete volume data and reports the coun
     volumes_purged: 2,
   });
   expect(requests.filter(({ method }) => method === "DELETE").map(({ path }) => path)).toEqual([
-    "/api/projects/9?purge_volumes=true",
-    "/api/projects/9?purge_volumes=true",
+    "/api/projects/9?confirm_name=api&purge_volumes=true",
+    "/api/projects/9?confirm_name=api&purge_volumes=true",
   ]);
 });
 

@@ -96,7 +96,7 @@ const files: Storage = {
         }
       : undefined,
   line: ({ key, fields }) =>
-    `${key}\t${fields.mode}\t${fields.env_ref === null ? "inline" : `env:${fields.env_ref}`}`,
+    `${key}\t${fields.mode}\t${fields.source === "inline" ? "inline" : `env:${fields.env_ref}`}`,
   removed: ({ key }, project) =>
     `Removed file ${key} from ${project}. A running container keeps its copy until it is next created.`,
 };

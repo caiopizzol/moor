@@ -30,12 +30,17 @@ export function parseArguments(
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === undefined || arg === "--json") continue;
+    const inline = spec.values?.find((option) => arg.startsWith(`${option}=`));
     if (spec.booleans?.includes(arg)) flags.add(arg);
-    else if (spec.values?.includes(arg)) {
+    else if (inline !== undefined) {
+      if (values.has(inline)) valueError ??= `${inline} may be used only once`;
+      else values.set(inline, arg.slice(inline.length + 1));
+    } else if (spec.values?.includes(arg)) {
       const value = args[index + 1];
       if (values.has(arg)) valueError ??= `${arg} may be used only once`;
-      else if (value === undefined || value.startsWith("--"))
-        valueError ??= `${arg} requires a value`;
+      else if (value === undefined) valueError ??= `${arg} requires a value`;
+      else if (value.startsWith("--"))
+        valueError ??= `${arg} requires a value; write ${arg}=<value> if it starts with --`;
       else values.set(arg, value);
       if (value !== undefined && !value.startsWith("--")) index++;
     } else if (arg.startsWith("-")) unknown ??= arg;

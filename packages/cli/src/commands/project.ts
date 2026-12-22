@@ -116,7 +116,10 @@ export async function projectDeleteCommand(
 
   const label = `${project.name} (id=${project.id})`;
   const result = await requestJson(
-    () => apiDelete(`/api/projects/${project.id}${purge ? "?purge_volumes=true" : ""}`),
+    () =>
+      apiDelete(
+        `/api/projects/${project.id}?confirm_name=${encodeURIComponent(confirm)}${purge ? "&purge_volumes=true" : ""}`,
+      ),
     json,
     `Deleting project ${label} did not complete`,
     output,

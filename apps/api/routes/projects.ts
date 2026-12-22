@@ -113,12 +113,20 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
       const project = db
         .query<
           {
+            name: string;
             container_id: string | null;
             domain: string | null;
           },
           import("bun:sqlite").SQLQueryBindings[]
-        >("SELECT container_id, domain FROM projects WHERE id = ?")
+        >("SELECT name, container_id, domain FROM projects WHERE id = ?")
         .get(id);
+      const confirmName = url.searchParams.get("confirm_name");
+      if (project && confirmName !== null && confirmName !== project.name) {
+        return errorResponse(
+          `Project not deleted: it is now named "${project.name}", not "${confirmName}".`,
+          409,
+        );
+      }
       if (project?.container_id) {
         await stopContainer(project.container_id).catch((error: unknown) =>
           writeWarn("[projects] stop before delete failed; forcing removal", error),

@@ -130,6 +130,8 @@ test("file list shows how each file is sourced but never its contents", async ()
     { id: 4, path: "/etc/app/token", mode: "0600", source: "env", env_ref: "TOKEN" },
     { id: 5, path: "/etc/app/config.json", mode: "0644", source: "inline", env_ref: null },
   ]);
+  files = [{ ...config, env_ref: "" }];
+  expect((await run(["file", "list", "api"])).stdout).toBe("/etc/app/config.json\t0644\tinline\n");
   files = [];
   expect((await run(["file", "list", "api"])).stdout).toBe("No files on api.\n");
 });
