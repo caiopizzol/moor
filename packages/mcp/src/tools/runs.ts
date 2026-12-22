@@ -247,7 +247,11 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
       description:
         "Fetch one cron or build run with its stdout and stderr. Output is tail-truncated (default 8 KiB per stream; max 65536) to keep responses under typical agent token limits. Use tail_bytes=0 for metadata-only.",
       inputSchema: z.object({
-        run_id: z.number().int().positive().describe("Run ID returned by moor_runs"),
+        run_id: z
+          .number()
+          .int()
+          .positive()
+          .describe("Run ID from moor_cron_run, moor_rebuild, moor_deploy, or moor_runs"),
         tail_bytes: z
           .number()
           .int()
