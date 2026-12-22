@@ -27,7 +27,7 @@ Project selectors accept names or numeric IDs; an exact name wins when both matc
 
 ## A worked flow
 
-Inspect existing projects with `moor project list --json` and review `moor project deploy --help`. Replace `OWNER/REPO` below. For MCP, call `moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO", run: true })` before deploying. It checks local configuration, conflicts, and pinned credentials. Use `moor_source_credential_check({ github_url: "https://github.com/OWNER/REPO", source_credential_id: 8 })` to verify remote access with your selected credential ID.
+Inspect existing projects with `moor project list --json` and review `moor project deploy --help`. Replace `OWNER/REPO` below. For MCP, call `moor_deploy_preflight({ name: "scraper", github_url: "https://github.com/OWNER/REPO", run: true })` before deploying. It checks for conflicts and tries to read the repository and branch, using `source_credential_id` when you pass one. If the Git host is unreachable, the plan stays ready and its `repository` line says the check did not happen.
 
 Deploy with environment values supplied through stdin. This example contains only a non-secret setting; use the same input channel for secrets, keeping them out of arguments and shared logs:
 

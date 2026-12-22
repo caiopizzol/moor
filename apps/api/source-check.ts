@@ -1,6 +1,7 @@
 import {
   type LsRemoteRequest,
   type LsRemoteRunResult,
+  type ParsedLsRemote,
   parseLsRemoteOutput,
   runGitLsRemote,
 } from "./git-ls-remote";
@@ -99,6 +100,11 @@ export function parseRepoUrl(
   };
 }
 
+function provenState(result: ParsedLsRemote): CredentialState | undefined {
+  if (result.ok) return "active";
+  return result.code === "clone_auth_failed" ? "failed" : undefined;
+}
+
 async function testCredential(
   runner: LsRemoteRunner,
   parsed: ParsedRepoUrl,
@@ -114,8 +120,7 @@ async function testCredential(
   const parsedOut = parseLsRemoteOutput(run, { ref, hasCredential: true });
 
   const status = parsedOut.ok ? "ok" : parsedOut.code;
-  const newState: CredentialState = parsedOut.ok ? "active" : "failed";
-  recordCheckResult(stored.id, { status, state: newState });
+  recordCheckResult(stored.id, { status, state: provenState(parsedOut) });
 
   if (parsedOut.ok) {
     return {
@@ -181,8 +186,8 @@ export async function performCheck(
   if (anonParsed.code === "branch_not_found") {
     return { ok: false, code: "branch_not_found", branch: req.branch ?? "" };
   }
-  if (anonParsed.code === "network_unreachable") {
-    return { ok: false, code: "network_unreachable" };
+  if (anonParsed.code !== "source_access_denied_or_not_found") {
+    return { ok: false, code: anonParsed.code };
   }
 
   const hostname = normalizeHostname(parsed.hostname);

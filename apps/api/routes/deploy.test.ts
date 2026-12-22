@@ -24,6 +24,10 @@ async function responseText(response: Response): Promise<string> {
   return await response.text();
 }
 
+type CheckSource = NonNullable<NonNullable<Parameters<typeof handleDeploy>[2]>["checkSource"]>;
+
+const readable: CheckSource = async () => ({ ok: true, reachable: true, default_branch: "main" });
+
 async function call(
   body: Record<string, unknown>,
   overrides: Parameters<typeof handleDeploy>[2] = {
@@ -38,18 +42,24 @@ async function call(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const response = await handleDeploy(req, new URL(req.url), overrides);
+  const response = await handleDeploy(req, new URL(req.url), {
+    checkSource: readable,
+    ...overrides,
+  });
   if (!response) throw new Error("handleDeploy returned null");
   return response;
 }
 
-async function preflightCall(body: Record<string, unknown>): Promise<Response> {
+async function preflightCall(
+  body: Record<string, unknown>,
+  checkSource: CheckSource = readable,
+): Promise<Response> {
   const req = new Request("http://localhost/api/deploy/preflight", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const response = await handleDeploy(req, new URL(req.url));
+  const response = await handleDeploy(req, new URL(req.url), { checkSource });
   if (!response) throw new Error("handleDeploy returned null");
   return response;
 }
@@ -295,6 +305,112 @@ describe("POST /api/deploy", () => {
       source_credential_id: credential.id,
     });
     expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("a repository Moor cannot deploy is blocked before a project is created", async () => {
+    const input = { name: "app", github_url: "https://github.com/acme/app" };
+    const cases: Array<[Awaited<ReturnType<CheckSource>>, string, string]> = [
+      [
+        { ok: false, code: "source_credential_required", hostname: "github.com" },
+        "source_credential_required",
+        "private or does not exist",
+      ],
+      [
+        { ok: true, reachable: true, auto_selected_credential_id: 8 },
+        "source_credential_required",
+        "source_credential_id=8",
+      ],
+      [{ ok: false, code: "branch_not_found", branch: "main" }, "branch_not_found", '"main"'],
+      [
+        { ok: false, code: "repo_not_found_or_not_scoped", source_credential_id: 8 },
+        "repo_not_found_or_not_scoped",
+        "cannot read this repository",
+      ],
+    ];
+    for (const [result, code, message] of cases) {
+      const checkSource: CheckSource = async () => result;
+      const plan = await (await preflightCall(input, checkSource)).text();
+      expect(JSON.parse(plan)).toMatchObject({ ready: false, blockers: [{ code }] });
+      expect(plan).toContain(JSON.stringify(message).slice(1, -1));
+      const deployed = await call(input, { checkSource });
+      expect(deployed.status).toBe(400);
+      expect(await deployed.json()).toMatchObject({ code });
+    }
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("a new project builds the repository's default branch unless one is given", async () => {
+    const requested: Array<string | undefined> = [];
+    const built: string[] = [];
+    const overrides: Parameters<typeof handleDeploy>[2] = {
+      checkSource: async ({ branch }) => {
+        requested.push(branch);
+        return { ok: true, reachable: true, default_branch: "master" };
+      },
+      runProject: (project, input) =>
+        deployProject(project, input, {
+          ...realDeployDeps({}),
+          buildImageStreaming: async (_url, branch) => {
+            built.push(branch);
+          },
+        }),
+    };
+    const github_url = "https://github.com/acme/app";
+    await responseText(await call({ name: "implicit", github_url }, overrides));
+    await responseText(await call({ name: "explicit", github_url, branch: "dev" }, overrides));
+    await responseText(await call({ name: "explicit", update_existing: true }, overrides));
+
+    expect(built).toEqual(["master", "dev", "dev"]);
+    expect(requested).toEqual([undefined, "dev", "dev"]);
+    expect(db.query("SELECT name, branch FROM projects ORDER BY name").all()).toEqual([
+      { name: "explicit", branch: "dev" },
+      { name: "implicit", branch: "master" },
+    ]);
+  });
+
+  test("an empty repository is blocked before a project is created", async () => {
+    const checkSource: CheckSource = async ({ branch }) =>
+      branch === undefined
+        ? { ok: true, reachable: true }
+        : { ok: false, code: "branch_not_found", branch };
+    const input = { name: "app", github_url: "https://github.com/acme/app" };
+    const response = await call(input, { checkSource });
+    expect(await response.json()).toMatchObject({ code: "branch_not_found", branch: "main" });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("a branch is checked by the ref Docker clones and saved without stray spaces", async () => {
+    const requested: Array<string | undefined> = [];
+    const overrides: Parameters<typeof handleDeploy>[2] = {
+      checkSource: async ({ branch }) => {
+        requested.push(branch);
+        return { ok: true, reachable: true, default_branch: "master" };
+      },
+      runProject: async () => ({ kind: "json", body: { message: "Container started" } }),
+    };
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const saved: unknown[] = [];
+    await call({ name: "app", github_url: "https://github.com/acme/app" }, overrides);
+    for (const branch of [" dev ", "  ", "main:apps/web", commit]) {
+      await call({ name: "app", update_existing: true, branch }, overrides);
+      saved.push(db.query("SELECT branch FROM projects WHERE name = 'app'").get());
+    }
+    expect(requested).toEqual([undefined, "dev", "dev", "main", undefined]);
+    expect(saved).toEqual([
+      { branch: "dev" },
+      { branch: "dev" },
+      { branch: "main:apps/web" },
+      { branch: commit },
+    ]);
+  });
+
+  test("an unreachable Git host does not block a deployment", async () => {
+    const input = { name: "app", github_url: "https://github.com/acme/app" };
+    const plan = await preflightCall(input, async () => ({
+      ok: false,
+      code: "network_unreachable",
+    }));
+    expect(await plan.json()).toMatchObject({ ready: true, blockers: [] });
   });
 
   test("creates project configuration and runs it through one request", async () => {
