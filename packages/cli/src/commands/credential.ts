@@ -15,6 +15,7 @@ const USAGE = `Usage:
 Create/update read a JSON object from disk or stdin (-); never pass secrets in argv.
 Update stores a patch without checking access or changing credential state.
 Source check tests repository access and may update the credential's stored state.
+Registry hostname is the bare host in the image name; use docker.io for Docker Hub.
 Registry storage does not test authentication or pull images; there is no registry check command.
 Finite JSON output goes to stdout; failures go to stderr and exit 1.`;
 
