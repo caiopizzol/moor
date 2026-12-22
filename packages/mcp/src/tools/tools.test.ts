@@ -810,6 +810,25 @@ describe("project removal tools", () => {
     expect(toolText(kept)).not.toContain("Purged");
     expect(toolText(purged)).toContain("Purged 2 Docker volume(s)");
   });
+
+  test.each([
+    ["kept", 502, { error: "Project not deleted: busy" }, "Project not deleted: busy"],
+    [
+      "deleted with cleanup failures",
+      500,
+      { ok: false, project_deleted: true, message: "Project deleted, but: Caddy reload failed" },
+      "Project deleted, but: Caddy reload failed",
+    ],
+  ])("moor_project_delete reports a project that was %s", async (_state, status, body, detail) => {
+    const { api, server } = createHarness(registerProjectRemovalTools);
+    api.on("DELETE", "/api/projects/7", () => json(body, { status }));
+
+    await Promise.resolve(
+      expect(
+        server.call("moor_project_delete", { project: "app", confirm_name: "app" }),
+      ).rejects.toThrow(`Deleting project app (id=7) did not complete: ${detail}`),
+    );
+  });
 });
 
 describe("run and log tools", () => {

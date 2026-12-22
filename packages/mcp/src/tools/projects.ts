@@ -129,7 +129,7 @@ export function registerProjectRemovalTools(
             message = parsed.message;
           }
         } catch {}
-        throw new Error(`Failed to delete project: ${message}`);
+        throw new Error(`Deleting project ${p.name} (id=${p.id}) did not complete: ${message}`);
       }
 
       if (res.status === 204) {
