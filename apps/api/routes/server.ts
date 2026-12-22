@@ -177,7 +177,7 @@ async function handleStats(): Promise<Response> {
   }
 }
 
-export async function getServerStats() {
+async function getServerStats() {
   const hostname = tryExec("hostname") || "unknown";
   const os = getOsInfo();
   const uptime = getUptime();

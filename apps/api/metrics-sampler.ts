@@ -12,8 +12,6 @@ import { readJsonValue } from "./http";
 const SAMPLE_INTERVAL_MS = 60_000;
 const STATS_TIMEOUT_MS = 10_000;
 
-const HOST_SAMPLE_EVERY_N = 5;
-
 export type SampleStatus = "running" | "stopped" | "missing" | "docker_error";
 
 export type StatsFetchResult =
@@ -38,16 +36,6 @@ export const realStatsFetch: StatsFetcher = async (containerId) => {
     return { ok: false, status: "docker_error" };
   }
 };
-
-export type HostSample = {
-  cpu_percent: number | null;
-  cpu_cores: number | null;
-  mem_percent: number | null;
-  disk_percent: number | null;
-  containers_running: number | null;
-  containers_total: number | null;
-};
-export type HostStatsFetcher = () => Promise<HostSample | null>;
 
 export function writeProjectSample(
   projectId: number,
@@ -87,23 +75,6 @@ export function writeProjectSample(
   );
 }
 
-export function writeHostSample(h: HostSample): void {
-  db.query(
-    `INSERT INTO host_metric_samples
-       (sampled_at_ms, cpu_percent, cpu_cores, mem_percent, disk_percent,
-        containers_running, containers_total)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    Date.now(),
-    h.cpu_percent,
-    h.cpu_cores,
-    h.mem_percent,
-    h.disk_percent,
-    h.containers_running,
-    h.containers_total,
-  );
-}
-
 let cycleRunning = false;
 
 export async function sampleOnce(fetcher: StatsFetcher = realStatsFetch): Promise<void> {
@@ -128,21 +99,11 @@ export async function sampleOnce(fetcher: StatsFetcher = realStatsFetch): Promis
 }
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
-let tickCount = 0;
 
-export function startMetricsSampler(hostFetcher: HostStatsFetcher): void {
+export function startMetricsSampler(): void {
   writeLog(`[metrics-sampler] enabled: resource samples every ${SAMPLE_INTERVAL_MS / 1000}s`);
-  tickCount = 0;
   intervalHandle = setInterval(() => {
     void sampleOnce();
-    tickCount += 1;
-    if (tickCount % HOST_SAMPLE_EVERY_N === 0) {
-      void hostFetcher()
-        .then((h) => {
-          if (h) writeHostSample(h);
-        })
-        .catch(() => {});
-    }
   }, SAMPLE_INTERVAL_MS);
 }
 

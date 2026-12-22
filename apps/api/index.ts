@@ -12,9 +12,8 @@ import { maybeAutoClearForBoot } from "./drain";
 import { interruptActiveExecRuns } from "./exec-async";
 import { startHistoryRetention, stopHistoryRetention } from "./history-retention";
 import { hostTerminalHandlers, isHostTerminal } from "./host-terminal";
-import { type HostSample, startMetricsSampler, stopMetricsSampler } from "./metrics-sampler";
+import { startMetricsSampler, stopMetricsSampler } from "./metrics-sampler";
 import { handleRequest } from "./request-handler";
-import { getServerStats } from "./routes/server";
 import {
   reconcileProjectStatusAfterInterrupt,
   startStatusReconciler,
@@ -117,21 +116,7 @@ startCleanupScheduler();
 startStatusReconciler();
 startBackupScheduler();
 
-startMetricsSampler(async (): Promise<HostSample | null> => {
-  try {
-    const s = await getServerStats();
-    return {
-      cpu_percent: s.cpu.percent,
-      cpu_cores: s.cpu.cores,
-      mem_percent: s.memory.percent,
-      disk_percent: s.disk.percent,
-      containers_running: s.containers.running,
-      containers_total: s.containers.total,
-    };
-  } catch {
-    return null;
-  }
-});
+startMetricsSampler();
 
 startDockerEventConsumer();
 

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { DockerStatsPayload } from "./container-stats";
 
 const { default: db, requireRow } = await import("./db");
-const { sampleOnce, writeProjectSample, writeHostSample } = await import("./metrics-sampler");
+const { sampleOnce, writeProjectSample } = await import("./metrics-sampler");
 
 import type { StatsFetcher } from "./metrics-sampler";
 
@@ -48,7 +48,6 @@ const RUNNING_PAYLOAD: DockerStatsPayload = {
 
 beforeEach(() => {
   db.query("DELETE FROM project_resource_samples").run();
-  db.query("DELETE FROM host_metric_samples").run();
   db.query("DELETE FROM projects").run();
 });
 
@@ -98,28 +97,5 @@ describe("sampleOnce", () => {
     expect(samples(a)[0]).toMatchObject({ status: "running" });
     expect(samples(b)).toHaveLength(1);
     expect(samples(b)[0]).toMatchObject({ status: "missing" });
-  });
-});
-
-describe("writeHostSample", () => {
-  test("stores percent gauges + container counts", () => {
-    writeHostSample({
-      cpu_percent: 12.5,
-      cpu_cores: 4,
-      mem_percent: 60,
-      disk_percent: 30,
-      containers_running: 2,
-      containers_total: 3,
-    });
-    const row = requireRow(
-      db
-        .query<Record<string, number>, import("bun:sqlite").SQLQueryBindings[]>(
-          "SELECT * FROM host_metric_samples",
-        )
-        .get(),
-    );
-    expect(row.cpu_percent).toBe(12.5);
-    expect(row.mem_percent).toBe(60);
-    expect(row.containers_running).toBe(2);
   });
 });
