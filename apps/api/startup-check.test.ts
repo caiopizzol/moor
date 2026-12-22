@@ -130,4 +130,24 @@ describe("waitForStartup", () => {
     expect(result).toHaveProperty("message", expect.stringContaining("was removed"));
     expect(liveStatus()).toEqual({ live_status: "missing" });
   });
+
+  test("a crash seen before Docker became unreachable still fails the deploy", async () => {
+    const { result } = await watch((elapsed) =>
+      elapsed < 1_000
+        ? container({ Running: true, Restarting: true, ExitCode: 7 })
+        : { ok: false, kind: "error", message: "timeout" },
+    );
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain("exited with code 7");
+  });
+
+  test("a recovered app is shown as running as soon as its deploy succeeds", async () => {
+    const { result } = await watch((elapsed) =>
+      elapsed < 1_000
+        ? container({ Running: true, Restarting: true, ExitCode: 1 })
+        : upSince(1_000, 1),
+    );
+    expect(result).toEqual({ ok: true });
+    expect(liveStatus()).toEqual({ live_status: "running" });
+  });
 });

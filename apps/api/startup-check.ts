@@ -27,6 +27,12 @@ function exitDetail(state: ContainerState): string {
   return state.OOMKilled ? "ran out of memory" : `exited with code ${state.ExitCode ?? "unknown"}`;
 }
 
+function crashLoop(lastCrash: ContainerState | null): StartupResult {
+  return crashed(
+    lastCrash ? `keeps restarting (last ${exitDetail(lastCrash)})` : "keeps restarting",
+  );
+}
+
 export async function waitForStartup(
   projectId: number,
   containerId: string,
@@ -56,18 +62,17 @@ export async function waitForStartup(
         currentStart = state.StartedAt;
         upSince = now;
       }
-      if (now - upSince >= STABLE_AFTER_MS) return { ok: true };
-      if (timedOut && live_status === "running") return { ok: true };
-      if (timedOut) {
-        return crashed(
-          lastCrash ? `keeps restarting (last ${exitDetail(lastCrash)})` : "keeps restarting",
-        );
+      if (now - upSince >= STABLE_AFTER_MS) {
+        setProjectLiveState(projectId, containerId, "running", null);
+        return { ok: true };
       }
+      if (timedOut && live_status === "running") return { ok: true };
+      if (timedOut) return crashLoop(lastCrash);
     } else if (result.kind === "missing") {
       setProjectLiveState(projectId, containerId, "missing", null);
       return crashed("container was removed");
     } else if (timedOut) {
-      return { ok: true };
+      return lastCrash ? crashLoop(lastCrash) : { ok: true };
     }
 
     await clock.sleep(POLL_INTERVAL_MS);
