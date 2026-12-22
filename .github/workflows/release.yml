@@ -1,7 +1,10 @@
 name: Release
 
-# GITHUB_TOKEN opens release PRs, so after each update approve the CI run, then add or remove an
-# unrelated label to start Test integrity. Pullfrog needs "Include PRs opened by bots" turned on.
+# GITHUB_TOKEN opens release PRs, so GitHub holds their CI for approval and never starts Test
+# integrity. This workflow runs both and reports them as commit statuses, because branch protection
+# ignores check runs made this way. Their names, `check` and `Test integrity`, are the ones branch
+# protection requires. A failure reports nothing, so the PR stays blocked and the tests-changed-ok
+# label still works. Pullfrog needs "Include PRs opened by bots" turned on.
 # If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
 # npm trusts this filename for publishing. Update the package's settings on npm before renaming it.
 # Keep the empty package-name in release-please-config.json, or server-only releases are skipped.
@@ -22,6 +25,7 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
+      pr_head: ${{ steps.pr.outputs.head }}
       moor_released: ${{ steps.release.outputs.release_created }}
       moor_version: ${{ steps.release.outputs.version }}
       moor_sha: ${{ steps.release.outputs.sha }}
@@ -30,6 +34,68 @@ jobs:
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
+      # prs_created is also true when release-please updates an open PR.
+      - id: pr
+        if: steps.release.outputs.prs_created == 'true'
+        run: echo "head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+
+  release-pr-ci:
+    needs: release
+    if: needs.release.outputs.pr_head
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.release.outputs.pr_head }}
+
+  report-ci:
+    needs: [release, release-pr-ci]
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - run: >
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f context=check -f state=success
+          -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ needs.release.outputs.pr_head }}
+
+  report-test-integrity:
+    needs: release
+    if: needs.release.outputs.pr_head
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      HEAD: ${{ needs.release.outputs.pr_head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: action
+        run: sed -n 's/.*test-integrity@/ref=/p' .github/workflows/test-integrity.yml >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: caiopizzol/skills
+          ref: ${{ steps.action.outputs.ref }}
+          path: .skills
+          persist-credentials: false
+      # The Bun version the pinned test-integrity action sets up.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun .skills/packages/test-integrity/src/cli.ts "$(git rev-parse origin/main)" "$HEAD" .
+      - run: >
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" -f "context=Test integrity" -f state=success
+          -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   publish-moor:
     needs: release
