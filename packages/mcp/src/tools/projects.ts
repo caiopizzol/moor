@@ -41,7 +41,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
     {
       title: "List Projects",
       description:
-        "List all projects managed by Moor. `status` is moor's recorded state (only changes on explicit start/stop/build/cancel). `live_status` is Docker's view at last successful inspect; differences (e.g. recorded='running' live='error') mean moor missed an external change like a host docker stop, crash, or OOM kill. live='restarting' means the app exited and Docker is restarting it, or did within the last 10 seconds. If it persists, the app is crash looping: read moor_logs for the cause (`live_exit_code` is its last exit code when known). `live_error` non-null means the most recent inspect failed and the live_* values are the last successful snapshot, not necessarily current. `server_addresses` are the app's published ports, reachable only from the server itself; public traffic uses `domain`.",
+        "List all projects managed by Moor. `status` is moor's recorded state (only changes on explicit start/stop/build/cancel). `live_status` is Docker's view at last successful inspect; differences (e.g. recorded='running' live='error') mean moor missed an external change like a host docker stop, crash, or OOM kill. live='restarting' means the app exited and Docker is restarting it, or did within the last 10 seconds. If it persists, the app is crash looping: read moor_logs for the cause (`live_exit_code` is its last exit code when known). `live_error` non-null means the most recent inspect failed and the live_* values are the last successful snapshot, not necessarily current. `server_addresses` are the loopback addresses assigned to the app: they answer only on the server itself and only while the app is running. Public traffic uses `domain`.",
     },
     async () => {
       const res = await apiResponse.get("/api/projects");
@@ -67,7 +67,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
     {
       title: "Get Project",
       description:
-        "Returns the full record for a project (source, branch, dockerfile, domain, status, container id, restart policy).",
+        "Returns the full record for a project (source, branch, dockerfile, domain, status, container id, restart policy, assigned ports).",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
       }),
