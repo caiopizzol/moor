@@ -75,6 +75,73 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
   registerDeployTools(server, client);
 }
 
+export function registerProjectRemovalTools(
+  this: void,
+  server: ToolServer,
+  client: ToolContext,
+): void {
+  const { apiResponse, resolveProject, readErrorMessage } = client;
+
+  server.registerTool(
+    "moor_project_delete",
+    {
+      title: "Delete Project",
+      description:
+        "Stops and removes the container, then deletes the project record with its env vars, crons, injected files, run output, and stored history. Requires confirm_name to match the resolved project name exactly. Irreversible: use only when the user asked to remove this project. Named Docker volumes are preserved by default (data survives so a recreated project can remount them); pass purge_volumes: true to also delete the underlying Docker volumes — that deletion is also irreversible.",
+      inputSchema: z.object({
+        project: z.string().describe("Project name or ID to delete"),
+        confirm_name: z
+          .string()
+          .describe(
+            "Must equal the resolved project's name. Guards against deleting the wrong project.",
+          ),
+        purge_volumes: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe(
+            "Also delete the underlying Docker volumes (their data). Default false: project gone, volumes (and their data) preserved. The volume metadata is cleaned up either way; this flag only controls whether the data goes too.",
+          ),
+      }),
+    },
+    async ({ project, confirm_name, purge_volumes }) => {
+      const p = await resolveProject(project);
+      if (confirm_name !== p.name) {
+        throw new Error(
+          `confirm_name "${confirm_name}" does not match resolved project name "${p.name}". Refusing to delete.`,
+        );
+      }
+      const qs = purge_volumes ? "?purge_volumes=true" : "";
+      const path = `/api/projects/${p.id}${qs}`;
+      const res = await apiResponse.delete(path);
+      if (!res.ok) {
+        const text = await readErrorMessage(res);
+        let message = text;
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (isJsonObject(parsed) && typeof parsed.message === "string") {
+            message = parsed.message;
+          }
+        } catch {}
+        throw new Error(`Failed to delete project: ${message}`);
+      }
+
+      if (res.status === 204) {
+        return { content: [{ type: "text", text: `Deleted project ${p.name} (id=${p.id}).` }] };
+      }
+      const body = await readJsonResponse(res, path, DeleteProjectSchema);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Deleted project ${p.name} (id=${p.id}). Purged ${body.volumes_purged ?? 0} Docker volume(s).`,
+          },
+        ],
+      };
+    },
+  );
+}
+
 export function registerProjectAdminTools(
   this: void,
   server: ToolServer,
@@ -300,65 +367,6 @@ export function registerProjectAdminTools(
       return { content: [{ type: "text", text: JSON.stringify(updated, null, 2) }] };
     },
   );
-
-  server.registerTool(
-    "moor_project_delete",
-    {
-      title: "Delete Project",
-      description:
-        "Stops and removes the container, then deletes the project record. Requires confirm_name to match the resolved project name exactly. Irreversible. Named Docker volumes are preserved by default (data survives so a recreated project can remount them); pass purge_volumes: true to also delete the underlying Docker volumes — that deletion is also irreversible.",
-      inputSchema: z.object({
-        project: z.string().describe("Project name or ID to delete"),
-        confirm_name: z
-          .string()
-          .describe(
-            "Must equal the resolved project's name. Guards against deleting the wrong project.",
-          ),
-        purge_volumes: z
-          .boolean()
-          .optional()
-          .default(false)
-          .describe(
-            "Also delete the underlying Docker volumes (their data). Default false: project gone, volumes (and their data) preserved. The volume metadata is cleaned up either way; this flag only controls whether the data goes too.",
-          ),
-      }),
-    },
-    async ({ project, confirm_name, purge_volumes }) => {
-      const p = await resolveProject(project);
-      if (confirm_name !== p.name) {
-        throw new Error(
-          `confirm_name "${confirm_name}" does not match resolved project name "${p.name}". Refusing to delete.`,
-        );
-      }
-      const qs = purge_volumes ? "?purge_volumes=true" : "";
-      const path = `/api/projects/${p.id}${qs}`;
-      const res = await apiResponse.delete(path);
-      if (!res.ok) {
-        const text = await readErrorMessage(res);
-        let message = text;
-        try {
-          const parsed: unknown = JSON.parse(text);
-          if (isJsonObject(parsed) && typeof parsed.message === "string") {
-            message = parsed.message;
-          }
-        } catch {}
-        throw new Error(`Failed to delete project: ${message}`);
-      }
-
-      if (res.status === 204) {
-        return { content: [{ type: "text", text: `Deleted project ${p.name} (id=${p.id}).` }] };
-      }
-      const body = await readJsonResponse(res, path, DeleteProjectSchema);
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Deleted project ${p.name} (id=${p.id}). Purged ${body.volumes_purged ?? 0} Docker volume(s).`,
-          },
-        ],
-      };
-    },
-  );
 }
 
 function registerDeployTools(this: void, server: ToolServer, client: ToolContext): void {
@@ -492,7 +500,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           )
           .optional()
           .describe(
-            "Named Docker volumes to attach. Each entry becomes a per-project volume (stored as moor-<project>-<name>) and mounts at the given target on container recreate. On update_existing, additions only — no removals. Data survives container/project rebuilds unless explicitly purged via moor_project_delete in the full profile with confirm_name (purge_volumes is a separate flag).",
+            "Named Docker volumes to attach. Each entry becomes a per-project volume (stored as moor-<project>-<name>) and mounts at the given target on container recreate. On update_existing, additions only — no removals. Data survives container/project rebuilds unless explicitly purged via moor_project_delete with confirm_name (purge_volumes is a separate flag).",
           ),
         env: z
           .record(z.string(), z.string())

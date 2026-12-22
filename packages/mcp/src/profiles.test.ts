@@ -29,11 +29,15 @@ const core = [
   "moor_source_credential_update",
   "moor_source_credential_delete",
   "moor_source_credential_check",
+  "moor_project_delete",
+  "moor_stats",
+  "moor_project_history",
+  "moor_cleanup_plan",
+  "moor_cleanup_execute",
 ];
 const advanced = [
   "moor_project_create",
   "moor_project_update",
-  "moor_project_delete",
   "moor_exec_async",
   "moor_exec_status",
   "moor_exec_stop",
@@ -49,18 +53,14 @@ const advanced = [
   "moor_registry_credential_add",
   "moor_registry_credential_update",
   "moor_registry_credential_delete",
-  "moor_stats",
   "moor_drain_status",
   "moor_drain_enable",
   "moor_drain_disable",
   "moor_db_backup",
   "moor_project_stats",
-  "moor_project_history",
   "moor_update_status",
   "moor_update_apply",
   "moor_update_audit",
-  "moor_cleanup_plan",
-  "moor_cleanup_execute",
 ];
 
 const reply = z.object({
@@ -68,7 +68,7 @@ const reply = z.object({
   result: z.unknown().optional(),
   error: z.object({ message: z.string() }).optional(),
 });
-const toolList = z.object({ tools: z.array(z.object({ name: z.string() })) });
+const toolList = z.object({ tools: z.array(z.looseObject({ name: z.string() })) });
 
 function start(profile?: string) {
   return Bun.spawn({
@@ -128,6 +128,14 @@ for (const profile of [undefined, "", "core", "full"]) {
       const { tools } = toolList.parse((await request(1, "tools/list")).result);
       const expected = profile === "full" ? [...core, ...advanced] : core;
       expect(tools.map((tool) => tool.name).sort()).toEqual([...expected].sort());
+      const wrongProfileHints = tools
+        .filter((tool) => core.includes(tool.name))
+        .flatMap((tool) =>
+          [...JSON.stringify(tool).matchAll(/(moor_[a-z_]+)( in the full profile)?/g)]
+            .filter(([, name = "", hint]) => advanced.includes(name) !== Boolean(hint))
+            .map(([text]) => `${tool.name}: ${text}`),
+        );
+      expect(wrongProfileHints).toEqual([]);
       const status = await request(2, "tools/call", { name: "moor_status", arguments: {} });
       expect(status.result).toMatchObject({ content: [{ type: "text", text: "[]" }] });
       const registry = await request(3, "tools/call", {

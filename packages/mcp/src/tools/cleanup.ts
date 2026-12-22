@@ -117,7 +117,7 @@ export function registerCleanupTools(this: void, server: ToolServer, client: Too
     {
       title: "Cleanup Plan (dry-run)",
       description:
-        "Dry-run: list Docker resources that are safe to delete on this host. v1 covers build cache (host-wide prune) and dangling images (per-ID). Returns candidates with reclaimable bytes. Pass the same candidate list to moor_cleanup_execute to actually delete. No state is kept between plan and execute — execute re-validates eligibility against current Docker state.",
+        "Dry-run: list Docker build cache (one host-wide prune) and dangling images (per ID) that can be deleted. Covers the whole host, including cache and images Moor did not create. Returns candidates with reclaimable bytes. Pass the same candidate list to moor_cleanup_execute to actually delete. No state is kept between plan and execute — execute re-validates eligibility against current Docker state.",
       inputSchema: z.object({
         scope: z
           .array(z.enum(["build_cache", "dangling_image"]))
@@ -160,7 +160,7 @@ export function registerCleanupTools(this: void, server: ToolServer, client: Too
     {
       title: "Cleanup Execute",
       description:
-        "Delete the candidates returned by moor_cleanup_plan. Server uses only the identifying fields (category + id where applicable) and re-validates eligibility against current Docker state immediately before each delete — Docker state can change between plan and execute. Reclaimable byte estimates from plan are ignored; the server reports the actual freed bytes. Every execute writes an audit row.",
+        "Permanently delete the candidates returned by moor_cleanup_plan. Run the plan first and pass only what the user agreed to delete. build_cache prunes the cache for the whole host, so later builds can be slower. Server uses only the identifying fields (category + id where applicable) and re-validates eligibility against current Docker state immediately before each delete — Docker state can change between plan and execute. Reclaimable byte estimates from plan are ignored; the server reports the actual freed bytes. Every execute writes an audit row.",
       inputSchema: z.object({
         candidates: z
           .array(

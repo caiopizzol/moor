@@ -2,13 +2,20 @@ import { registerCleanupTools } from "./cleanup";
 import { registerRegistryAndDnsTools, registerSourceCredentialTools } from "./credentials";
 import { registerEnvTools, registerStorageTools } from "./env";
 import { registerAsyncExecTools, registerExecTools } from "./exec";
-import { registerProjectAdminTools, registerProjectTools } from "./projects";
+import {
+  registerProjectAdminTools,
+  registerProjectRemovalTools,
+  registerProjectTools,
+} from "./projects";
 import { registerRunTools } from "./runs";
-import { registerServerTools } from "./server";
+import { registerObservabilityTools, registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
 
 export const coreTools = [
   { name: "Projects", register: registerProjectTools },
+  { name: "Project removal", register: registerProjectRemovalTools },
+  { name: "Server & history", register: registerObservabilityTools },
+  { name: "Disk cleanup", register: registerCleanupTools },
   { name: "Deployments & runs", register: registerRunTools },
   { name: "Container commands", register: registerExecTools },
   { name: "Environment & cron", register: registerEnvTools },
@@ -20,7 +27,6 @@ export const advancedTools = [
   { name: "Long-running commands", register: registerAsyncExecTools },
   { name: "Volumes & files", register: registerStorageTools },
   { name: "Registry credentials & DNS", register: registerRegistryAndDnsTools },
-  { name: "Server & observability", register: registerServerTools },
+  { name: "Server maintenance", register: registerServerTools },
   { name: "Self-update", register: registerUpdateTools },
-  { name: "Cleanup", register: registerCleanupTools },
 ];
