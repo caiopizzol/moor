@@ -1,10 +1,11 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import type { ExecuteCandidate } from "./cleanup";
 
 const { default: db, requireRow } = await import("./db");
 const {
-  executeCleanup: _execute,
+  executeCleanup,
   summarizeBuildCachePlan,
   summarizeDanglingImagesPlan,
   validateExecuteCandidates,
@@ -178,5 +179,88 @@ describe("#54 cleanup_audit table exists and is writable", () => {
     expect(row.candidates_json).toBe("[]");
     expect(row.reclaimed_bytes).toBe(0);
     expect(row.executed_at).toBeDefined();
+  });
+});
+
+type FakeImage = { parent?: string; tagged?: boolean; inUse?: boolean };
+
+function fakeDocker(images: Map<string, FakeImage>, deletes: URL[]) {
+  return async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    const parents = new Set([...images.values()].map((image) => image.parent));
+    if (url.pathname.endsWith("/images/json")) {
+      const dangling = [...images].filter(([id, image]) => !image.tagged && !parents.has(id));
+      return Response.json(dangling.map(([Id]) => ({ Id, Size: 100, SharedSize: 40 })));
+    }
+    const id = decodeURIComponent(url.pathname.split("/")[3] ?? "");
+    const image = images.get(id);
+    if (!image) return new Response("No such image", { status: 404 });
+    if (init?.method !== "DELETE") return Response.json({ Id: id, Parent: image.parent ?? "" });
+    deletes.push(url);
+    if (image.inUse) return new Response("image is being used", { status: 409 });
+    images.delete(id);
+    return Response.json([{ Deleted: id }]);
+  };
+}
+
+describe("executeCleanup on dangling images", () => {
+  let restoreFetch: () => void = () => {};
+  afterEach(() => restoreFetch());
+
+  async function clean(images: Map<string, FakeImage>, ids: string[]) {
+    const deletes: URL[] = [];
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(fakeDocker(images, deletes), { preconnect: () => {} }),
+    );
+    restoreFetch = () => spy.mockRestore();
+    const candidates = ids.map((id): ExecuteCandidate => ({ category: "dangling_image", id }));
+    const { results } = await executeCleanup(candidates);
+    return { deletes, results };
+  }
+
+  test("removes old builds and the parents they share in one round, never by force", async () => {
+    const images = new Map<string, FakeImage>([
+      ["base", { tagged: true }],
+      ["shared", { parent: "base" }],
+      ["step-1", { parent: "shared" }],
+      ["old-1", { parent: "step-1" }],
+      ["step-2", { parent: "shared" }],
+      ["old-2", { parent: "step-2" }],
+    ]);
+
+    const { deletes, results } = await clean(images, ["old-1", "old-2"]);
+
+    expect(results).toMatchObject([
+      { id: "old-1", reclaimed_bytes: 60, error: null },
+      { id: "old-2", reclaimed_bytes: 60, error: null },
+    ]);
+    expect([...images.keys()]).toEqual(["base"]);
+    expect(deletes.every((url) => url.searchParams.get("noprune") === "true")).toBe(true);
+    expect(deletes.some((url) => url.searchParams.has("force"))).toBe(false);
+  });
+
+  test("keeps the parents a tagged image was built from", async () => {
+    const images = new Map<string, FakeImage>([
+      ["shared", {}],
+      ["live", { parent: "shared", tagged: true }],
+      ["old", { parent: "shared" }],
+    ]);
+
+    await clean(images, ["old"]);
+
+    expect([...images.keys()]).toEqual(["shared", "live"]);
+  });
+
+  test("stops at a parent a container uses without failing the candidate", async () => {
+    const images = new Map<string, FakeImage>([
+      ["first", {}],
+      ["used", { parent: "first", inUse: true }],
+      ["old", { parent: "used" }],
+    ]);
+
+    const { results } = await clean(images, ["old"]);
+
+    expect(results).toMatchObject([{ id: "old", reclaimed_bytes: 60, error: null }]);
+    expect([...images.keys()]).toEqual(["first", "used"]);
   });
 });

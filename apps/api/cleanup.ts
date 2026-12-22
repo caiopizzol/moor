@@ -1,6 +1,7 @@
 import db, { requireRow } from "./db";
 import { SOCKET as SOCKET_PATH } from "./docker";
 import { isJsonObject } from "./http";
+import { writeWarn } from "./log";
 import { parseSystemDf, parseSystemDfResponse, type SystemDfResponse } from "./server-stats";
 
 const SCOPES = ["build_cache", "dangling_image"] as const;
@@ -246,6 +247,33 @@ async function executeBuildCache(): Promise<ExecuteResult> {
   }
 }
 
+async function fetchParentImageId(id: string): Promise<string> {
+  const image = await dockerJson(`/v1.44/images/${encodeURIComponent(id)}/json`);
+  return isJsonObject(image) && typeof image.Parent === "string" ? image.Parent : "";
+}
+
+function deleteImage(id: string): Promise<Response> {
+  return fetch(`http://localhost/v1.44/images/${encodeURIComponent(id)}?noprune=true`, {
+    unix: SOCKET_PATH,
+    method: "DELETE",
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+async function deleteUnusedParents(firstParent: string): Promise<void> {
+  let id = firstParent;
+  try {
+    while (id !== "" && (await revalidateDanglingImage(id)) !== null) {
+      const parent = await fetchParentImageId(id);
+      const res = await deleteImage(id);
+      if (!res.ok) return;
+      id = parent;
+    }
+  } catch (e) {
+    writeWarn(`[cleanup] stopped at parent image ${id}:`, e instanceof Error ? e.message : e);
+  }
+}
+
 async function executeDanglingImage(id: string): Promise<ExecuteResult> {
   try {
     const expected = await revalidateDanglingImage(id);
@@ -259,14 +287,8 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
       };
     }
 
-    const res = await fetch(
-      `http://localhost/v1.44/images/${encodeURIComponent(id)}?noprune=true`,
-      {
-        unix: SOCKET_PATH,
-        method: "DELETE",
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
+    const parent = await fetchParentImageId(id);
+    const res = await deleteImage(id);
     if (!res.ok && res.status !== 404) {
       const body = await res.text();
 
@@ -285,6 +307,7 @@ async function executeDanglingImage(id: string): Promise<ExecuteResult> {
         error: `docker DELETE /images/${id} -> ${res.status}: ${body}`,
       };
     }
+    await deleteUnusedParents(parent);
 
     return {
       category: "dangling_image",

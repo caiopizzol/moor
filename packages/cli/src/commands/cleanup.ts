@@ -10,7 +10,8 @@ Plan inspects build cache and dangling images without deleting anything.
 Review the plan and keep only selected candidates in the JSON file before execute.
 Execute irreversibly removes selected resources; it does not remove volumes or containers.
 Build-cache cleanup prunes currently unused cache, not a fixed set or byte limit.
-Dangling images are rechecked by ID; no force or parent-image pruning is used.
+Dangling images are rechecked by ID and removed with their unused, untagged layers, never by force.
+Image sizes are estimates: shared layers can be counted more than once or left out.
 Use --file - for stdin. No automatic planning, retries, or polling.
 JSON success/partial results go to stdout; partial failures exit 1. Request errors use stderr.
 A failed request may follow partial deletion. Inspect the server before retrying.
