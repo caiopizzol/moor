@@ -360,6 +360,42 @@ describe("POST /api/deploy", () => {
     ]);
   });
 
+  test("an empty repository is blocked before a project is created", async () => {
+    const checkSource: CheckSource = async ({ branch }) =>
+      branch === undefined
+        ? { ok: true, reachable: true }
+        : { ok: false, code: "branch_not_found", branch };
+    const input = { name: "app", github_url: "https://github.com/acme/app" };
+    const response = await call(input, { checkSource });
+    expect(await response.json()).toMatchObject({ code: "branch_not_found", branch: "main" });
+    expect(db.query("SELECT id FROM projects").get()).toBeNull();
+  });
+
+  test("a branch is checked by the ref Docker clones and saved without stray spaces", async () => {
+    const requested: Array<string | undefined> = [];
+    const overrides: Parameters<typeof handleDeploy>[2] = {
+      checkSource: async ({ branch }) => {
+        requested.push(branch);
+        return { ok: true, reachable: true, default_branch: "master" };
+      },
+      runProject: async () => ({ kind: "json", body: { message: "Container started" } }),
+    };
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const saved: unknown[] = [];
+    await call({ name: "app", github_url: "https://github.com/acme/app" }, overrides);
+    for (const branch of [" dev ", "  ", "main:apps/web", commit]) {
+      await call({ name: "app", update_existing: true, branch }, overrides);
+      saved.push(db.query("SELECT branch FROM projects WHERE name = 'app'").get());
+    }
+    expect(requested).toEqual([undefined, "dev", "dev", "main", undefined]);
+    expect(saved).toEqual([
+      { branch: "dev" },
+      { branch: "dev" },
+      { branch: "main:apps/web" },
+      { branch: commit },
+    ]);
+  });
+
   test("an unreachable Git host does not block a deployment", async () => {
     const input = { name: "app", github_url: "https://github.com/acme/app" };
     const plan = await preflightCall(input, async () => ({

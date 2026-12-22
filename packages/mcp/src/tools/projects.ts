@@ -384,7 +384,7 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
           .string()
           .optional()
           .describe(
-            "Branch to deploy. Defaults to the repository's default branch for a new project.",
+            "Branch to deploy. Defaults to the repository's default branch for a new project, or to main when run is false.",
           ),
         domain: z.string().optional().describe("Public domain to check for conflicts"),
         run: z.boolean().optional().describe("Whether the deployment will build and start"),
@@ -448,7 +448,9 @@ function registerDeployTools(this: void, server: ToolServer, client: ToolContext
         branch: z
           .string()
           .optional()
-          .describe("Git branch. Defaults to the repository's default branch for a new project."),
+          .describe(
+            "Git branch. Defaults to the repository's default branch for a new project, or to main when run is false.",
+          ),
         dockerfile: z
           .string()
           .optional()

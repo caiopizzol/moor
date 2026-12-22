@@ -57,7 +57,8 @@ export async function handleDeploy(
   const parsed = await readJsonObject(req);
   if (!parsed.ok) return parsed.response;
   const input = { ...parsed.value };
-  for (const key of ["github_url", "docker_image"] as const) {
+  if (typeof input.branch === "string") input.branch = input.branch.trim();
+  for (const key of ["github_url", "docker_image", "branch"] as const) {
     if (typeof input[key] === "string" && !input[key].trim()) delete input[key];
   }
   if (preflightOnly) {
@@ -110,8 +111,6 @@ export async function handleDeploy(
       { status: 400 },
     );
   }
-
-  if (preflight.action === "create" && branch) input.branch = branch;
 
   const releaseNameLock = await acquireProjectNameLifecycleLock(input.name);
   let releaseIdLock: (() => void) | undefined;
@@ -195,6 +194,7 @@ export async function handleDeploy(
       action = "updated";
     } else {
       const createBody: CreateProjectRequest = { name: input.name, ...projectMetadata(input) };
+      if (branch) createBody.branch = branch;
       if (normalizedDomain !== undefined) createBody.domain = normalizedDomain;
       const response = await createProject(createBody);
       if (!response.ok) return await stepError("create", response);

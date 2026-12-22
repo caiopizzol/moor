@@ -241,13 +241,13 @@ export async function checkRepository(
     return { plan };
   }
 
-  const requestedBranch = typeof input.branch === "string" ? input.branch.trim() : "";
-  const branch = requestedBranch || existing?.branch || undefined;
-  const result = await checkSource({
-    github_url: githubUrl,
-    branch,
-    source_credential_id: credentialId,
-  });
+  const requestedBranch = typeof input.branch === "string" ? input.branch : undefined;
+  const branch = requestedBranch ?? existing?.branch;
+  const request = { github_url: githubUrl, source_credential_id: credentialId };
+  let result = await checkSource({ ...request, branch: listedRef(branch) });
+  if (result.ok && branch === undefined && !result.default_branch) {
+    result = await checkSource({ ...request, branch: "main" });
+  }
   const blocker = repositoryBlocker(result);
   if (blocker) {
     return {
@@ -271,6 +271,11 @@ export async function checkRepository(
         message: "Could not reach the repository to check it. The build will try again.",
       };
   return { plan: { ...plan, checks: [...plan.checks, check] }, branch: deployBranch };
+}
+
+function listedRef(branch: string | undefined): string | undefined {
+  const ref = branch?.split(":")[0];
+  return !ref || /^(HEAD$|refs\/|[0-9a-f]{40}$)/.test(ref) ? undefined : ref;
 }
 
 function repositoryBlocker(result: CheckResult): DeployPreflightBlocker | null {
