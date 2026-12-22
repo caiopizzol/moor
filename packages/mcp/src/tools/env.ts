@@ -244,7 +244,7 @@ export function registerEnvTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Run Cron Now",
       description:
-        "Triggers a cron to run immediately. Requires the project's container to be running. Returns immediately with a run_id; poll it with moor_run_get.",
+        "Triggers a cron to run immediately. Requires the project's container to be running. Returns immediately with a run_id to poll with moor_run_get. Servers older than 0.55 send no run_id; find the run with moor_runs instead.",
       inputSchema: z.object({
         cron_id: z.number().int().positive().describe("Cron ID"),
       }),
