@@ -594,7 +594,7 @@ export async function createAndStartContainer(
   return Id;
 }
 
-export async function stopContainer(containerId: string): Promise<void> {
+export async function stopContainer(containerId: string): Promise<{ wasRunning: boolean }> {
   writeLog(`[stopContainer] stopping ${containerId.slice(0, 12)}...`);
   const res = await dockerFetch(`/v1.44/containers/${containerId}/stop?t=10`, {
     method: "POST",
@@ -607,6 +607,7 @@ export async function stopContainer(containerId: string): Promise<void> {
     writeError(`[stopContainer] error body: ${err}`);
     throw new Error(`Container stop failed (${res.status}): ${err}`);
   }
+  return { wasRunning: res.ok };
 }
 
 export async function removeContainer(containerId: string): Promise<void> {

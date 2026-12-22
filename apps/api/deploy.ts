@@ -128,7 +128,7 @@ export type DeployDeps = {
   getResolvedProjectFiles: (projectId: number, envs: EnvVar[]) => ResolvedFile[];
   createAndStartContainer: typeof createAndStartContainer;
   stopContainer: typeof stopContainer;
-  recordLiveStop: (projectId: number, containerId: string) => Promise<void>;
+  recordLiveStop: (projectId: number, containerId: string, wasRunning: boolean) => Promise<void>;
   waitForStartup: (projectId: number, containerId: string) => Promise<StartupResult>;
   getProjectLifecycleState: (project: Project) => ProjectLifecycleState | null;
   syncCaddyRoutes: typeof syncCaddyRoutes;
@@ -778,8 +778,9 @@ async function stopProjectAfterLifecycleLock(
     return { kind: "json", body: { message: "Container stopped" } };
   }
 
+  let wasRunning: boolean;
   try {
-    await deps.stopContainer(containerId);
+    ({ wasRunning } = await deps.stopContainer(containerId));
     writeLog("[stop] container stopped");
   } catch (e) {
     const message = e instanceof Error ? e.message : "Unknown error";
@@ -788,6 +789,6 @@ async function stopProjectAfterLifecycleLock(
   }
 
   deps.setProjectRecordedStatus(project.id, "stopped", containerId);
-  await deps.recordLiveStop(project.id, containerId);
+  await deps.recordLiveStop(project.id, containerId, wasRunning);
   return { kind: "json", body: { message: "Container stopped" } };
 }

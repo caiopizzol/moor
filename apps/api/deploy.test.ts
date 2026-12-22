@@ -124,9 +124,10 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     },
     stopContainer: async (containerId) => {
       ops.push(`stop:${containerId}`);
+      return { wasRunning: true };
     },
-    recordLiveStop: async (_projectId, containerId) => {
-      ops.push(`live-stop:${containerId}`);
+    recordLiveStop: async (_projectId, containerId, wasRunning) => {
+      ops.push(`live-stop:${containerId}${wasRunning ? "" : ":already-stopped"}`);
     },
     waitForStartup: async (_projectId, containerId) => {
       ops.push(`startup:${containerId}`);
@@ -171,6 +172,15 @@ describe("stop failure reporting", () => {
     expect(result.response.status).toBe(500);
     expect(await result.response.json()).toEqual({ error: "Docker unavailable" });
     expect(ops.filter((op) => op.startsWith("status:"))).toEqual([]);
+  });
+
+  test("a stop passes on whether the container was still running", async () => {
+    const ops: string[] = [];
+    await stopProject(
+      makeProject({ container_id: "container-1" }),
+      makeDeps(ops, { stopContainer: async () => ({ wasRunning: false }) }),
+    );
+    expect(ops).toContain("live-stop:container-1:already-stopped");
   });
 
   test("restart does not start a replacement after stop failure", async () => {
@@ -606,6 +616,7 @@ describe("project lifecycle serialization", () => {
           markFirstStopStarted();
           await firstStopGate;
         }
+        return { wasRunning: true };
       },
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
@@ -875,6 +886,7 @@ describe("project lifecycle serialization", () => {
       stopContainer: async (containerId) => {
         stopCalls += 1;
         ops.push(`stop:${containerId}`);
+        return { wasRunning: true };
       },
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",

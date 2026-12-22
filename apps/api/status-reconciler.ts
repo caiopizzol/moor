@@ -170,12 +170,20 @@ function recordContainerState(
   return shown;
 }
 
+const stopCounts = new Map<number, number>();
+
+function stopCount(projectId: number): number {
+  return stopCounts.get(projectId) ?? 0;
+}
+
 async function refreshLiveState(
   projectId: number,
   containerId: string,
   inspect: Inspector,
 ): Promise<void> {
+  const stopsBefore = stopCount(projectId);
   const result = await inspect(containerId);
+  if (stopCount(projectId) !== stopsBefore) return;
   if (result.ok) recordContainerState(projectId, containerId, result.state);
   else if (result.kind === "missing") setProjectLiveState(projectId, containerId, "missing", null);
   else writeLiveError(projectId, containerId, result.message);
@@ -184,9 +192,11 @@ async function refreshLiveState(
 export async function recordLiveStop(
   projectId: number,
   containerId: string,
+  wasRunning: boolean,
   inspect: Inspector = realInspect,
 ): Promise<void> {
-  setProjectLiveState(projectId, containerId, "stopped", null);
+  stopCounts.set(projectId, stopCount(projectId) + 1);
+  if (wasRunning) setProjectLiveState(projectId, containerId, "stopped", null);
   await refreshLiveState(projectId, containerId, inspect);
 }
 
@@ -247,6 +257,7 @@ export async function requireLiveContainer(
   if (!project.container_id) {
     return { ok: false, reason: "no_container" };
   }
+  const stopsBefore = stopCount(project.id);
   const result = await inspect(project.container_id);
   if (!result.ok) {
     if (result.kind === "missing") {
@@ -256,7 +267,10 @@ export async function requireLiveContainer(
     writeLiveError(project.id, project.container_id, result.message);
     return { ok: false, reason: "docker_error", message: result.message };
   }
-  const live_status = recordContainerState(project.id, project.container_id, result.state);
+  const live_status =
+    stopCount(project.id) === stopsBefore
+      ? recordContainerState(project.id, project.container_id, result.state)
+      : parseContainerState(result.state).live_status;
   if (result.state.Running && !result.state.Restarting) return { ok: true };
   return { ok: false, reason: "not_running", live_status };
 }
