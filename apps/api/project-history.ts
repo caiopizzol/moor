@@ -183,6 +183,7 @@ export function getProjectHistory(
     .query<ProjectEventRow, import("bun:sqlite").SQLQueryBindings[]>(
       `SELECT occurred_at_ms, source, action, container_id, time_nano,
               CASE WHEN action = 'die' AND json_valid(raw_json)
+                AND json_extract(raw_json, '$.Actor.Attributes.exitCode') GLOB '[0-9]*'
                 THEN CAST(json_extract(raw_json, '$.Actor.Attributes.exitCode') AS INTEGER)
               END AS exit_code
        FROM project_events

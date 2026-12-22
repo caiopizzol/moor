@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 
 const { default: db, requireRow } = await import("./db");
 const { ingestDockerEvent } = await import("./docker-events");
+const { appendProjectEvent } = await import("./project-events");
 const { deriveHistory, getProjectHistory } = await import("./project-history");
 
 import type { ProjectEventRow, ResourceSampleRow } from "./project-history";
@@ -174,4 +175,30 @@ test("a crash recorded from Docker keeps its exit code in the project history", 
     { action: "die", exit_code: 137 },
     { action: "start", exit_code: null },
   ]);
+  db.query("DELETE FROM projects WHERE id = ?").run(id);
+});
+
+test.each([
+  null,
+  "not json",
+  "{}",
+  '{"Actor":{"Attributes":{"exitCode":""}}}',
+  '{"Actor":{"Attributes":{"exitCode":"unknown"}}}',
+])("a crash stored with %p has no exit code instead of a clean exit", (raw) => {
+  const { id } = requireRow(
+    db
+      .query<{ id: number }, []>("INSERT INTO projects (name) VALUES ('unreadable') RETURNING id")
+      .get(),
+  );
+  appendProjectEvent({
+    projectId: id,
+    containerId: "c10",
+    source: "docker_event",
+    action: "die",
+    occurredAtMs: 1,
+    raw,
+  });
+
+  expect(getProjectHistory(id, 0, 10)?.events).toMatchObject([{ action: "die", exit_code: null }]);
+  db.query("DELETE FROM projects WHERE id = ?").run(id);
 });
