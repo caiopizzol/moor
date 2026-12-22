@@ -1,29 +1,75 @@
 import { type CommandOutput, writeError } from "./protocol";
 
+export type ParsedArguments = {
+  positionals: string[];
+  json: boolean;
+  flags: ReadonlySet<string>;
+  values: ReadonlyMap<string, string>;
+};
+
+export function parseArguments(
+  args: string[],
+  usage: string,
+  output: CommandOutput,
+  spec: {
+    positionals: readonly string[];
+    booleans?: readonly string[];
+    values?: readonly string[];
+  },
+): ParsedArguments | number {
+  if (args.includes("--help") || args.includes("-h")) {
+    output.stdout(`${usage}\n`);
+    return 0;
+  }
+  const json = args.includes("--json");
+  const flags = new Set<string>();
+  const values = new Map<string, string>();
+  const positionals: string[] = [];
+  let unknown: string | undefined;
+  let valueError: string | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === undefined || arg === "--json") continue;
+    if (spec.booleans?.includes(arg)) flags.add(arg);
+    else if (spec.values?.includes(arg)) {
+      const value = args[index + 1];
+      if (values.has(arg)) valueError ??= `${arg} may be used only once`;
+      else if (value === undefined || value.startsWith("--"))
+        valueError ??= `${arg} requires a value`;
+      else values.set(arg, value);
+      if (value !== undefined && !value.startsWith("--")) index++;
+    } else if (arg.startsWith("-")) unknown ??= arg;
+    else positionals.push(arg);
+  }
+  const missing = spec.positionals.find((_, index) => !positionals[index]);
+  const extra = positionals[spec.positionals.length];
+  const error =
+    valueError ??
+    (unknown !== undefined
+      ? `Unknown option: ${unknown}`
+      : extra !== undefined
+        ? `Unexpected argument: ${extra}`
+        : missing !== undefined
+          ? `${missing} is required`
+          : undefined);
+  if (error) {
+    writeError(output, error, json);
+    if (!json) output.stderr(`${usage}\n`);
+    return 1;
+  }
+  return { positionals, json, flags, values };
+}
+
 export function parseProjectArguments(
   args: string[],
   usage: string,
   output: CommandOutput,
   booleanOptions: readonly string[] = [],
 ): { selector: string; json: boolean; flags: ReadonlySet<string> } | number {
-  if (args.includes("--help") || args.includes("-h")) {
-    output.stdout(`${usage}\n`);
-    return 0;
-  }
-  const json = args.includes("--json");
-  const flags = new Set(args.filter((arg) => booleanOptions.includes(arg)));
-  const positional = args.filter((arg) => arg !== "--json" && !flags.has(arg));
-  const option = positional.find((arg) => arg.startsWith("-"));
-  const selector = positional[0];
-  const error = option
-    ? `Unknown option: ${option}`
-    : positional.length > 1
-      ? `Unexpected argument: ${positional[1]}`
-      : undefined;
-  if (error || !selector) {
-    writeError(output, error ?? "Project is required", json);
-    if (!json) output.stderr(`${usage}\n`);
-    return 1;
-  }
-  return { selector, json, flags };
+  const parsed = parseArguments(args, usage, output, {
+    positionals: ["Project"],
+    booleans: booleanOptions,
+  });
+  if (typeof parsed === "number") return parsed;
+  return { selector: parsed.positionals[0] ?? "", json: parsed.json, flags: parsed.flags };
 }

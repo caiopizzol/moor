@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { apiGet, apiPost, apiPut, clientConfigError, findProject } from "../client";
+import { apiDelete, apiGet, apiPost, apiPut, clientConfigError, findProject } from "../client";
 import { requestProjects } from "../project-response";
 import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
 
@@ -8,6 +8,7 @@ const USAGE = `Usage:
   moor cron create <project> --file <path|-> [--json]
   moor cron update <id> --file <path|-> [--json]
   moor cron run <id> [--json]
+  moor cron delete <id> [--json]
 
 Create/update read a JSON object; - reads stdin. The API validates fields.
 Create requires name, schedule and command; optional timeout_ms and enabled.
@@ -19,6 +20,8 @@ Commands run through the container's shell.
 Update can change those fields or enabled. It does not trigger a run.
 Run triggers once, even if disabled, and returns run_id without waiting.
 Inspect that ID with moor run get, not moor job status. Do not retry blindly.
+Delete removes the job and cannot be undone. The server gives the same answer
+whether or not the ID existed; check with moor cron list.
 Exit 0 means the request succeeded, not that a scheduled job succeeded.
 Inspect results with moor run list/get. --json emits one document.`;
 
@@ -36,9 +39,15 @@ export async function cronCommand(
     return 1;
   };
   const verb = args[0];
-  if (verb !== "list" && verb !== "create" && verb !== "update" && verb !== "run")
-    return fail("Expected cron list, create, update, or run");
-  const byId = verb === "update" || verb === "run";
+  if (
+    verb !== "list" &&
+    verb !== "create" &&
+    verb !== "update" &&
+    verb !== "run" &&
+    verb !== "delete"
+  )
+    return fail("Expected cron list, create, update, run, or delete");
+  const byId = verb === "update" || verb === "run" || verb === "delete";
   let selector: string | undefined;
   let file: string | undefined;
   for (let index = 1; index < args.length; index++) {
@@ -86,18 +95,28 @@ export async function cronCommand(
   }
   const response = await requestJson(
     () =>
-      verb === "run"
-        ? apiPost(`/api/crons/${id}/run`, {})
-        : verb === "update"
-          ? apiPut(`/api/crons/${id}`, body)
-          : verb === "create"
-            ? apiPost(`/api/projects/${id}/crons`, body)
-            : apiGet(`/api/projects/${id}/crons`),
+      verb === "delete"
+        ? apiDelete(`/api/crons/${id}`)
+        : verb === "run"
+          ? apiPost(`/api/crons/${id}/run`, {})
+          : verb === "update"
+            ? apiPut(`/api/crons/${id}`, body)
+            : verb === "create"
+              ? apiPost(`/api/projects/${id}/crons`, body)
+              : apiGet(`/api/projects/${id}/crons`),
     json,
     "Cron request failed",
     output,
   );
   if (!response.ok) return 1;
+  if (verb === "delete") {
+    output.stdout(
+      json
+        ? `${JSON.stringify({ cron_id: id, deletion_requested: true })}\n`
+        : `Deletion requested for cron ${id}. Moor does not say whether it existed.\n`,
+    );
+    return 0;
+  }
   if (verb === "run") {
     const value = response.value;
     if (
