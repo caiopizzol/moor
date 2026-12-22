@@ -55,13 +55,6 @@ test("update apply rejects invalid digest fields before orchestration", async ()
   expect(calls).toEqual([]);
 });
 
-test("update apply rejects invalid bypass fields before orchestration", async () => {
-  for (const value of [null, 42, {}, "active_work", ["bogus"], [null], ["active_work", 1]]) {
-    expect((await request(JSON.stringify({ bypass: value }))).status).toBe(400);
-  }
-  expect(calls).toEqual([]);
-});
-
 test("update apply preserves empty defaults and accepted input while stripping unknown fields", async () => {
   for (const body of [undefined, "", "{}"]) {
     const response = await request(body);
@@ -69,17 +62,10 @@ test("update apply preserves empty defaults and accepted input while stripping u
     expect(await response.json()).toEqual({ audit_id: 9 });
   }
   expect(calls).toEqual([{}, {}, {}]);
-  const bypassCases: NonNullable<ApplyInput["bypass"]>[] = [
-    [],
-    ["active_work"],
-    ["unknown_digest", "active_work", "active_work"],
-  ];
-  for (const bypass of bypassCases) {
-    expect(
-      (await request(JSON.stringify({ target_digest: digest, bypass, extra: true }))).status,
-    ).toBe(202);
-    expect(calls.at(-1)).toEqual({ target_digest: digest, bypass });
-  }
+  expect(
+    (await request(JSON.stringify({ target_digest: digest, bypass: ["active_work"] }))).status,
+  ).toBe(202);
+  expect(calls.at(-1)).toEqual({ target_digest: digest });
   expect((await request(JSON.stringify({ target_digest: digest }))).status).toBe(202);
   expect(calls.at(-1)).toEqual({ target_digest: digest });
 });

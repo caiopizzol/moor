@@ -7,7 +7,6 @@ const state = {
   reason: "maintenance",
   started_at: "2026-09-05T10:00:00Z",
   expires_at: "2026-09-05T10:30:00Z",
-  clear_after_version: null,
 };
 let server: ReturnType<typeof Bun.serve>;
 let response: () => Response;
@@ -108,7 +107,6 @@ test("drain disable uses only its endpoint and renders disabled state in both mo
       reason: null,
       started_at: null,
       expires_at: null,
-      clear_after_version: null,
     },
   };
   response = () => Response.json(payload);

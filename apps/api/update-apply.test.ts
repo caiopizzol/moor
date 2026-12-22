@@ -249,7 +249,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
   beforeEach(reset);
   afterEach(reset);
 
-  test("active work + no bypass → preflight_failed, NO audit row inserted, NO drain", async () => {
+  test("active work → preflight_failed, NO audit row inserted, NO drain", async () => {
     const { deps } = makeDeps({
       getStatus: async () => ({
         ...(await makeDeps().deps.getStatus()),
@@ -271,7 +271,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(getDrainState().enabled).toBe(false);
   });
 
-  test("unknown unsafe_reason → preflight_failed even with no bypass set", async () => {
+  test("unknown unsafe_reason → preflight_failed", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
         const base = await makeDeps().deps.getStatus();
@@ -285,19 +285,6 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(errorReason(r.error)).toContain("unsafe_reasons not in");
     expect(errorReason(r.error)).toContain("disk pressure too high");
     expect(listAudit().length).toBe(0);
-  });
-
-  test("unknown unsafe_reason → still refused even with bypass:['active_work']", async () => {
-    const { deps } = makeDeps({
-      getStatus: async () => {
-        const base = await makeDeps().deps.getStatus();
-        return { ...base, unsafe_reasons: ["disk pressure too high"] };
-      },
-    });
-    const r = await applyUpdate({ bypass: ["active_work"] }, deps);
-    expect(r.ok).toBe(false);
-    if (r.ok) return;
-    expect(r.error.code).toBe("preflight_failed");
   });
 
   test("backup-only unsafe_reason → silently accepted (fresh backup will satisfy)", async () => {
@@ -326,51 +313,13 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
         };
       },
     });
-    const r = await applyUpdate({ bypass: ["active_work"] }, deps);
+    const r = await applyUpdate({}, deps);
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(errorReason(r.error)).toContain("disk pressure too high");
   });
 
-  test("active work + bypass:['active_work'] → proceeds to insert audit", async () => {
-    const { deps, launches } = makeDeps({
-      getStatus: async () => ({
-        ...(await makeDeps().deps.getStatus()),
-        active_work: {
-          builds_in_flight: 1,
-          execs_in_flight: 0,
-          crons_in_flight: 0,
-          terminals_open: 0,
-        },
-
-        unsafe_reasons: ["1 build/pull in flight"],
-      }),
-    });
-
-    let callCount = 0;
-    deps.getStatus = async () => {
-      callCount++;
-      const base = await makeDeps().deps.getStatus();
-      return callCount === 1
-        ? {
-            ...base,
-            active_work: {
-              builds_in_flight: 1,
-              execs_in_flight: 0,
-              crons_in_flight: 0,
-              terminals_open: 0,
-            },
-            unsafe_reasons: ["1 build/pull in flight"],
-          }
-        : base;
-    };
-    const r = await applyUpdate({ bypass: ["active_work"] }, deps);
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    expect(launches.length).toBe(1);
-  });
-
-  test("update_available=null + no bypass → preflight_failed with registry hint", async () => {
+  test("update_available=null → preflight_failed with registry hint", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
         const base = await makeDeps().deps.getStatus();
@@ -436,28 +385,6 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(launches.length).toBe(1);
-  });
-
-  test("update_available=null + bypass without explicit target_digest → still refused (no digest to pin)", async () => {
-    const { deps } = makeDeps({
-      getStatus: async () => {
-        const base = await makeDeps().deps.getStatus();
-        return {
-          ...base,
-          available: {
-            ...base.available,
-            latest_digest: null,
-            update_available: null,
-            registry_error: null,
-          },
-        };
-      },
-    });
-    const r = await applyUpdate({ bypass: ["unknown_digest"] }, deps);
-    expect(r.ok).toBe(false);
-    if (r.ok) return;
-    expect(r.error.code).toBe("preflight_failed");
-    expect(errorReason(r.error)).toContain("target_digest");
   });
 });
 
@@ -594,7 +521,7 @@ describe("#80 PR #4 applyUpdate — happy path", () => {
   beforeEach(reset);
   afterEach(reset);
 
-  test("ok: returns audit_id; audit in_progress; drain enabled WITHOUT clear_after_version; files + launcher", async () => {
+  test("ok: returns audit_id; audit in_progress; drain enabled; files + launcher", async () => {
     const { deps, writes, launches } = makeDeps();
     const r = await applyUpdate({}, deps);
 
@@ -614,7 +541,6 @@ describe("#80 PR #4 applyUpdate — happy path", () => {
     const drain = getDrainState();
     expect(drain.enabled).toBe(true);
     expect(drain.reason).toContain(String(auditId));
-    expect(drain.clear_after_version).toBeNull();
 
     const ctxFile = writes.find((w) => w.path.endsWith(`.update-context-${auditId}.json`));
     expect(ctxFile).toBeDefined();

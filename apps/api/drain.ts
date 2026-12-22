@@ -1,13 +1,10 @@
-import { writeLog } from "./log";
 import db from "./db";
-import { readPackageVersion } from "./update-status";
 
 export type DrainState = {
   enabled: boolean;
   reason: string | null;
   started_at: string | null;
   expires_at: string | null;
-  clear_after_version: string | null;
 };
 
 export const DRAIN_TTL_DEFAULT_MINUTES = 30;
@@ -30,12 +27,6 @@ export function isActive(state: DrainState, nowMs: number = Date.now()): boolean
   return Date.parse(state.expires_at) > nowMs;
 }
 
-export function shouldClearForVersion(state: DrainState, currentVersion: string): boolean {
-  if (!state.enabled) return false;
-  if (!state.clear_after_version) return false;
-  return state.clear_after_version === currentVersion;
-}
-
 export function drainResponseBody(state: DrainState): {
   error: string;
   reason: string | null;
@@ -55,7 +46,6 @@ type DrainRow = {
   reason: string | null;
   started_at: string | null;
   expires_at: string | null;
-  clear_after_version: string | null;
 };
 
 const EMPTY_STATE: DrainState = {
@@ -63,7 +53,6 @@ const EMPTY_STATE: DrainState = {
   reason: null,
   started_at: null,
   expires_at: null,
-  clear_after_version: null,
 };
 
 function readRow(): DrainState {
@@ -78,7 +67,6 @@ function readRow(): DrainState {
     reason: row.reason,
     started_at: row.started_at,
     expires_at: row.expires_at,
-    clear_after_version: row.clear_after_version,
   };
 }
 
@@ -91,55 +79,32 @@ export function getDrainState(): DrainState {
   return state;
 }
 
-export function enableDrain(input: {
-  reason?: string;
-  ttl_minutes?: number;
-  clear_after_version?: string;
-}): DrainState {
+export function enableDrain(input: { reason?: string; ttl_minutes?: number }): DrainState {
   const ttlMin = parseTtlMinutes(input.ttl_minutes);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + ttlMin * 60_000);
   db.query(
-    `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at, clear_after_version)
-     VALUES (1, 1, ?, ?, ?, ?)
+    `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at)
+     VALUES (1, 1, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        enabled = 1,
        reason = excluded.reason,
        started_at = excluded.started_at,
-       expires_at = excluded.expires_at,
-       clear_after_version = excluded.clear_after_version`,
-  ).run(
-    input.reason ?? null,
-    now.toISOString(),
-    expiresAt.toISOString(),
-    input.clear_after_version ?? null,
-  );
+       expires_at = excluded.expires_at`,
+  ).run(input.reason ?? null, now.toISOString(), expiresAt.toISOString());
   return getDrainState();
 }
 
 export function disableDrain(): void {
   db.query(
-    `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at, clear_after_version)
-     VALUES (1, 0, NULL, NULL, NULL, NULL)
+    `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at)
+     VALUES (1, 0, NULL, NULL, NULL)
      ON CONFLICT(id) DO UPDATE SET
        enabled = 0,
        reason = NULL,
        started_at = NULL,
-       expires_at = NULL,
-       clear_after_version = NULL`,
+       expires_at = NULL`,
   ).run();
-}
-
-export function maybeAutoClearForBoot(version: string = readPackageVersion()): boolean {
-  const state = readRow();
-  if (shouldClearForVersion(state, version)) {
-    disableDrain();
-    writeLog(
-      `[drain] auto-cleared on boot: clear_after_version=${state.clear_after_version} matched running ${version}`,
-    );
-    return true;
-  }
-  return false;
 }
 
 export function requireNotDraining(): Response | null {

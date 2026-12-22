@@ -56,7 +56,6 @@ export function contextFilePath(dir: string, auditId: number): string {
 
 export type ApplyInput = {
   target_digest?: string;
-  bypass?: ("active_work" | "unknown_digest")[];
 };
 
 export type ApplyError =
@@ -121,18 +120,17 @@ export async function applyUpdate(
   partialDeps?: Partial<ApplyDeps>,
 ): Promise<ApplyResult> {
   const deps: ApplyDeps = { ...makeDefaultDeps(), ...partialDeps };
-  const bypass = new Set(input.bypass ?? []);
 
   const status = await deps.getStatus();
 
-  if (status.available.update_available === null && !bypass.has("unknown_digest")) {
+  if (status.available.update_available === null) {
     return {
       ok: false,
       error: {
         code: "preflight_failed",
         reason:
           status.available.registry_error ??
-          'update_available is unknown (locally-built image?). Only a direct API call with a target_digest and bypass: ["unknown_digest"] can apply an update anyway',
+          "update_available is unknown (locally-built image?). Update Moor with docker compose instead.",
       },
     };
   }
@@ -157,12 +155,12 @@ export async function applyUpdate(
       },
     };
   }
-  if (activeWorkReasons.length > 0 && !bypass.has("active_work")) {
+  if (activeWorkReasons.length > 0) {
     return {
       ok: false,
       error: {
         code: "preflight_failed",
-        reason: `active work in flight: ${activeWorkReasons.join("; ")}. Wait for it to finish or stop it, then try again. A direct API call with bypass: ["active_work"] interrupts it instead.`,
+        reason: `active work in flight: ${activeWorkReasons.join("; ")}. Wait for it to finish or stop it, then try again.`,
         unsafe_reasons: status.unsafe_reasons,
       },
     };
@@ -249,7 +247,7 @@ export async function applyUpdate(
       stillActive.crons_in_flight +
       stillActive.terminals_open >
     0;
-  if (anyActive && !bypass.has("active_work")) {
+  if (anyActive) {
     return failAndReturn(
       { code: "race_active_work", counts: stillActive },
       `race: active work appeared after drain enable: ${JSON.stringify(stillActive)}`,
