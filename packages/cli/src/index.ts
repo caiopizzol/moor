@@ -12,7 +12,12 @@ import { historyCommand } from "./commands/history";
 import { jobCommand } from "./commands/job";
 import { logsCommand } from "./commands/logs";
 import { mcpCommand } from "./commands/mcp";
-import { PROJECT_USAGE, projectGetCommand, projectListCommand } from "./commands/project";
+import {
+  PROJECT_USAGE,
+  projectDeleteCommand,
+  projectGetCommand,
+  projectListCommand,
+} from "./commands/project";
 import { rebuildCommand } from "./commands/rebuild";
 import { restartCommand } from "./commands/restart";
 import { runCommand } from "./commands/run";
@@ -21,6 +26,7 @@ import { startCommand } from "./commands/start";
 import { statsCommand } from "./commands/stats";
 import { statusCommand } from "./commands/status";
 import { stopCommand } from "./commands/stop";
+import { fileCommand, volumeCommand } from "./commands/storage";
 
 const packageValue: unknown = JSON.parse(
   readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"),
@@ -64,8 +70,11 @@ Commands:
   project list [--json]           List projects
   project get <name|id> [--json]  Get one project
   project deploy <name> [options] Create or update and optionally run a project
-  credential <kind> <verb>        Manage source or registry credentials (see --help)
-  cron <verb>                     List, create, update, or trigger scheduled jobs
+  project delete <name|id> --confirm <name> Delete a project for good (see --help)
+  volume <list|remove> <project>  List or detach volumes; detaching keeps the data
+  file <list|remove> <project>    List or remove injected files, without their contents
+  credential <kind> <verb>        List, create, update, check, or delete credentials (see --help)
+  cron <verb>                     List, create, update, delete, or trigger scheduled jobs
   job <verb>                      Start, inspect, or stop an async shell job
   mcp config --client <name>      Generate MCP client config snippet
 
@@ -92,6 +101,12 @@ switch (command) {
     break;
   case "cron":
     process.exitCode = await cronCommand(args.slice(1));
+    break;
+  case "volume":
+    process.exitCode = await volumeCommand(args.slice(1));
+    break;
+  case "file":
+    process.exitCode = await fileCommand(args.slice(1));
     break;
   case "credential":
     process.exitCode = await credentialCommand(args.slice(1));
@@ -133,6 +148,7 @@ switch (command) {
     if (args[1] === "list") process.exitCode = await projectListCommand(args.slice(2));
     else if (args[1] === "get") process.exitCode = await projectGetCommand(args.slice(2));
     else if (args[1] === "deploy") process.exitCode = await deployCommand(args.slice(2));
+    else if (args[1] === "delete") process.exitCode = await projectDeleteCommand(args.slice(2));
     else if (args[1] === "--help" || args[1] === "-h") writeLog(PROJECT_USAGE);
     else {
       writeError(PROJECT_USAGE);

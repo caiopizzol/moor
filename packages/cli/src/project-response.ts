@@ -1,4 +1,4 @@
-import { apiGet } from "./client";
+import { apiGet, findProject } from "./client";
 import { type CommandOutput, isRecord, requestJson, writeError } from "./protocol";
 
 export type ProjectRecord = Record<string, unknown> & { id: number; name: string };
@@ -33,6 +33,18 @@ export async function requestProjects(
     projects.push(project);
   }
   return { ok: true, value: projects };
+}
+
+export async function resolveProject(
+  selector: string,
+  json: boolean,
+  output: CommandOutput,
+): Promise<ProjectRecord | undefined> {
+  const projects = await requestProjects(json, output);
+  if (!projects.ok) return;
+  const project = findProject(projects.value, selector);
+  if (!project) writeError(output, `Project "${selector}" not found`, json);
+  return project;
 }
 
 function invalidProjects(json: boolean, output: CommandOutput): { ok: false } {

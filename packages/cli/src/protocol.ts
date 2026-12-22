@@ -82,6 +82,7 @@ export async function requestJson(
   json: boolean,
   humanError: string,
   output: CommandOutput,
+  describeFailure?: (body: unknown, status: number) => string | undefined,
 ): Promise<{ ok: true; value: unknown } | { ok: false }> {
   const configError = clientConfigError();
   if (configError) {
@@ -98,10 +99,23 @@ export async function requestJson(
   }
 
   if (!response.ok) {
-    output.stderr(`${await formatResponseError(response, json, humanError)}\n`);
+    const described =
+      describeFailure && !json
+        ? describeFailure(
+            await response
+              .clone()
+              .json()
+              .catch(() => null),
+            response.status,
+          )
+        : undefined;
+    output.stderr(
+      `${described ? formatError(described, undefined, false) : await formatResponseError(response, json, humanError)}\n`,
+    );
     return { ok: false };
   }
 
+  if (response.status === 204) return { ok: true, value: null };
   try {
     return { ok: true, value: await response.json() };
   } catch (error) {

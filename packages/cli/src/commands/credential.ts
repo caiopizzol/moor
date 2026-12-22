@@ -1,27 +1,35 @@
 import { readFile } from "node:fs/promises";
 import type { SourceCredentialCheckRequest } from "../../../contract/src/index";
-import { apiGet, apiPost, apiPut } from "../client";
-import { type CommandOutput, defaultCommandOutput, requestJson, writeError } from "../protocol";
+import { apiDelete, apiGet, apiPost, apiPut } from "../client";
+import { parseArguments } from "../project-arguments";
+import {
+  type CommandOutput,
+  defaultCommandOutput,
+  isRecord,
+  requestJson,
+  writeError,
+} from "../protocol";
 
 const USAGE = `Usage:
   moor credential source list [--json]
   moor credential source create --file <path|-> [--json]
   moor credential source update --source-credential-id <id> --file <path|-> [--json]
   moor credential source check --github-url <url> [--branch <branch>] [--source-credential-id <id>] [--json]
+  moor credential source delete <id> --confirm <label> [--json]
   moor credential registry list [--json]
   moor credential registry create --file <path|-> [--json]
   moor credential registry update --registry-credential-id <id> --file <path|-> [--json]
+  moor credential registry delete <id> --confirm <hostname> [--json]
 
 Create/update read a JSON object from disk or stdin (-); never pass secrets in argv.
 Update stores a patch without checking access or changing credential state.
 Source check tests repository access and may update the credential's stored state.
 Registry hostname is the bare host in the image name; use docker.io for Docker Hub.
 Registry storage does not test authentication or pull images; there is no registry check command.
+Delete cannot be undone. --confirm must equal the source label or registry hostname.
+A source credential that a project still uses is refused. After a registry delete,
+pulls from that host are anonymous.
 Finite JSON output goes to stdout; failures go to stderr and exit 1.`;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export async function credentialCommand(
   args: string[],
@@ -39,10 +47,13 @@ export async function credentialCommand(
   const [kind, verb] = args;
   if (
     (kind !== "source" && kind !== "registry") ||
-    !["list", "create", "update", ...(kind === "source" ? ["check"] : [])].includes(verb ?? "")
+    !["list", "create", "update", "delete", ...(kind === "source" ? ["check"] : [])].includes(
+      verb ?? "",
+    )
   ) {
     return fail("Unsupported credential command; see --help");
   }
+  if (verb === "delete") return deleteCredential(kind, args.slice(2), output);
   const endpoint = `/api/server/${kind}-credentials`;
   const idOption = `--${kind}-credential-id`;
   const allowed =
@@ -166,4 +177,80 @@ function renderCredential(value: unknown, kind: "source" | "registry"): string {
     throw new Error("Invalid credential response");
   }
   return `${row.id}\t${row.hostname}\t${row.label}\t${row.state}`;
+}
+
+async function deleteCredential(
+  kind: "source" | "registry",
+  args: string[],
+  output: CommandOutput,
+): Promise<number> {
+  const parsed = parseArguments(args, USAGE, output, {
+    positionals: ["Credential ID"],
+    values: ["--confirm"],
+  });
+  if (typeof parsed === "number") return parsed;
+  const { json } = parsed;
+  const fail = (message: string) => {
+    writeError(output, message, json);
+    return 1;
+  };
+  const field = kind === "source" ? "label" : "hostname";
+  const [idText = ""] = parsed.positionals;
+  const id = Number(idText);
+  if (!/^\d+$/.test(idText) || !Number.isSafeInteger(id) || id <= 0) {
+    return fail("Credential ID must be a positive integer");
+  }
+  const confirm = parsed.values.get("--confirm");
+  if (confirm === undefined) return fail(`--confirm <${field}> is required`);
+
+  const endpoint = `/api/server/${kind}-credentials/${id}`;
+  const name = `${kind === "source" ? "Source" : "Registry"} credential ${id}`;
+  const current = await requestJson(
+    () => apiGet(endpoint),
+    json,
+    `Failed to read ${name}`,
+    output,
+    (_, status) => (status === 404 ? `${name} not found` : undefined),
+  );
+  if (!current.ok) return 1;
+  const row = current.value;
+  const actual = isRecord(row) ? row[field] : undefined;
+  if (!isRecord(row) || typeof row.hostname !== "string" || typeof actual !== "string") {
+    return fail("Invalid credential response");
+  }
+  const hostname = row.hostname;
+  if (confirm !== actual) {
+    return fail(
+      `--confirm "${confirm}" does not match the credential's ${field} "${actual}". Nothing was deleted.`,
+    );
+  }
+
+  const deleted = await requestJson(
+    () =>
+      apiDelete(
+        kind === "source" ? `${endpoint}?confirm_label=${encodeURIComponent(actual)}` : endpoint,
+      ),
+    json,
+    `Failed to delete ${name}`,
+    output,
+    (body, status) =>
+      status === 404
+        ? `${name} not found`
+        : status === 409 && isRecord(body) && Array.isArray(body.projects)
+          ? `${name} is still used by ${body.projects.length} project(s): ${body.projects.join(", ")}. Nothing was deleted.`
+          : undefined,
+  );
+  if (!deleted.ok) return 1;
+  if (json) {
+    output.stdout(
+      `${JSON.stringify({ deleted: { id, hostname, ...(kind === "source" ? { label: actual } : {}) } })}\n`,
+    );
+  } else if (kind === "source") {
+    output.stdout(`Deleted source credential ${hostname}/${actual} (id=${id}).\n`);
+  } else {
+    output.stdout(
+      `Deleted registry credential for ${hostname} (id=${id}). Pulls from ${hostname} are now anonymous.\n`,
+    );
+  }
+  return 0;
 }

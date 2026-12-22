@@ -36,7 +36,7 @@ beforeEach(async () => {
         path,
         method: req.method,
         auth: req.headers.get("Authorization"),
-        body: req.method === "GET" ? null : await req.json(),
+        body: req.method === "GET" || req.method === "DELETE" ? null : await req.json(),
       });
       return path === "/api/projects" ? Response.json(projects) : respond();
     },
@@ -121,6 +121,37 @@ test("cron run rejects unusable acceptance without guessing an ID or retrying", 
     expect(requests).toHaveLength(1);
   }
 });
+test("cron delete sends one delete by ID and says the server does not confirm the job existed", async () => {
+  respond = () => new Response(null, { status: 204 });
+  const human = await run(["delete", "12"]);
+  expect(human.exitCode).toBe(0);
+  expect(human.stderr).toBe("");
+  expect(human.stdout).toContain("Deletion requested for cron 12.");
+  expect(human.stdout).toContain("Moor does not say whether it existed.");
+  expect(await run(["delete", "--json", "12"])).toEqual({
+    exitCode: 0,
+    stdout: `${JSON.stringify({ cron_id: 12, deletion_requested: true })}\n`,
+    stderr: "",
+  });
+  const deleted = { path: "/api/crons/12", method: "DELETE", auth: "Bearer test-key", body: null };
+  expect(requests).toEqual([deleted, deleted]);
+});
+test("cron delete rejects bad IDs before any request and reports API failures", async () => {
+  for (const args of [[], ["0"], ["nope"], ["12", "extra"], ["12", "--file", "-"]]) {
+    const result = await run(["delete", ...args, "--json"]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(typeof parseJsonRecord(result.stderr).error).toBe("string");
+  }
+  expect(requests).toEqual([]);
+  respond = () => Response.json({ error: "database is locked" }, { status: 500 });
+  expect(await run(["delete", "12", "--json"])).toEqual({
+    exitCode: 1,
+    stdout: "",
+    stderr: `${JSON.stringify({ error: "database is locked", status: 500 })}\n`,
+  });
+  expect(requests).toHaveLength(1);
+});
 test("cron list uses exact name before numeric ID and preserves JSON results", async () => {
   respond = () => Response.json([row]);
   expect(await run(["list", "--json", "7"])).toEqual({
@@ -172,7 +203,7 @@ test("cron invalid syntax makes no requests and invalid files never mutate", asy
   for (const args of [
     [],
     ["run"],
-    ["delete", "12"],
+    ["remove", "12"],
     ["list"],
     ["list", "7", "extra"],
     ["list", "7", "--file", "-"],

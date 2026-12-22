@@ -83,6 +83,10 @@ export async function apiPut(path: string, body: unknown): Promise<Response> {
   return rawResponseRequest((client) => client.put(path, body));
 }
 
+export async function apiDelete(path: string): Promise<Response> {
+  return rawResponseRequest((client) => client.delete(path));
+}
+
 export async function readErrorMessage(res: Response): Promise<string> {
   const text = await res.text();
   return parseErrorMessage(text, res.status);

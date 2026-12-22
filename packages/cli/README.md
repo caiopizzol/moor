@@ -4,13 +4,7 @@ Command-line interface for [moor](https://github.com/caiopizzol/moor), a self-ho
 
 ## Install
 
-Run it without installing:
-
-```bash
-bunx @moor-sh/cli status
-```
-
-Or put `moor` on your PATH:
+Run it without installing as `bunx @moor-sh/cli status`, or put `moor` on your PATH:
 
 ```bash
 bun add -g @moor-sh/cli
@@ -46,6 +40,7 @@ To log in without a prompt, pipe the password to `moor login <url> --password-st
 moor project deploy api --github-url https://github.com/example/api
 moor logs api -n 100
 moor exec api -- 'printf "%s\n" "$PORT"'
+moor project delete api --confirm api
 ```
 
 To connect an AI agent over MCP, run `moor mcp config --client claude-code` or `--client codex`.
@@ -80,6 +75,7 @@ moor project deploy app --github-url https://github.com/acme/app --source-creden
 - Add `--json` where a command's help lists it. Most commands print one JSON document. `project deploy` and `rebuild` print one `{"event","data"}` object per line.
 - `moor exec` exits with the command's own exit code, or 1 if the request itself fails. For other commands, exit 0 means the request worked, not that the app is healthy or the job succeeded.
 - `job start`, `cron run` and `server update apply` return an ID without waiting. Check the result with `job status`, `run get` and `server update audit`.
+- Deletes never prompt. `project delete` and `credential <kind> delete` need `--confirm` with the exact name, label or hostname. `volume remove` always keeps volume data; `project delete` keeps it unless you pass `--purge-volumes`.
 - If a request that changes something fails or loses its connection, check the current state before you retry. The change may have gone through.
 
 ## Links

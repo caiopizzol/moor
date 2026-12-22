@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { apiGet, apiPost, findProject } from "../client";
-import { type ProjectRecord, requestProjects } from "../project-response";
+import { apiGet, apiPost } from "../client";
+import { resolveProject } from "../project-response";
 import {
   type CommandOutput,
   defaultCommandOutput,
@@ -81,7 +81,7 @@ async function envList(args: string[], output: EnvOutput): Promise<number> {
     return 1;
   }
 
-  const project = await getProject(parsed.project, parsed.json, output);
+  const project = await resolveProject(parsed.project, parsed.json, output);
   if (!project) return 1;
   const result = await requestJson(
     () => apiGet(`/api/projects/${project.id}/envs`),
@@ -212,7 +212,7 @@ async function envSet(args: string[], output: EnvOutput): Promise<number> {
     return 1;
   }
 
-  const project = await getProject(parsed.project, parsed.json, output);
+  const project = await resolveProject(parsed.project, parsed.json, output);
   if (!project) return 1;
   const result = await requestJson(
     () => apiPost(`/api/projects/${project.id}/envs`, { vars }),
@@ -255,7 +255,7 @@ async function envDelete(args: string[], output: EnvOutput): Promise<number> {
     );
     return 1;
   }
-  const project = await getProject(selector, json, output);
+  const project = await resolveProject(selector, json, output);
   if (!project) return 1;
   const result = await requestJson(
     () => apiPost(`/api/projects/${project.id}/envs/delete`, { keys }),
@@ -266,18 +266,6 @@ async function envDelete(args: string[], output: EnvOutput): Promise<number> {
   if (!result.ok) return 1;
   output.stdout(`${JSON.stringify(result.value, null, json ? undefined : 2)}\n`);
   return 0;
-}
-
-async function getProject(
-  selector: string,
-  json: boolean,
-  output: EnvOutput,
-): Promise<ProjectRecord | undefined> {
-  const projects = await requestProjects(json, output);
-  if (!projects.ok) return;
-  const project = findProject(projects.value, selector);
-  if (!project) writeError(output, `Project "${selector}" not found`, json);
-  return project;
 }
 
 function isEnvVarEntry(value: unknown): value is { key: string; value: string } {
