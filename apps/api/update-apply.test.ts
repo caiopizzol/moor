@@ -266,6 +266,7 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.error.code).toBe("preflight_failed");
+    expect(errorReason(r.error)).toContain("1 build/pull in flight");
     expect(listAudit().length).toBe(0);
     expect(getDrainState().enabled).toBe(false);
   });
