@@ -48,7 +48,7 @@ export const projectSchema: z.ZodType<Project> = z.object({
   source_credential_id: nullableNumber,
   command: z.array(z.string()).nullable(),
   entrypoint: z.array(z.string()).nullable(),
-  live_status: z.enum(["running", "stopped", "error", "missing"]).nullable(),
+  live_status: z.enum(["running", "restarting", "stopped", "error", "missing"]).nullable(),
   live_exit_code: nullableNumber,
   live_checked_at: nullableString,
   live_error: nullableString,
@@ -112,7 +112,7 @@ export const buildOutputSchema: z.ZodType<BuildOutputResponse> = z.union([
 
 export const logsSchema: z.ZodType<LogsResponse> = z.object({
   logs: z.string(),
-  state: z.enum(["ok", "exited", "no_container", "missing"]).optional(),
+  state: z.enum(["ok", "restarting", "exited", "no_container", "missing"]).optional(),
   lastTimestamp: z.number().optional(),
 });
 export const execSchema: z.ZodType<ExecResponse> = z.object({

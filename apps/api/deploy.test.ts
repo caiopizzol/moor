@@ -12,6 +12,7 @@ const {
   stopProject,
   withProjectLifecycleLock,
 } = await import("./deploy");
+const { default: db } = await import("./db");
 
 function makeProject(overrides: Partial<Project> = {}): Project {
   return {
@@ -870,4 +871,29 @@ describe("project lifecycle serialization", () => {
     expect(ops.indexOf("create:container-new")).toBeLessThan(ops.indexOf("stop:container-new"));
     expect(ops.at(-1)).toBe("status:stopped:container-new");
   });
+});
+
+test("starting a new container clears the old container's live state", async () => {
+  const { updateProjectContainerId: _stub, ...deps } = makeDeps([]);
+  db.query(
+    `INSERT INTO projects (id, name, container_id, live_status, live_exit_code, live_checked_at, live_error)
+     VALUES (9001, 'live-state-reset', 'container-old', 'restarting', 7, '2026-12-22', 'inspect 500')`,
+  ).run();
+
+  await startProject(makeProject({ id: 9001, image_tag: "app:latest" }), deps);
+
+  expect(
+    db
+      .query(
+        "SELECT container_id, live_status, live_exit_code, live_checked_at, live_error FROM projects WHERE id = 9001",
+      )
+      .get(),
+  ).toEqual({
+    container_id: "container-1",
+    live_status: null,
+    live_exit_code: null,
+    live_checked_at: null,
+    live_error: null,
+  });
+  db.query("DELETE FROM projects WHERE id = 9001").run();
 });

@@ -1,3 +1,4 @@
+import { currentProjectStatus, isProjectUp } from "@moor-sh/contract";
 import { useCallback, useEffect, useState } from "react";
 import { api, type PortMapping, type Project, type Run, type TerminalSession } from "../lib/api";
 import { BuildOutput } from "./BuildOutput";
@@ -79,12 +80,13 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
     loadPorts();
   }, [loadPorts, project.status]);
 
-  const isRunning = project.status === "running";
+  const currentStatus = currentProjectStatus(project);
+  const isRunning = isProjectUp(currentStatus);
   const isBuilding = project.status === "building" || project.status === "pulling";
   const isImageProject = !!project.docker_image;
   const actionLoading = action !== null;
 
-  const displayStatus = action || project.status;
+  const displayStatus = action || currentStatus;
 
   const startStreamingRun = async (noCache = false) => {
     setAction("building");
@@ -393,7 +395,9 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
               isImageProject={isImageProject}
             />
           )}
-          {tab === "logs" && <ContainerLogs projectId={project.id} running={isRunning} />}
+          {tab === "logs" && (
+            <ContainerLogs projectId={project.id} running={project.status === "running"} />
+          )}
           {tab === "terminal" && <Terminal projectId={project.id} running={isRunning} />}
           {tab === "env" && <EnvVars projectId={project.id} />}
           {tab === "cron" && <CronJobs projectId={project.id} />}

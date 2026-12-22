@@ -103,6 +103,11 @@ function validateProjectGithubUrl(project: Project): Response | null {
   return errorResponse(urlError, 400);
 }
 
+function logState(liveStatus: string | null): "ok" | "restarting" | "exited" {
+  if (liveStatus === "restarting") return "restarting";
+  return liveStatus && liveStatus !== "running" ? "exited" : "ok";
+}
+
 export function buildLogsResponse(
   fetchResult: import("../docker").LogsFetchResult,
   liveStatus: string | null,
@@ -118,7 +123,7 @@ export function buildLogsResponse(
     };
   }
 
-  const state = liveStatus && liveStatus !== "running" ? "exited" : "ok";
+  const state = logState(liveStatus);
   return {
     body: { logs: fetchResult.logs, lastTimestamp: fetchResult.lastTimestamp, state },
     status: 200,

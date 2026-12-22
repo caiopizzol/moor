@@ -1,3 +1,4 @@
+import { currentProjectStatus } from "../../../contract/src/index";
 import { findProject } from "../client";
 import { type ProjectRecord, requestProjects } from "../project-response";
 import { type CommandOutput, defaultCommandOutput, writeError } from "../protocol";
@@ -100,17 +101,19 @@ function projectTableRow(project: ProjectRecord): ProjectTableRow | undefined {
   const dockerImage = optionalText(project.docker_image);
   const githubUrl = optionalText(project.github_url);
   const domain = optionalText(project.domain);
+  const liveStatus = optionalText(project.live_status);
   if (
     typeof project.status !== "string" ||
     dockerImage === false ||
     githubUrl === false ||
-    domain === false
+    domain === false ||
+    liveStatus === false
   ) {
     return undefined;
   }
   return {
     name: project.name,
-    status: project.status,
+    status: currentProjectStatus({ status: project.status, live_status: liveStatus }),
     source: dockerImage ?? githubUrl ?? "-",
     domain: domain ?? "-",
   };

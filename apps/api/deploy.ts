@@ -165,7 +165,12 @@ function makeDefaultDeps(): DeployDeps {
       db.query("UPDATE projects SET image_tag = ? WHERE id = ?").run(imageTag, projectId);
     },
     updateProjectContainerId: (projectId, containerId) => {
-      db.query("UPDATE projects SET container_id = ? WHERE id = ?").run(containerId, projectId);
+      db.query(
+        `UPDATE projects
+         SET container_id = ?, live_status = NULL, live_exit_code = NULL,
+             live_checked_at = NULL, live_error = NULL
+         WHERE id = ?`,
+      ).run(containerId, projectId);
     },
     now: () => Date.now(),
   };

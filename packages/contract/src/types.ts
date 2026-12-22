@@ -1,6 +1,6 @@
 export type IsoDateString = string;
 
-export type LiveStatus = "running" | "stopped" | "error" | "missing";
+export type LiveStatus = "running" | "restarting" | "stopped" | "error" | "missing";
 
 export type Project = {
   id: number;
@@ -546,7 +546,7 @@ export type UpdateApplyErrorResponse = {
 
 export type LogsResponse = {
   logs: string;
-  state?: "ok" | "exited" | "no_container" | "missing";
+  state?: "ok" | "restarting" | "exited" | "no_container" | "missing";
   lastTimestamp?: number;
 };
 

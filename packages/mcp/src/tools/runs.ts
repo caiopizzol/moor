@@ -44,7 +44,7 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
     {
       title: "Get Container Logs",
       description:
-        "Get recent logs from a project's container. Annotates output with state: ok (container running), exited (container is stopped but Docker still has logs), no_container (project never started), or missing (container_id is set but Docker doesn't have it). Throws only on docker_error (Docker daemon 5xx / unreachable) so an operator can distinguish infrastructure failure from app silence — pre-#74 the tool returned empty logs for all of these.",
+        "Get recent logs from a project's container. Annotates output with state: ok (container running), restarting (the app exited and Docker is restarting it, or just did), exited (container is stopped but Docker still has logs), no_container (project never started), or missing (container_id is set but Docker doesn't have it). Throws only on docker_error (Docker daemon 5xx / unreachable) so an operator can distinguish infrastructure failure from app silence — pre-#74 the tool returned empty logs for all of these.",
       inputSchema: z.object({
         project: z.string().describe("Project name or ID"),
         lines: z.number().optional().default(100).describe("Number of log lines to retrieve"),
@@ -75,6 +75,15 @@ export function registerRunTools(this: void, server: ToolServer, client: ToolCon
               {
                 type: "text",
                 text: "(container_id was recorded but Docker doesn't have it; moor may need to recreate the project)",
+              },
+            ],
+          };
+        case "restarting":
+          return {
+            content: [
+              {
+                type: "text",
+                text: `${data.logs || "(no logs captured)"}\n\n(the app exited and Docker is restarting it, or just did; if this persists, it is crash looping)`,
               },
             ],
           };

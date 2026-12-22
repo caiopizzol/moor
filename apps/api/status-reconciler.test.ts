@@ -43,6 +43,25 @@ describe("#71 parseContainerState — pure mapping", () => {
     });
   });
 
+  test("a container waiting out Docker's restart backoff is 'restarting', with its last exit code", () => {
+    expect(parseContainerState({ Running: true, Restarting: true, ExitCode: 7 })).toEqual({
+      live_status: "restarting",
+      live_exit_code: 7,
+    });
+  });
+
+  test("a container Docker restarted seconds ago is still 'restarting', then 'running' once it stays up", () => {
+    const state = { Running: true, RestartCount: 7, StartedAt: "2026-12-22T09:04:00Z" };
+    const startedAt = Date.parse(state.StartedAt);
+    expect(parseContainerState(state, startedAt + 1_000).live_status).toBe("restarting");
+    expect(parseContainerState(state, startedAt + 10_000).live_status).toBe("running");
+  });
+
+  test("a first start is 'running' immediately", () => {
+    const state = { Running: true, RestartCount: 0, StartedAt: "2026-12-22T09:04:00Z" };
+    expect(parseContainerState(state, Date.parse(state.StartedAt)).live_status).toBe("running");
+  });
+
   test("Running:false + ExitCode=0 → 'stopped'", () => {
     expect(parseContainerState({ Running: false, ExitCode: 0 })).toEqual({
       live_status: "stopped",
@@ -229,6 +248,28 @@ describe("#71 reconcileOnce — dual-field model, both directions", () => {
     expect(calls).toBe(0);
   });
 
+  test("a container replaced during inspect does not overwrite the new container's state", async () => {
+    const p = makeProject("a", "running", "old");
+    await reconcileOnce(async () => {
+      db.query("UPDATE projects SET container_id = 'new' WHERE id = ?").run(p.id);
+      return { ok: true, state: { Running: true, Restarting: true, ExitCode: 7 } };
+    });
+    expect(db.query("SELECT live_status FROM projects WHERE id = ?").get(p.id)).toEqual({
+      live_status: null,
+    });
+  });
+
+  test("a failed inspect of a replaced container does not mark the new container", async () => {
+    const p = makeProject("a", "running", "old");
+    await reconcileOnce(async () => {
+      db.query("UPDATE projects SET container_id = 'new' WHERE id = ?").run(p.id);
+      return { ok: false, kind: "error", message: "inspect 500" };
+    });
+    expect(db.query("SELECT live_error FROM projects WHERE id = ?").get(p.id)).toEqual({
+      live_error: null,
+    });
+  });
+
   test("walks every project with container_id, not just status='running'", async () => {
     const a = makeProject("a", "running", "c1");
     const b = makeProject("b", "stopped", "c2");
@@ -308,6 +349,20 @@ describe("#73 requireLiveContainer — action-path gate", () => {
     );
     expect(row.live_status).toBe("running");
     expect(row.live_exit_code).toBeNull();
+  });
+
+  test("a crash loop blocks actions during backoff but not while the app is up", async () => {
+    const p = makeProject("a", "running", "C");
+    const target = { id: p.id, container_id: "C" };
+    const backoff = { Running: true, Restarting: true, ExitCode: 7 };
+    const up = { Running: true, RestartCount: 7, StartedAt: new Date().toISOString() };
+
+    expect(
+      await requireLiveContainer(target, mockInspect({ C: { ok: true, state: backoff } })),
+    ).toEqual({ ok: false, reason: "not_running", live_status: "restarting" });
+    expect(await requireLiveContainer(target, mockInspect({ C: { ok: true, state: up } }))).toEqual(
+      { ok: true },
+    );
   });
 
   test("Docker says exited(1) → not_running with live_status='error'", async () => {
@@ -528,5 +583,16 @@ describe("realInspect response validation", () => {
   test("a 200 response with a valid State object is returned", async () => {
     inspectReturns(() => Response.json({ State: { Running: false, ExitCode: 2 } }));
     expect(await realInspect("C")).toEqual({ ok: true, state: { Running: false, ExitCode: 2 } });
+  });
+
+  test("restart details are read from both levels of the inspect response", async () => {
+    const state = {
+      Running: true,
+      Restarting: true,
+      ExitCode: 7,
+      StartedAt: "2026-12-22T09:04:00Z",
+    };
+    inspectReturns(() => Response.json({ RestartCount: 7, State: state }));
+    expect(await realInspect("C")).toEqual({ ok: true, state: { ...state, RestartCount: 7 } });
   });
 });

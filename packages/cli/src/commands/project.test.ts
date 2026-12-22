@@ -94,12 +94,22 @@ describe("project inspection commands", () => {
     expect(capture.stdout.join("")).toContain("api   running");
   });
 
+  test("human project table shows a crash loop instead of the recorded status", async () => {
+    configureClient(() => Response.json([{ ...project, live_status: "restarting" }]));
+    const capture = captureOutput();
+
+    expect(await projectListCommand([], capture.output)).toBe(0);
+
+    expect(capture.stdout.join("")).toContain("api   restarting");
+  });
+
   test("human project table rejects rows with malformed display fields", async () => {
     for (const row of [
       { ...project, status: null },
       { ...project, docker_image: 42 },
       { ...project, github_url: ["repo"] },
       { ...project, domain: {} },
+      { ...project, live_status: 1 },
     ]) {
       configureClient(() => Response.json([project, row]));
       const capture = captureOutput();
