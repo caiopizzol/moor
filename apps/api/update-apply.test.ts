@@ -341,6 +341,31 @@ describe("#80 PR #4 applyUpdate — preflight refusals", () => {
     expect(listAudit().length).toBe(0);
   });
 
+  test("update_available=null with explicit target_digest → still refused, points to docker compose", async () => {
+    const { deps, launches } = makeDeps({
+      getStatus: async () => {
+        const base = await makeDeps().deps.getStatus();
+        return {
+          ...base,
+          available: {
+            ...base.available,
+            latest_digest: null,
+            update_available: null,
+            registry_error: null,
+          },
+        };
+      },
+    });
+    const r = await applyUpdate({ target_digest: VALID_DIGEST }, deps);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error.code).toBe("preflight_failed");
+    expect(errorReason(r.error)).toContain("docker compose");
+    expect(listAudit().length).toBe(0);
+    expect(launches.length).toBe(0);
+    expect(getDrainState().enabled).toBe(false);
+  });
+
   test("update_available=false (already latest) without explicit target_digest → refused (no-op apply)", async () => {
     const { deps } = makeDeps({
       getStatus: async () => {
