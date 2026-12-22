@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { readJsonResponse, readStructuredApiError, RunStartedSchema } from "../api-schemas";
 import { runKind } from "../../../contract/src/index";
+import { readJsonResponse, readStructuredApiError, RunStartedSchema } from "../api-schemas";
 import { appendStream, deriveRunStatus, formatMsShort } from "../format";
 import type { ToolContext, ToolServer } from "./context";
 
@@ -8,6 +8,7 @@ const LogsSchema = z.object({ logs: z.string(), state: z.string().optional() });
 
 const RunBaseSchema = z.object({
   id: z.number(),
+  kind: z.string().optional(),
   cron_id: z.number().nullable(),
   cron_name: z.string().nullable().optional(),
   cron_command: z.string().nullable().optional(),

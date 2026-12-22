@@ -19,6 +19,7 @@ HTTP errors go to stderr; HTTP-success outcomes go to stdout. --json emits one d
 
 type RunSummary = Record<string, unknown> & {
   id: number;
+  kind?: unknown;
   cron_id?: unknown;
   cron_name?: unknown;
   exit_code: number | null;

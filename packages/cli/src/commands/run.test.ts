@@ -179,10 +179,22 @@ test("run list requests paginated summaries with auth and exact-name precedence"
   });
 });
 test("run list names deployments and cron jobs", async () => {
-  await fixture(async (run) => {
-    const { stdout } = await run(["list", "7"]);
-    expect(stdout).toContain("id=11 deploy exit=3 started=today");
-  });
+  const times = { exit_code: 0, started_at: "today", finished_at: "today" };
+  const bytes = { stdout_bytes: 0, stderr_bytes: 0 };
+  const runs = [
+    { id: 13, kind: "cron", cron_id: 3, cron_name: "nightly", ...times, ...bytes },
+    { id: 12, kind: "cron", cron_id: null, cron_name: null, ...times, ...bytes },
+    { id: 11, kind: "deploy", cron_id: null, cron_name: null, ...times, ...bytes },
+  ];
+  await fixture(
+    async (run) => {
+      const { stdout } = await run(["list", "7"]);
+      expect(stdout).toContain("id=13 cron(nightly) exit=0 started=today");
+      expect(stdout).toContain("id=12 cron exit=0 started=today");
+      expect(stdout).toContain("id=11 deploy exit=0 started=today");
+    },
+    { runs, total: 3 },
+  );
 });
 test("run get preserves failed run metadata and trims UTF-8 output without corrupting characters", async () => {
   await fixture(async (run, calls) => {

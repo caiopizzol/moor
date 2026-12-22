@@ -120,6 +120,7 @@ export type Run = {
   stdout_total_bytes: number | null;
   stderr_total_bytes: number | null;
   status: "running" | "success" | "failed";
+  kind?: "deploy" | "cron";
   cron_name?: string | null;
   cron_command?: string | null;
 };

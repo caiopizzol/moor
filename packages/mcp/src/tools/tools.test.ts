@@ -1001,6 +1001,28 @@ describe("run and log tools", () => {
     );
     expect(text).toContain("stderr:\nabc");
   });
+
+  test("moor_run_get does not call a deleted cron's run a deployment", async () => {
+    const { api, server } = createHarness((server, client) => registerRunTools(server, client));
+    api.on("GET", "/api/runs/56", () =>
+      json({
+        id: 56,
+        kind: "cron",
+        cron_id: null,
+        cron_name: null,
+        started_at: "2026-07-06T12:00:00Z",
+        finished_at: "2026-07-06T12:00:03Z",
+        exit_code: 0,
+        duration_ms: 3000,
+        stdout: "",
+        stderr: "",
+      }),
+    );
+
+    const result = await server.call("moor_run_get", { run_id: 56 });
+
+    expect(toolText(result)).toContain("run_id=56 cron success");
+  });
 });
 
 describe("exec tools", () => {
