@@ -29,11 +29,15 @@ const core = [
   "moor_source_credential_update",
   "moor_source_credential_delete",
   "moor_source_credential_check",
+  "moor_project_delete",
+  "moor_stats",
+  "moor_project_history",
+  "moor_cleanup_plan",
+  "moor_cleanup_execute",
 ];
 const advanced = [
   "moor_project_create",
   "moor_project_update",
-  "moor_project_delete",
   "moor_exec_async",
   "moor_exec_status",
   "moor_exec_stop",
@@ -49,18 +53,14 @@ const advanced = [
   "moor_registry_credential_add",
   "moor_registry_credential_update",
   "moor_registry_credential_delete",
-  "moor_stats",
   "moor_drain_status",
   "moor_drain_enable",
   "moor_drain_disable",
   "moor_db_backup",
   "moor_project_stats",
-  "moor_project_history",
   "moor_update_status",
   "moor_update_apply",
   "moor_update_audit",
-  "moor_cleanup_plan",
-  "moor_cleanup_execute",
 ];
 
 const reply = z.object({

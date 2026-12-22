@@ -8,7 +8,7 @@ import { registerEnvTools, registerStorageTools } from "./env";
 import { registerAsyncExecTools, registerExecTools } from "./exec";
 import { registerProjectAdminTools, registerProjectTools } from "./projects";
 import { registerRunTools } from "./runs";
-import { registerServerTools } from "./server";
+import { registerObservabilityTools, registerServerTools } from "./server";
 import { registerUpdateTools } from "./update";
 
 type Registrar = (this: void, server: McpServer, client: ToolContext) => void;
@@ -1358,7 +1358,7 @@ describe("env, cron, volume, and file tools", () => {
 
 describe("server tools", () => {
   test("moor_stats renders server and Docker disk stats", async () => {
-    const { api, server } = createHarness(registerServerTools);
+    const { api, server } = createHarness(registerObservabilityTools);
     api.on("GET", "/api/server/stats", () =>
       json({
         hostname: "moorbox",
