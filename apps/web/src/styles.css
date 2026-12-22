@@ -332,13 +332,6 @@ body,
   margin-bottom: 12px;
 }
 
-.project-card-name {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  margin-bottom: 4px;
-}
-
 .project-card .meta {
   color: var(--text-muted);
   font-size: 12px;
@@ -560,39 +553,6 @@ textarea::placeholder {
   color: var(--text-dim);
 }
 
-/* Key-value rows (env vars) */
-.kv-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 6px;
-}
-
-.kv-row input {
-  flex: 1;
-}
-
-.kv-row .key-input {
-  max-width: 200px;
-}
-
-/* Run row */
-.run-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 0;
-  border: none;
-  border-bottom: 1px solid var(--border);
-  cursor: pointer;
-  background: none;
-  color: var(--text);
-  font-family: inherit;
-  font-size: inherit;
-  text-align: left;
-}
-
 /* Modal */
 .modal-overlay {
   position: fixed;
@@ -639,25 +599,9 @@ textarea::placeholder {
 }
 
 /* Monospace / code */
-code,
-.mono {
+code {
   font-family: "JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace;
   font-size: 12px;
-}
-
-.log-output {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 14px;
-  font-family: "JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 300px;
-  overflow-y: auto;
-  color: var(--text-muted);
 }
 
 /* Toggle */
@@ -691,35 +635,6 @@ code,
 
 .toggle.on::after {
   transform: translateX(14px);
-}
-
-/* Badge — static (sidebar, etc) */
-.badge {
-  display: inline-block;
-  font-size: 11px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: 4px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.badge.running {
-  background: rgba(74, 222, 128, 0.15);
-  color: var(--green);
-}
-.badge.stopped {
-  background: rgba(112, 112, 112, 0.15);
-  color: var(--text-muted);
-}
-.badge.building,
-.badge.pulling {
-  background: rgba(251, 191, 36, 0.15);
-  color: var(--yellow);
-}
-.badge.error {
-  background: rgba(248, 113, 113, 0.15);
-  color: var(--red);
 }
 
 /* Badge — status with spinner/dot */
@@ -847,65 +762,6 @@ code,
   color: var(--text-muted);
 }
 
-.tab-panel.hidden {
-  display: none;
-}
-
-/* Terminal */
-.terminal-box {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 14px;
-  font-family: "JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.7;
-  max-height: 300px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.terminal-box .prompt {
-  color: var(--text-muted);
-}
-
-.terminal-box .output {
-  color: var(--text);
-}
-
-.terminal-input {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  margin-top: 8px;
-}
-
-.terminal-input .prompt-char {
-  color: var(--text-muted);
-  font-family: "JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace;
-  font-size: 12px;
-  padding: 8px 4px 8px 12px;
-  background: var(--bg);
-  border-radius: 6px 0 0 6px;
-  border: 1px solid var(--border);
-  border-right: none;
-}
-
-.terminal-input input {
-  flex: 1;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-left: none;
-  border-radius: 0 6px 6px 0;
-  color: var(--text);
-  font-family: "JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace;
-  font-size: 12px;
-  padding: 8px;
-  outline: none;
-  width: auto;
-}
-
 /* Copy button */
 .copy-btn {
   position: absolute;
@@ -990,14 +846,6 @@ code,
   resize: vertical;
   outline: none;
   transition: border-color 0.1s;
-}
-
-.env-textarea:focus {
-  border-color: var(--text-dim);
-}
-
-.env-textarea::placeholder {
-  color: var(--text-dim);
 }
 
 /* Cron Jobs */
@@ -1153,10 +1001,6 @@ code,
   cursor: pointer;
 }
 
-.cron-builder-select:focus {
-  border-color: var(--text-dim);
-}
-
 .cron-builder-inline {
   display: flex;
   align-items: center;
@@ -1182,10 +1026,6 @@ code,
 .cron-builder-num::-webkit-inner-spin-button,
 .cron-builder-num::-webkit-outer-spin-button {
   -webkit-appearance: none;
-}
-
-.cron-builder-num:focus {
-  border-color: var(--text-dim);
 }
 
 .cron-builder-days {
@@ -1256,15 +1096,6 @@ code,
   margin-top: 24px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
-}
-
-.cron-runs-title {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-  margin-bottom: 10px;
 }
 
 .cron-runs-list {
@@ -1434,13 +1265,6 @@ code,
 /* Server View */
 .server-header {
   margin-bottom: 20px;
-}
-
-.server-title {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  margin-bottom: 4px;
 }
 
 .server-meta {

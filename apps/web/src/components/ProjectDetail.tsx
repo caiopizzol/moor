@@ -168,12 +168,6 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
     void startStreamingRun(true);
   };
 
-  const isTransitional =
-    action === "stopping" ||
-    action === "restarting" ||
-    action === "rebuilding" ||
-    action === "building";
-
   const statusLabel: Record<string, string> = {
     stopping: "Stopping...",
     restarting: "Restarting...",
@@ -186,7 +180,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
       <div className="project-card">
         <div className="project-card-top">
           <div>
-            <h2 className="project-card-name">{project.name}</h2>
+            <h2>{project.name}</h2>
             <div className="meta">
               {project.docker_image ? (
                 <span className="source-badge image-badge">{project.docker_image}</span>
@@ -222,7 +216,7 @@ export function ProjectDetail({ project, onUpdate, onEdit, onDelete }: Props) {
         <div className="project-card-status">
           <div className="project-card-status-left">
             <span className={`badge-status ${displayStatus}`}>
-              <span className={isTransitional ? "spinner" : "dot"} />
+              <span className={actionLoading ? "spinner" : "dot"} />
               {displayStatus}
             </span>
             {ports.map((p) => (

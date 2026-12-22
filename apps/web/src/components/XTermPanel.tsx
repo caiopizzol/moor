@@ -7,7 +7,6 @@ export type XTermHandle = {
   write: (data: string | Uint8Array) => void;
   clear: () => void;
   focus: () => void;
-  terminal: Terminal | null;
 };
 
 type Props = {
@@ -27,7 +26,6 @@ const THEME = {
 export function XTermPanel({ handle, interactive, onData, onResize }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
   const onDataRef = useRef(onData);
   const onResizeRef = useRef(onResize);
   onDataRef.current = onData;
@@ -37,7 +35,6 @@ export function XTermPanel({ handle, interactive, onData, onResize }: Props) {
     write: (data: string | Uint8Array) => termRef.current?.write(data),
     clear: () => termRef.current?.clear(),
     focus: () => termRef.current?.focus(),
-    terminal: termRef.current,
   }));
 
   useEffect(() => {
@@ -59,7 +56,6 @@ export function XTermPanel({ handle, interactive, onData, onResize }: Props) {
     fit.fit();
 
     termRef.current = term;
-    fitRef.current = fit;
 
     term.onData((data) => onDataRef.current?.(data));
 
@@ -73,7 +69,6 @@ export function XTermPanel({ handle, interactive, onData, onResize }: Props) {
       resizeObserver.disconnect();
       term.dispose();
       termRef.current = null;
-      fitRef.current = null;
     };
   }, [interactive]);
 
