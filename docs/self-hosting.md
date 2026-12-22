@@ -75,7 +75,7 @@ curl -i -H "Authorization: Bearer $KEY" http://127.0.0.1:3000/api/projects
 
 ## Restarts, domains and ports
 
-Moor starts again when the server reboots. So do your apps, unless you stopped them or changed their restart policy from the default `unless-stopped`. Only Caddy, on ports 80 and 443, is public. Moor also maps each port an app's image exposes to a port on `127.0.0.1`, for use on the server itself; `moor status` lists them.
+Moor and your apps start again when the server reboots, unless you stopped them or changed an app's restart policy from the default `unless-stopped`. Only Caddy, on ports 80 and 443, is public. Moor also maps the ports an app's image exposes to free ports on `127.0.0.1`, for use on the server itself; `moor status` lists them.
 
 Point a domain's DNS at the server before you set it on a project. Caddy can't get a certificate until it resolves.
 
