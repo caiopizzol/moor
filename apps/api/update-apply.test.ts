@@ -223,10 +223,8 @@ describe("update-apply: unsafe reason categories (default-deny contract)", () =>
         }),
       });
       const r = await applyUpdate({}, deps);
-      expect(r.ok).toBe(false);
-      if (r.ok) return;
-      expect(r.error.code).toBe("preflight_failed");
-      expect(errorReason(r.error)).toContain("active work in flight");
+      expect(r.ok ? "accepted" : r.error.code).toBe("preflight_failed");
+      expect(r.ok ? "accepted" : errorReason(r.error)).toContain("active work in flight");
     }
   });
 
