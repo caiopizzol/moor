@@ -240,6 +240,9 @@ async function handleBuild(project: Project): Promise<Response> {
 }
 
 async function handleStart(project: Project): Promise<Response> {
+  if ((await requireLiveContainer(project)).ok) {
+    return Response.json({ message: "Container is already running", already_running: true });
+  }
   return projectActionResultToResponse(await startProject(project));
 }
 

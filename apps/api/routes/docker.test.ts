@@ -577,3 +577,39 @@ describe("#119 build-failure classification (pure helpers)", () => {
     });
   });
 });
+
+describe("POST /api/projects/:id/start", () => {
+  async function startWithContainer(state: Record<string, unknown>) {
+    db.query("DELETE FROM projects").run();
+    const { id } = requireRow(
+      db
+        .query<{ id: number }, []>(
+          "INSERT INTO projects (name, status, container_id) VALUES ('a', 'running', 'C') RETURNING id",
+        )
+        .get(),
+    );
+    const methods: string[] = [];
+    const docker = async (_input: string | URL | Request, init?: RequestInit) => {
+      methods.push(init?.method ?? "GET");
+      return Response.json({ State: state });
+    };
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(docker, { preconnect: () => {} }),
+    );
+    const response = await call("POST", `/api/projects/${id}/start`);
+    spy.mockRestore();
+    return { response, methods };
+  }
+
+  test("leaves a running container alone", async () => {
+    const { response, methods } = await startWithContainer({ Running: true });
+    expect(await response.json()).toMatchObject({ already_running: true });
+    expect(methods).toEqual(["GET"]);
+  });
+
+  test("tries to start a stopped one", async () => {
+    const { response } = await startWithContainer({ Running: false, ExitCode: 0 });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "No image built yet" });
+  });
+});

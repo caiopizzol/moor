@@ -19,6 +19,7 @@ import { runCommand } from "./commands/run";
 import { serverCommand } from "./commands/server";
 import { statsCommand } from "./commands/stats";
 import { statusCommand } from "./commands/status";
+import { startCommand } from "./commands/start";
 import { stopCommand } from "./commands/stop";
 
 const packageValue: unknown = JSON.parse(
@@ -45,6 +46,7 @@ Commands:
   logs <project> [-f] [-n <lines>] [--json] View container logs
   rebuild <project> [--no-cache] [--json] Rebuild and restart from source
   restart <project> [--json]      Stop and start a container
+  start <project> [--json]        Start a stopped app from its existing image
   stop <project> [--json]         Stop a container without deleting the project
   exec <project> [--json] -- <command> Run a shell command in a container
   env list <project> [--show-values] [--json] List environment variable names
@@ -108,6 +110,9 @@ switch (command) {
     break;
   case "exec":
     process.exitCode = await execCommand(args.slice(1));
+    break;
+  case "start":
+    process.exitCode = await startCommand(args.slice(1));
     break;
   case "stop":
     process.exitCode = await stopCommand(args.slice(1));
