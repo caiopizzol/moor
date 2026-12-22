@@ -284,7 +284,7 @@ function repositoryBlocker(result: CheckResult): DeployPreflightBlocker | null {
     if (id === undefined) return null;
     return {
       code: "source_credential_required",
-      message: `This repository is private. Pass source_credential_id=${id} (moor project deploy <name> --source-credential-id ${id}) to use the saved credential that can read it.`,
+      message: `This repository is private. Pass source_credential_id=${id} (add --source-credential-id ${id} to moor project deploy) to use the saved credential that can read it.`,
       suggested_source_credential_id: id,
     };
   }

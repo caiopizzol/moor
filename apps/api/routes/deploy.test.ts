@@ -322,7 +322,7 @@ describe("POST /api/deploy", () => {
       [
         { ok: true, reachable: true, auto_selected_credential_id: 8 },
         "source_credential_required",
-        "source_credential_id=8 (moor project deploy <name> --source-credential-id 8)",
+        "source_credential_id=8 (add --source-credential-id 8 to moor project deploy)",
       ],
       [{ ok: false, code: "branch_not_found", branch: "main" }, "branch_not_found", '"main"'],
       [
