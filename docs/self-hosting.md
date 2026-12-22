@@ -99,13 +99,13 @@ moor server backup
 docker compose pull moor && docker compose up -d --no-deps --wait moor
 ```
 
-Backups stay on the server, in `/app/data` inside the `moor-data` volume. Moor keeps the latest 7. They cover Moor's own database, not project volumes. To restore one:
+Backups stay on the server, in `/app/data` inside the `moor-data` volume. Moor keeps the latest 7. They cover Moor's own database, not project volumes. To restore one, set `BACKUP` to a file name from the list:
 
 ```bash
 docker compose stop moor
 docker compose run --rm --no-deps --entrypoint sh moor -c 'ls /app/data/moor.db.backup-*'
-docker compose run --rm --no-deps --entrypoint sh moor -c \
-  'cd /app/data && cp moor.db.backup-<epoch-ms> moor.db && rm -f moor.db-wal moor.db-shm'
+docker compose run --rm --no-deps -e BACKUP=moor.db.backup-1700000000000 --entrypoint sh moor -c \
+  'cd /app/data && cp "$BACKUP" moor.db && rm -f moor.db-wal moor.db-shm'
 docker compose start moor
 ```
 
