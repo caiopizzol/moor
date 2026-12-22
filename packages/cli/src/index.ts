@@ -47,7 +47,7 @@ Commands:
   restart <project> [--json]      Stop and start a container
   stop <project> [--json]         Stop a container without deleting the project
   exec <project> [--json] -- <command> Run a shell command in a container
-  env list <project> [--json]     List environment variables
+  env list <project> [--show-values] [--json] List environment variables; values are hidden
   env set <project> [options]     Set environment variables
   env delete <project> <keys...> [--json] Remove environment variables
   stats [--json]                  Show server resource usage

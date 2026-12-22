@@ -10,18 +10,21 @@ import {
 } from "../protocol";
 
 export const ENV_USAGE = `Usage:
-  moor env list <project> [--json]
+  moor env list <project> [--show-values] [--json]
   moor env delete <project> <keys...> [--json]
   moor env set <project> KEY=VALUE [KEY=VALUE ...]
   moor env set <project> --env-file <path|-> [--json]
 
 Options:
+  --show-values        Print secret values; env list hides them otherwise
   --env-file <path|->  Read a JSON object of environment values; - reads stdin
   --json               Emit one JSON document; env set requires --env-file
 
 Set and delete restart a running project. If the restart fails, the change stays saved.`;
 
-const ENV_LIST_USAGE = "Usage: moor env list <project> [--json]";
+const ENV_LIST_USAGE = `Usage: moor env list <project> [--show-values] [--json]
+
+Values are hidden unless you pass --show-values.`;
 
 type EnvOutput = CommandOutput & {
   readText: (path: string) => Promise<string>;
@@ -29,6 +32,7 @@ type EnvOutput = CommandOutput & {
 
 type ParsedEnvListArgs = {
   project?: string;
+  showValues: boolean;
   json: boolean;
   error?: string;
 };
@@ -87,33 +91,42 @@ async function envList(args: string[], output: EnvOutput): Promise<number> {
   );
   if (!result.ok) return 1;
 
-  if (parsed.json) {
-    output.stdout(`${JSON.stringify(result.value)}\n`);
-    return 0;
-  }
   const variables = result.value;
   if (!Array.isArray(variables) || !variables.every(isEnvVarEntry)) {
     writeError(output, "Invalid environment variables response", parsed.json);
     return 1;
   }
+  if (parsed.json) {
+    const shown = parsed.showValues
+      ? variables
+      : variables.map(({ key }) => ({ key, configured: true }));
+    output.stdout(`${JSON.stringify(shown)}\n`);
+    return 0;
+  }
   if (variables.length === 0) {
     output.stdout("No environment variables set.\n");
     return 0;
   }
-  for (const variable of variables) output.stdout(`${variable.key}=${variable.value}\n`);
+  for (const { key, value } of variables) {
+    output.stdout(`${key}=${parsed.showValues ? value : "(hidden)"}\n`);
+  }
+  if (!parsed.showValues) output.stderr("Values are hidden. Use --show-values to print them.\n");
   return 0;
 }
 
 export function parseEnvListArgs(args: string[]): ParsedEnvListArgs {
-  const json = args.includes("--json");
-  const positional = args.filter((arg) => arg !== "--json");
+  const flags = {
+    json: args.includes("--json"),
+    showValues: args.includes("--show-values"),
+  };
+  const positional = args.filter((arg) => arg !== "--json" && arg !== "--show-values");
   const option = positional.find((arg) => arg.startsWith("-"));
-  if (option) return { json, error: `Unknown option: ${option}` };
-  if (positional.length === 0) return { json, error: "Project is required" };
+  if (option) return { ...flags, error: `Unknown option: ${option}` };
+  if (positional.length === 0) return { ...flags, error: "Project is required" };
   if (positional.length > 1) {
-    return { project: positional[0], json, error: `Unexpected argument: ${positional[1]}` };
+    return { ...flags, project: positional[0], error: `Unexpected argument: ${positional[1]}` };
   }
-  return { project: positional[0], json };
+  return { ...flags, project: positional[0] };
 }
 
 export function parseEnvSetArgs(args: string[]): ParsedEnvSetArgs {
