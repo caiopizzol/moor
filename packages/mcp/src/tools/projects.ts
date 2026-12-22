@@ -31,7 +31,7 @@ export function registerProjectTools(this: void, server: ToolServer, client: Too
     {
       title: "List Projects",
       description:
-        "List all projects managed by Moor. `status` is moor's recorded state (only changes on explicit start/stop/build/cancel). `live_status` is Docker's view at last successful inspect; differences (e.g. recorded='running' live='error') mean moor missed an external change like a host docker stop, crash, or OOM kill. live='restarting' means the app keeps exiting and Docker keeps restarting it: read moor_logs for the cause (`live_exit_code` is its last exit code when known). `live_error` non-null means the most recent inspect failed and the live_* values are the last successful snapshot, not necessarily current.",
+        "List all projects managed by Moor. `status` is moor's recorded state (only changes on explicit start/stop/build/cancel). `live_status` is Docker's view at last successful inspect; differences (e.g. recorded='running' live='error') mean moor missed an external change like a host docker stop, crash, or OOM kill. live='restarting' means the app exited and Docker is restarting it, or did within the last 10 seconds. If it persists, the app is crash looping: read moor_logs for the cause (`live_exit_code` is its last exit code when known). `live_error` non-null means the most recent inspect failed and the live_* values are the last successful snapshot, not necessarily current.",
     },
     async () => {
       const res = await apiResponse.get("/api/projects");

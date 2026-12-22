@@ -768,7 +768,7 @@ describe("run and log tools", () => {
     const result = await server.call("moor_logs", { project: "app" });
 
     expect(toolText(result)).toContain("missing DATABASE_URL");
-    expect(toolText(result)).toContain("container keeps exiting");
+    expect(toolText(result)).toContain("if this persists, it is crash looping");
   });
 
   test("moor_logs surfaces API error JSON and Docker 502 details", async () => {
