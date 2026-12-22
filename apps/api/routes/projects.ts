@@ -71,7 +71,7 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
       >("SELECT * FROM projects ORDER BY name")
       .all();
     writeLog(`[projects] listing ${rows.length} projects`);
-    return Response.json(rows.map((row) => presentProject(row)));
+    return Response.json(rows.map(presentProject));
   }
 
   if (req.method === "GET" && id) {
