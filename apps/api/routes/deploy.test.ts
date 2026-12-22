@@ -692,6 +692,29 @@ describe("POST /api/deploy", () => {
     });
   });
 
+  test("refuses a domain another project uses before creating the project", async () => {
+    const other = requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
+          "INSERT INTO projects (name, docker_image, domain) VALUES ('other', 'nginx:old', 'app.example.com') RETURNING id",
+        )
+        .get(),
+    );
+
+    const response = await call({
+      name: "app",
+      docker_image: "nginx:new",
+      domain: " App.Example.COM ",
+      run: false,
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: `Domain "app.example.com" is already used by project "other" (id=${other.id}). Refusing before Caddy reload.`,
+    });
+    expect(db.query("SELECT id FROM projects WHERE name = 'app'").get()).toBeNull();
+  });
+
   test("updates metadata through the same SSE protocol without Docker work when run is false", async () => {
     db.query(
       "INSERT INTO projects (name, docker_image, branch, status) VALUES ('app', 'nginx:old', 'main', 'running')",
