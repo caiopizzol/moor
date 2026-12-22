@@ -142,6 +142,33 @@ describe("#79 enable/disable/get round-trip", () => {
     );
     expect(row.enabled).toBe(0);
   });
+
+  test("a new database still accepts the drain writes of Moor 0.60.1", () => {
+    db.query("DELETE FROM drain_state").run();
+    db.query(
+      `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at, clear_after_version)
+       VALUES (1, 1, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         enabled = 1,
+         reason = excluded.reason,
+         started_at = excluded.started_at,
+         expires_at = excluded.expires_at,
+         clear_after_version = excluded.clear_after_version`,
+    ).run("old image", new Date().toISOString(), new Date(Date.now() + 60_000).toISOString(), null);
+    expect(getDrainState()).toMatchObject({ enabled: true, reason: "old image" });
+
+    db.query(
+      `INSERT INTO drain_state (id, enabled, reason, started_at, expires_at, clear_after_version)
+       VALUES (1, 0, NULL, NULL, NULL, NULL)
+       ON CONFLICT(id) DO UPDATE SET
+         enabled = 0,
+         reason = NULL,
+         started_at = NULL,
+         expires_at = NULL,
+         clear_after_version = NULL`,
+    ).run();
+    expect(getDrainState()).toEqual(EMPTY);
+  });
 });
 
 describe("#79 requireNotDraining guard", () => {

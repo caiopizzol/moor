@@ -174,12 +174,15 @@ db.exec(`
   -- #79: singleton drain-mode flag. CHECK(id=1) enforces one row.
   -- expires_at is the TTL auto-clear timestamp; drain.ts treats a past
   -- expires_at as not-drained and lazily clears the row on read.
+  -- clear_after_version is unused. Moor 0.60.1 and older write it on
+  -- every drain change, so it stays for anyone who goes back to them.
   CREATE TABLE IF NOT EXISTS drain_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     enabled INTEGER NOT NULL DEFAULT 0,
     reason TEXT,
     started_at TEXT,
-    expires_at TEXT
+    expires_at TEXT,
+    clear_after_version TEXT
   );
 
   -- #80 PR #1: audit trail for moor's self-update flow.
