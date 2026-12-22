@@ -1,5 +1,10 @@
 name: Release
 
+# GITHUB_TOKEN opens release PRs, so after each update approve the CI run, then add or remove an
+# unrelated label to start Test integrity. Pullfrog needs "Include PRs opened by bots" turned on.
+# If publishing fails, re-run that run's failed jobs. A new run finds no release to publish.
+# npm trusts this filename for publishing. Update both packages' settings on npm before renaming it.
+# Keep the empty package-name in release-please-config.json, or server-only releases are skipped.
 on:
   push:
     branches: [main]
