@@ -342,7 +342,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 describe("compose network attach", () => {
-  test("creates the container on the compose network only, so DNS recovers after a reboot", async () => {
+  test("creates the container on the compose network without a separate connect call", async () => {
     process.env.HOSTNAME = "moor-self";
     const calls: DockerCall[] = [];
     const fetchImpl: DockerFetch = async (path, opts) => {
@@ -426,6 +426,44 @@ describe("compose network attach", () => {
     expect(error.message).toContain("Network list failed: 500");
     expect(calls.map((call) => call.method)).not.toContain("DELETE");
     expect(calls.some((call) => call.path.includes("/containers/create"))).toBe(false);
+  });
+
+  test("outside compose, creates the container on Docker's default network", async () => {
+    process.env.HOSTNAME = "moor-self";
+    const calls: DockerCall[] = [];
+    const fetchImpl: DockerFetch = async (path, opts) => {
+      recordCall(calls, path, opts);
+      if (path.includes("/containers/create")) {
+        return Response.json({ Id: "container-plain" }, { status: 201 });
+      }
+      if (path === "/v1.44/containers/moor-self/json") {
+        return new Response("no such container", { status: 404 });
+      }
+      return new Response("", { status: 204 });
+    };
+
+    const id = await createAndStartContainer(
+      "alpine:latest",
+      "moor-api",
+      [],
+      [],
+      "unless-stopped",
+      {},
+      [],
+      {},
+      {},
+      fetchImpl,
+    );
+
+    expect(id).toBe("container-plain");
+    const createCall = calls.find((call) => call.path.includes("/containers/create"));
+    const hostConfig = parseJsonBody(createCall?.body).HostConfig;
+    if (!isRecord(hostConfig)) throw new Error("expected host config object");
+    expect(hostConfig).not.toHaveProperty("NetworkMode");
+    expect(calls.some((call) => call.path.startsWith("/v1.44/networks"))).toBe(false);
+    expect(calls.some((call) => call.path === "/v1.44/containers/container-plain/start")).toBe(
+      true,
+    );
   });
 });
 
