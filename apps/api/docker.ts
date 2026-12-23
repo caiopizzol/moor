@@ -426,6 +426,7 @@ export function buildContainerCreateBody(opts: {
   labels?: Record<string, string>;
   command?: string[] | null;
   entrypoint?: string[] | null;
+  networkName?: string | null;
 }): Record<string, unknown> {
   const ports = opts.ports ?? [];
   const limits = opts.limits ?? {};
@@ -443,6 +444,7 @@ export function buildContainerCreateBody(opts: {
     RestartPolicy: { Name: opts.restartPolicy ?? "unless-stopped" },
     PortBindings: portBindings,
   };
+  if (opts.networkName) hostConfig.NetworkMode = opts.networkName;
   if (limits.memoryLimitMb != null) {
     const bytes = limits.memoryLimitMb * 1024 * 1024;
     hostConfig.Memory = bytes;
@@ -494,6 +496,19 @@ export async function putContainerArchive(
   writeLog(`[createContainer] injected ${files.length} file(s) into ${containerId.slice(0, 12)}`);
 }
 
+async function findAppNetworkName(fetchImpl: DockerFetch): Promise<string | null> {
+  try {
+    await getComposeProject(fetchImpl);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    writeWarn(
+      `[createContainer] not running under compose; using Docker's default network: ${msg}`,
+    );
+    return null;
+  }
+  return findDefaultNetworkName(fetchImpl);
+}
+
 export async function createAndStartContainer(
   imageTag: string,
   name: string,
@@ -512,6 +527,8 @@ export async function createAndStartContainer(
     `[createContainer] image=${imageTag} name=${name} envVars=${envVars.length} ports=${ports.length} mem_mb=${limits.memoryLimitMb ?? ""} cpus=${limits.cpus ?? ""} volumes=${volumes.length} cmd=${extras.command ? extras.command.length : ""} entrypoint=${extras.entrypoint ? extras.entrypoint.length : ""} files=${files.length}`,
   );
 
+  const networkName = await findAppNetworkName(fetchImpl);
+
   try {
     writeLog(`[createContainer] removing existing container ${name}...`);
     await fetchImpl(`/v1.44/containers/${name}?force=true`, { method: "DELETE" });
@@ -529,6 +546,7 @@ export async function createAndStartContainer(
     labels,
     command: extras.command,
     entrypoint: extras.entrypoint,
+    networkName,
   });
 
   const createRes = await fetchImpl(`/v1.44/containers/create?name=${name}`, {
@@ -544,40 +562,9 @@ export async function createAndStartContainer(
 
   const Id = requiredString(await readJsonValue(createRes), "Id");
 
-  let underCompose = false;
-  try {
-    await getComposeProject(fetchImpl);
-    underCompose = true;
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    writeWarn(`[createContainer] not running under compose; skipping network attach: ${msg}`);
-  }
-
   await startOrCleanup(
     Id,
     async () => {
-      if (underCompose) {
-        const networkName = await findDefaultNetworkName(fetchImpl);
-        const connectRes = await fetchImpl(
-          `/v1.44/networks/${encodeURIComponent(networkName)}/connect`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ Container: Id }),
-          },
-        );
-        if (!connectRes.ok) {
-          const detail = await connectRes.text();
-
-          const alreadyConnected =
-            connectRes.status === 403 && /already|endpoint .* exists/i.test(detail);
-          if (!alreadyConnected) {
-            throw new Error(`Network connect failed (${connectRes.status}): ${detail}`);
-          }
-        }
-        writeLog(`[createContainer] connected ${name} to ${networkName}`);
-      }
-
       if (files.length > 0) {
         await putContainerArchive(Id, files, fetchImpl);
       }

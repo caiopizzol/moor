@@ -342,7 +342,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 describe("compose network attach", () => {
-  test("discovers the compose project and connects the new container before start", async () => {
+  test("creates the container on the compose network only, so DNS recovers after a reboot", async () => {
     process.env.HOSTNAME = "moor-self";
     const calls: DockerCall[] = [];
     const fetchImpl: DockerFetch = async (path, opts) => {
@@ -357,9 +357,6 @@ describe("compose network attach", () => {
       }
       if (path.startsWith("/v1.44/networks?")) {
         return Response.json([{ Name: "moorproj_default" }]);
-      }
-      if (path.endsWith("/connect")) {
-        return new Response("endpoint with name moor-api already exists", { status: 403 });
       }
       return new Response("", { status: path.endsWith("/start") ? 204 : 200 });
     };
@@ -386,19 +383,14 @@ describe("compose network attach", () => {
       label: ["com.docker.compose.project=moorproj", "com.docker.compose.network=default"],
     });
 
-    const connectIdx = calls.findIndex((call) => call.path.endsWith("/connect"));
-    const startIdx = calls.findIndex((call) => call.path.endsWith("/start"));
-    expect(connectIdx).toBeGreaterThanOrEqual(0);
-    expect(startIdx).toBeGreaterThan(connectIdx);
-    const connectCall = calls[connectIdx];
-    if (!connectCall) throw new Error("expected a network connect call");
-    expect(connectCall.path).toBe("/v1.44/networks/moorproj_default/connect");
-    expect(parseJsonBody(connectCall.body)).toEqual({
-      Container: "container-net",
+    const createCall = calls.find((call) => call.path.includes("/containers/create"));
+    expect(parseJsonBody(createCall?.body)).toMatchObject({
+      HostConfig: { NetworkMode: "moorproj_default" },
     });
+    expect(calls.some((call) => call.path.endsWith("/connect"))).toBe(false);
   });
 
-  test("network attach failure removes the created container and does not start it", async () => {
+  test("a failed network lookup leaves the existing container alone", async () => {
     process.env.HOSTNAME = "moor-self";
     const calls: DockerCall[] = [];
     const fetchImpl: DockerFetch = async (path, opts) => {
@@ -412,10 +404,7 @@ describe("compose network attach", () => {
         });
       }
       if (path.startsWith("/v1.44/networks?")) {
-        return Response.json([{ Name: "moorproj_default" }]);
-      }
-      if (path.endsWith("/connect")) {
-        return new Response("bridge unavailable", { status: 500 });
+        return new Response("unavailable", { status: 500 });
       }
       return new Response("", { status: 204 });
     };
@@ -434,12 +423,9 @@ describe("compose network attach", () => {
         fetchImpl,
       ),
     );
-    expect(error.message).toContain("Network connect failed (500): bridge unavailable");
-
-    expect(calls.some((call) => call.path.endsWith("/start"))).toBe(false);
-    expect(
-      calls.some((call) => call.path === "/v1.44/containers/container-net-fail?force=true"),
-    ).toBe(true);
+    expect(error.message).toContain("Network list failed: 500");
+    expect(calls.map((call) => call.method)).not.toContain("DELETE");
+    expect(calls.some((call) => call.path.includes("/containers/create"))).toBe(false);
   });
 });
 
