@@ -50,7 +50,7 @@ Commands:
   status                          List all projects (human-readable alias)
   logs <project> [-f] [-n <lines>] [--json] View container logs
   rebuild <project> [--no-cache] [--json] Rebuild and restart from source
-  restart <project> [--json]      Stop and start a container
+  restart <project> [--json]      Replace a container, applying saved settings
   start <project> [--json]        Start a stopped app from its existing image
   stop <project> [--json]         Stop a container without deleting the project
   exec <project> [--json] -- <command> Run a shell command in a container
