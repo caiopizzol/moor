@@ -44,20 +44,20 @@ describe("#134 startOrCleanup — orphan cleanup on failed start", () => {
     expect(removed).toEqual(["abc123"]);
   });
 
-  test("network connect fails (pre-start) → also removes the created id", async () => {
+  test("file injection fails (pre-start) → also removes the created id", async () => {
     const removed: string[] = [];
     const error = await rejectionOf(
       startOrCleanup(
         "def456",
         async () => {
-          throw new Error("Network connect failed (500): boom");
+          throw new Error("Container file injection failed (500): boom");
         },
         async (id) => {
           removed.push(id);
         },
       ),
     );
-    expect(error.message).toContain("Network connect failed");
+    expect(error.message).toContain("Container file injection failed");
     expect(removed).toEqual(["def456"]);
   });
 
