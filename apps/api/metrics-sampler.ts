@@ -9,7 +9,7 @@ import db from "./db";
 import { SOCKET as SOCKET_PATH } from "./docker";
 import { readJsonValue } from "./http";
 
-const SAMPLE_INTERVAL_MS = 60_000;
+const SAMPLE_INTERVAL_MS = 5 * 60_000;
 const STATS_TIMEOUT_MS = 10_000;
 
 export type SampleStatus = "running" | "stopped" | "missing" | "docker_error";
