@@ -398,12 +398,12 @@ export async function startOrCleanup(
     try {
       await remove(id);
       writeWarn(
-        `[createContainer] removed orphaned container ${id.slice(0, 12)} after start/connect failure`,
+        `[createContainer] removed orphaned container ${id.slice(0, 12)} after a failed start`,
       );
     } catch (cleanupErr) {
       const m = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
       writeWarn(
-        `[createContainer] could not remove container ${id.slice(0, 12)} after start/connect failure: ${m} (original error preserved)`,
+        `[createContainer] could not remove container ${id.slice(0, 12)} after a failed start: ${m} (original error preserved)`,
       );
     }
     throw startErr;
