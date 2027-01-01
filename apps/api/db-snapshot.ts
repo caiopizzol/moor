@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -59,13 +59,18 @@ function backupCandidates(dir: string): Candidate[] {
   return candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
+function isDamaged(error: unknown): boolean {
+  return !(error instanceof SQLiteError) || /^SQLITE_(CORRUPT|NOTADB)/.test(error.code ?? "");
+}
+
 function isVerified({ path, signature }: Candidate): boolean {
   const known = checked.get(path);
   if (known?.signature === signature) return known.valid;
   let valid = true;
   try {
     validateSnapshot(path);
-  } catch {
+  } catch (error) {
+    if (!isDamaged(error)) return false;
     valid = false;
   }
   if (checked.size >= 64) checked.clear();

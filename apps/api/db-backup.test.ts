@@ -354,6 +354,20 @@ test("startup rebuilds missing routes from the database", async () => {
   expect(readFileSync(join(dir, "moor-routes"), "utf8")).toContain("rebuilt.example.com");
 });
 
+test("a backup locked during one check counts again once the lock is gone", () => {
+  const dir = mkdtempSync(join(testRoot, "locked-"));
+  const backup = runBackup({ dir });
+  const lock = new Database(backup.path);
+  try {
+    lock.exec("BEGIN EXCLUSIVE");
+    expect(getLatestBackupInfo(dir).location).toBeNull();
+    lock.exec("ROLLBACK");
+    expect(getLatestBackupInfo(dir).location).toBe(backup.path);
+  } finally {
+    lock.close();
+  }
+});
+
 test("a damaged backup is checked once, not on every status request", () => {
   const dir = mkdtempSync(join(testRoot, "damaged-"));
   writeFileSync(join(dir, backupFilename(1)), "not a database".repeat(1000));
