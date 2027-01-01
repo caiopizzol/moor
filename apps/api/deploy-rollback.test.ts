@@ -5,7 +5,12 @@ import type { DeployDeps, Project } from "./deploy";
 
 const { default: db } = await import("./db");
 const { CaddyRejectedRoutesError } = await import("./caddy");
-const { deployProject, recoverInterruptedReplacements, startProject } = await import("./deploy");
+const {
+  acquireProjectNameLifecycleLock,
+  deployProject,
+  recoverInterruptedReplacements,
+  startProject,
+} = await import("./deploy");
 const { handleDeploy } = await import("./routes/deploy");
 
 const requests: string[] = [];
@@ -429,6 +434,18 @@ test("startup recovery does not start a release that was stopped before the depl
   interruptReplacement();
   db.query("UPDATE projects SET status='stopped' WHERE id=301").run();
   await recoverInterruptedReplacements(interruptedDeps);
+  expect(requests).toContain("old/rename?name=moor-app");
+  expect(requests).not.toContain("old/start");
+  expect(stored()).toMatchObject({ status: "stopped", container_id: "old" });
+});
+
+test("startup recovery does not start a release that was stopped while it waited", async () => {
+  interruptReplacement();
+  const release = await acquireProjectNameLifecycleLock("app");
+  const recovery = recoverInterruptedReplacements(interruptedDeps);
+  db.query("UPDATE projects SET status='stopped' WHERE id=301").run();
+  release();
+  await recovery;
   expect(requests).toContain("old/rename?name=moor-app");
   expect(requests).not.toContain("old/start");
   expect(stored()).toMatchObject({ status: "stopped", container_id: "old" });

@@ -64,7 +64,7 @@ export type Project = {
 type EnvVar = { key: string; value: string };
 type PortBinding = { host_port: number; container_port: number };
 type VolumeMount = { docker_name: string; target: string };
-type ProjectLifecycleState = Pick<Project, "image_tag" | "container_id">;
+type ProjectLifecycleState = Pick<Project, "image_tag" | "container_id" | "status">;
 
 type ContainerStartConfig = {
   envs: EnvVar[];
@@ -198,7 +198,7 @@ function makeDefaultDeps(): DeployDeps {
     getProjectLifecycleState: (project) =>
       db
         .query<ProjectLifecycleState, import("bun:sqlite").SQLQueryBindings[]>(
-          "SELECT image_tag, container_id FROM projects WHERE id = ? AND name = ?",
+          "SELECT image_tag, container_id, status FROM projects WHERE id = ? AND name = ?",
         )
         .get(project.id, project.name),
     syncCaddyRoutes,

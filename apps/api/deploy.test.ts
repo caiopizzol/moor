@@ -145,6 +145,7 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     getProjectLifecycleState: (project) => ({
       image_tag: project.image_tag,
       container_id: project.container_id,
+      status: project.status,
     }),
     syncCaddyRoutes: async () => {
       ops.push("caddy");
@@ -728,6 +729,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectContainerId: (_projectId, containerId) => {
         currentContainerId = containerId;
@@ -811,6 +813,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectContainerId: (_projectId, containerId) => {
         currentContainerId = containerId;
@@ -862,6 +865,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: currentImageTag,
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectImageTag: (_projectId, imageTag) => {
         currentImageTag = imageTag;
@@ -950,7 +954,9 @@ describe("project lifecycle serialization", () => {
         return `container-${createCalls}`;
       },
       getProjectLifecycleState: () =>
-        projectExists ? { image_tag: "moor/app:latest", container_id: "container-old" } : null,
+        projectExists
+          ? { image_tag: "moor/app:latest", container_id: "container-old", status: "running" }
+          : null,
     });
     const project = makeProject({
       image_tag: "moor/app:latest",
@@ -998,6 +1004,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectContainerId: (_projectId, containerId) => {
         currentContainerId = containerId;
