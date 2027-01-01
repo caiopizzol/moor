@@ -11,7 +11,7 @@ type DomainProject = {
   domain_port: number | null;
 };
 
-export type ApplyRoutes = typeof applyRoutes;
+export type ApplyRoutes = (savedProjectId?: number) => Promise<void>;
 
 type DomainRoute = { name: string; domain: string; port: number };
 
@@ -58,8 +58,8 @@ export function syncCaddyRoutes(): Promise<void> {
   return changeCaddyRoutes((applyRoutes) => applyRoutes());
 }
 
-export function readDomainProjects(): DomainProject[] {
-  return db
+async function applyRoutes(savedProjectId?: number): Promise<void> {
+  const projects = db
     .query<DomainProject, import("bun:sqlite").SQLQueryBindings[]>(
       `SELECT id, name, domain,
               COALESCE(domain_port, (SELECT container_port FROM port_mappings WHERE project_id = projects.id ORDER BY container_port LIMIT 1)) AS domain_port
@@ -67,12 +67,7 @@ export function readDomainProjects(): DomainProject[] {
        WHERE domain IS NOT NULL AND domain != ''`,
     )
     .all();
-}
 
-async function applyRoutes(
-  savedProjectId?: number,
-  projects = readDomainProjects(),
-): Promise<void> {
   const routes = toRoutes(projects);
 
   const checkedRoutes = toRoutes(

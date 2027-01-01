@@ -1,10 +1,12 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DeployDeps, Project } from "./deploy";
 
 const { default: db } = await import("./db");
-const { CaddyRejectedRoutesError } = await import("./caddy");
+const { CaddyRejectedRoutesError, changeCaddyRoutes } = await import("./caddy");
 const {
   acquireProjectNameLifecycleLock,
   deployProject,
@@ -225,8 +227,8 @@ test("a failed route switch reapplies the original routes and release", async ()
   const routes: unknown[] = [];
   const stream = await redeploy({
     changeCaddyRoutes: (change) =>
-      change(async (id, projects) => {
-        routes.push([id, projects]);
+      change(async (id) => {
+        routes.push([id, stored()]);
         throw new Error("route unavailable");
       }),
     syncCaddyRoutes: async () => {
@@ -236,7 +238,7 @@ test("a failed route switch reapplies the original routes and release", async ()
   expect(stream).toContain("route unavailable");
   expect(stream).toContain("rolled back");
   expect(routes).toEqual([
-    [301, [{ id: 301, name: "app", domain: "new.example.com", domain_port: 9090 }]],
+    [301, expect.objectContaining({ domain: "new.example.com", domain_port: 9090 })],
     "restored",
   ]);
   expect(stored()).toMatchObject({
@@ -245,6 +247,35 @@ test("a failed route switch reapplies the original routes and release", async ()
     status: "running",
   });
   expect(requests).toContain("old/start");
+});
+
+test("writes the new routes before the new release is recorded", async () => {
+  const routesPath = join(import.meta.dir, "../../data/moor-routes");
+  const original = existsSync(routesPath) ? readFileSync(routesPath, "utf8") : null;
+  const skipReload = process.env.MOOR_SKIP_CADDY_RELOAD;
+  process.env.MOOR_SKIP_CADDY_RELOAD = "1";
+  try {
+    let recorded: unknown;
+    const stream = await redeploy({
+      changeCaddyRoutes: (change) =>
+        changeCaddyRoutes((applyRoutes) =>
+          change(async (id) => {
+            await applyRoutes(id);
+            recorded = stored();
+          }),
+        ),
+    });
+    expect(stream).toContain("event: done");
+    expect(recorded).toMatchObject({ container_id: "old", domain: "old.example.com" });
+    const routes = readFileSync(routesPath, "utf8");
+    expect(routes).toContain("new.example.com {\n\treverse_proxy moor-app:9090\n}");
+    expect(routes).not.toContain("old.example.com");
+  } finally {
+    if (skipReload === undefined) delete process.env.MOOR_SKIP_CADDY_RELOAD;
+    else process.env.MOOR_SKIP_CADDY_RELOAD = skipReload;
+    if (original === null) rmSync(routesPath, { force: true });
+    else writeFileSync(routesPath, original);
+  }
 });
 
 test("routes Caddy rejected are not applied again", async () => {

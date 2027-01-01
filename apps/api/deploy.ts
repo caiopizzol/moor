@@ -2,12 +2,7 @@ import { writeError, writeLog, writeWarn } from "./log";
 import { classifyBuildError } from "./build-error-classifier";
 import { activeBuildRuns, BuildRun } from "./build-runs";
 import { previewSettings } from "./deploy-settings";
-import {
-  CaddyRejectedRoutesError,
-  changeCaddyRoutes,
-  readDomainProjects,
-  syncCaddyRoutes,
-} from "./caddy";
+import { CaddyRejectedRoutesError, changeCaddyRoutes, syncCaddyRoutes } from "./caddy";
 import { parseStringArray, type ResolvedFile } from "./container-config";
 import db from "./db";
 import {
@@ -493,16 +488,20 @@ async function replaceDeployment(
     const promoted = candidate;
     if (project.domain || input.previousDomain) {
       const route = await deps.changeCaddyRoutes(async (applyRoutes) => {
-        const projects = previewSettings(() => {
+        await previewSettings(() => {
           apply();
-          return readDomainProjects();
+          routing = true;
+          return applyRoutes(project.id);
         });
-        routing = true;
-        await applyRoutes(project.id, projects);
         promote(promoted);
-        return projects.find(({ id }) => id === project.id);
+        return db
+          .query<{ domain: string | null; domain_port: number | null }, [number]>(
+            "SELECT domain, domain_port FROM projects WHERE id = ?",
+          )
+          .get(project.id);
       });
-      if (route) log(`Route: ${route.domain} -> :${route.domain_port}\n`);
+      const port = route?.domain_port ?? ports[0]?.container_port;
+      if (route?.domain && port) log(`Route: ${route.domain} -> :${port}\n`);
     } else {
       promote(promoted);
     }
