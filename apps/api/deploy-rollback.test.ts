@@ -1,8 +1,6 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { DeployDeps, Project } from "./deploy";
 
 const { default: db } = await import("./db");
@@ -281,8 +279,11 @@ test("a failed route switch reapplies the original routes and release", async ()
 });
 
 test("writes the new routes before the new release is recorded", async () => {
-  const routesPath = join(import.meta.dir, "../../data/moor-routes");
-  const original = existsSync(routesPath) ? readFileSync(routesPath, "utf8") : null;
+  let routes = "";
+  const write = spyOn(Bun, "write").mockImplementation(async (_path, content) => {
+    routes = String(content);
+    return routes.length;
+  });
   const skipReload = process.env.MOOR_SKIP_CADDY_RELOAD;
   process.env.MOOR_SKIP_CADDY_RELOAD = "1";
   try {
@@ -298,14 +299,12 @@ test("writes the new routes before the new release is recorded", async () => {
     });
     expect(stream).toContain("event: done");
     expect(recorded).toMatchObject({ container_id: "old", domain: "old.example.com" });
-    const routes = readFileSync(routesPath, "utf8");
     expect(routes).toContain("new.example.com {\n\treverse_proxy moor-app:9090\n}");
     expect(routes).not.toContain("old.example.com");
   } finally {
     if (skipReload === undefined) delete process.env.MOOR_SKIP_CADDY_RELOAD;
     else process.env.MOOR_SKIP_CADDY_RELOAD = skipReload;
-    if (original === null) rmSync(routesPath, { force: true });
-    else writeFileSync(routesPath, original);
+    write.mockRestore();
   }
 });
 

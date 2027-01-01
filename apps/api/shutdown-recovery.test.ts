@@ -1,12 +1,10 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 test("shutting down waits for a release that is being restored", async () => {
-  const routesPath = join(import.meta.dir, "../../data/moor-routes");
-  const routes = existsSync(routesPath) ? readFileSync(routesPath) : null;
   const dir = mkdtempSync(join(tmpdir(), "moor-stop-"));
   const env = {
     ...process.env,
@@ -15,6 +13,12 @@ test("shutting down waits for a release that is being restored", async () => {
     DOCKER_HOST: `unix://${join(dir, "docker.sock")}`,
     PORT: "0",
   };
+  const server = join(dir, "apps/api/index.js");
+  const bundled = Bun.spawnSync(
+    [process.execPath, "build", "index.ts", "--target=bun", `--outfile=${server}`],
+    { cwd: import.meta.dir },
+  );
+  if (!bundled.success) throw new Error(bundled.stderr.toString());
   const seeded = Bun.spawnSync([process.execPath, "-e", `import "./db"`], {
     cwd: import.meta.dir,
     env,
@@ -46,8 +50,8 @@ test("shutting down waits for a release that is being restored", async () => {
       return new Response(null, { status: 204 });
     },
   });
-  const moor = Bun.spawn([process.execPath, "index.ts"], {
-    cwd: import.meta.dir,
+  const moor = Bun.spawn([process.execPath, server], {
+    cwd: dir,
     env,
     stdout: "ignore",
     stderr: "ignore",
@@ -61,7 +65,5 @@ test("shutting down waits for a release that is being restored", async () => {
     moor.kill("SIGKILL");
     await docker.stop(true);
     rmSync(dir, { recursive: true, force: true });
-    if (routes === null) rmSync(routesPath, { force: true });
-    else writeFileSync(routesPath, routes);
   }
 }, 30_000);
