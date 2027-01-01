@@ -1,3 +1,4 @@
+import { buildKitProgress } from "./buildkit";
 import { writeError, writeLog, writeWarn } from "./log";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -210,11 +211,18 @@ export async function getPublishedHostPorts(
   return ports;
 }
 
-function parseBuildLine(line: string): { text: string; error?: boolean } | null {
+function parseBuildLine(
+  line: string,
+  steps: Set<string>,
+): { text: string; error?: boolean } | null {
   try {
     const parsed: unknown = JSON.parse(line);
     if (!isJsonObject(parsed)) return null;
     if (typeof parsed.error === "string") return { text: `ERROR: ${parsed.error}\n`, error: true };
+    if (parsed.id === "moby.buildkit.trace" && typeof parsed.aux === "string") {
+      const text = buildKitProgress(parsed.aux, steps);
+      return text ? { text } : null;
+    }
     if (typeof parsed.stream === "string") return { text: parsed.stream };
     if (isJsonObject(parsed.aux) && typeof parsed.aux.ID === "string") {
       return { text: `Built image: ${parsed.aux.ID.slice(0, 19)}\n` };
@@ -244,7 +252,7 @@ export async function buildImageStreaming(
 ): Promise<void> {
   const gitUrl = cloneUrl.endsWith(".git") ? cloneUrl : `${cloneUrl}.git`;
   const remote = `${gitUrl}#${branch}`;
-  const params = new URLSearchParams({ remote, t: tag, dockerfile });
+  const params = new URLSearchParams({ remote, t: tag, dockerfile, version: "2" });
   if (noCache) params.set("nocache", "true");
   writeLog(
     `[buildImageStreaming] remote=${redactCredentials(remote) ?? remote} tag=${tag} dockerfile=${dockerfile} nocache=${noCache}`,
@@ -264,6 +272,7 @@ export async function buildImageStreaming(
 
   const safeEmit = (text: string): void => onLine(redactCredentialsInText(text));
 
+  const steps = new Set<string>();
   let buildError: string | null = null;
   let buffer = "";
   const reader = res.body?.getReader();
@@ -279,7 +288,7 @@ export async function buildImageStreaming(
     buffer = lines.pop() || "";
     for (const line of lines) {
       if (!line) continue;
-      const parsed = parseBuildLine(line);
+      const parsed = parseBuildLine(line, steps);
       if (parsed) {
         safeEmit(parsed.text);
         if (parsed.error) buildError = parsed.text;
@@ -287,7 +296,7 @@ export async function buildImageStreaming(
     }
   }
   if (buffer) {
-    const parsed = parseBuildLine(buffer);
+    const parsed = parseBuildLine(buffer, steps);
     if (parsed) {
       safeEmit(parsed.text);
       if (parsed.error) buildError = parsed.text;
