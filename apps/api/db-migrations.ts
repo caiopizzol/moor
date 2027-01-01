@@ -281,6 +281,35 @@ export const schemaMigrations: readonly Migration[] = [
       db.exec("DROP TABLE IF EXISTS host_metric_samples");
     },
   },
+  {
+    version: 22,
+    up(db) {
+      addColumnIfMissing(
+        db,
+        "runs",
+        "kind",
+        "ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'cron' CHECK(kind IN ('deploy','cron'))",
+      );
+      db.exec(
+        "UPDATE runs SET kind = 'deploy' WHERE cron_id IS NULL AND stdout_total_bytes IS NOT NULL AND started_at NOT LIKE '%T%'",
+      );
+      db.exec(`
+        CREATE TRIGGER classify_deploy_after_insert AFTER INSERT ON runs
+        WHEN NEW.cron_id IS NULL
+        BEGIN
+          UPDATE runs SET kind = 'deploy' WHERE id = NEW.id;
+        END
+      `);
+      db.exec(
+        "CREATE INDEX IF NOT EXISTS idx_runs_deploys ON runs(project_id, started_at_ms DESC, id DESC) WHERE kind = 'deploy'",
+      );
+      for (const table of ["runs", "exec_runs"]) {
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_${table}_finished ON ${table}(COALESCE(finished_at_ms, strftime('%s', finished_at) * 1000)) WHERE finished_at IS NOT NULL`,
+        );
+      }
+    },
+  },
 ];
 
 export const finalSchemaVersion = schemaMigrations[schemaMigrations.length - 1]?.version ?? 0;

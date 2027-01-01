@@ -195,14 +195,14 @@ export function getActiveWorkCounts(): UpdateStatusResponse["active_work"] {
   const builds = requireRow(
     db
       .query<{ n: number }, import("bun:sqlite").SQLQueryBindings[]>(
-        "SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND cron_id IS NULL",
+        "SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND kind = 'deploy'",
       )
       .get(),
   );
   const crons = requireRow(
     db
       .query<{ n: number }, import("bun:sqlite").SQLQueryBindings[]>(
-        "SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND cron_id IS NOT NULL",
+        "SELECT COUNT(*) as n FROM runs WHERE finished_at IS NULL AND kind = 'cron'",
       )
       .get(),
   );

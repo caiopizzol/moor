@@ -49,6 +49,27 @@ test("cron completion preserves the shutdown terminal record", async () => {
   expect(activeRuns.has(handle.runId)).toBe(false);
 });
 
+test("shutdown keeps the output a cron had already written", async () => {
+  const gate = Promise.withResolvers<void>();
+  const handle = startCron(fixture(), "container", async (_id, _cmd, opts) => {
+    opts?.output?.onStdout(Buffer.from("step 1 done\n"));
+    opts?.output?.onStderr(Buffer.from("slow disk"));
+    await gate.promise;
+    return { exitCode: 0, stdout: "", stderr: "" };
+  });
+  interruptActiveRuns();
+  const row = db.query("SELECT * FROM runs WHERE id = ?").get(handle.runId);
+  gate.resolve();
+  await handle.completion;
+  expect(row).toMatchObject({
+    exit_code: -1,
+    stdout: "step 1 done\n",
+    stdout_total_bytes: 12,
+    stderr: "slow disk\n[moor shutting down; cron run aborted]",
+    stderr_total_bytes: 48,
+  });
+});
+
 test("cron cancellation preserves kill outcomes and shares concurrent stop attempts", async () => {
   for (const scenario of [
     "clean",
@@ -212,4 +233,47 @@ test("accepted cron execution errors finalize the returned run and clear active 
         .get(handle.runId),
     ).finished_at,
   ).toBeString();
+});
+
+test("cron output is limited per stream with original byte counts", async () => {
+  const stdout = "🙂".repeat(100_000);
+  const stderr = "x".repeat(100_000);
+  const handle = startCron(fixture(), "container", async (_id, _cmd, opts) => {
+    if (!opts?.output) throw new Error("missing stream callbacks");
+    opts.output.onStdout(Buffer.from(stdout));
+    opts.output.onStderr(Buffer.from(stderr));
+    return { exitCode: 1, stdout: "", stderr: "" };
+  });
+  await handle.completion;
+  const row = db
+    .query<
+      { stdout: string; stderr: string; stdout_total_bytes: number; stderr_total_bytes: number },
+      [number]
+    >("SELECT * FROM runs WHERE id=?")
+    .get(handle.runId);
+  if (!row) throw new Error("missing run");
+  expect(Buffer.byteLength(row.stdout)).toBe(65536);
+  expect(row.stderr.length).toBe(65536);
+  expect(stdout.endsWith(row.stdout)).toBe(true);
+  expect(row.stdout_total_bytes).toBe(Buffer.byteLength(stdout));
+  expect(row.stderr_total_bytes).toBe(Buffer.byteLength(stderr));
+});
+
+test("a failed cron keeps its partial output and puts the failure on its own line", async () => {
+  const handle = startCron(fixture(), "container", async (_id, _cmd, opts) => {
+    opts?.output?.onStdout(Buffer.from("partial"));
+    opts?.output?.onStderr(Buffer.from("last warning"));
+    throw new Error("connection lost");
+  });
+  await handle.completion;
+  const row = db
+    .query<{ stdout: string; stderr: string; exit_code: number }, [number]>(
+      "SELECT stdout, stderr, exit_code FROM runs WHERE id = ?",
+    )
+    .get(handle.runId);
+  expect(row).toEqual({
+    stdout: "partial",
+    stderr: "last warning\nconnection lost",
+    exit_code: -1,
+  });
 });

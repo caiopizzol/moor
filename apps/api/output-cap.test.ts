@@ -19,6 +19,13 @@ describe("TailBuffer", () => {
     expect(b.totalBytes).toBe(16);
   });
 
+  test("invalid UTF-8 stays within the cap once it is stored as text", () => {
+    const b = new TailBuffer(8);
+    b.appendBytes(new Uint8Array(20).fill(0xff));
+    expect(b.tail).toBe("\ufffd\ufffd");
+    expect(b.totalBytes).toBe(20);
+  });
+
   test("incoming chunk larger than cap is truncated to its own tail", () => {
     const b = new TailBuffer(4);
     b.appendBytes(enc.encode("1234567890"));

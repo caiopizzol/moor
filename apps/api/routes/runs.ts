@@ -5,9 +5,6 @@ import { errorResponse } from "../http";
 
 const PAGE_SIZE = 20;
 
-const IS_DEPLOY = "r.cron_id IS NULL AND r.stdout_total_bytes IS NOT NULL";
-const RUN_KIND = `CASE WHEN ${IS_DEPLOY} THEN 'deploy' ELSE 'cron' END AS kind`;
-
 type RunStatus = "running" | "success" | "failed";
 
 type RunRow = { started_at: string; finished_at: string | null; exit_code: number | null };
@@ -45,9 +42,9 @@ export async function handleRuns(
     const includeOutput = url.searchParams.get("include_output") !== "false";
 
     const selectList = includeOutput
-      ? `r.*, ${RUN_KIND}, c.name as cron_name, c.command as cron_command`
+      ? `r.*, c.name as cron_name, c.command as cron_command`
       : `r.id, r.project_id, r.cron_id, r.started_at, r.finished_at,
-         r.exit_code, r.duration_ms, ${RUN_KIND},
+         r.exit_code, r.duration_ms, r.kind,
          length(CAST(COALESCE(r.stdout, '') AS BLOB)) AS stdout_bytes,
          length(CAST(COALESCE(r.stderr, '') AS BLOB)) AS stderr_bytes,
          COALESCE(r.stdout_total_bytes, length(CAST(COALESCE(r.stdout, '') AS BLOB))) AS stdout_total_bytes,
@@ -82,9 +79,9 @@ export async function handleRuns(
     const projectId = Number(buildMatch[1]);
     const row = db
       .query<RunRow, import("bun:sqlite").SQLQueryBindings[]>(
-        `SELECT r.*, ${RUN_KIND}
+        `SELECT r.*
          FROM runs r
-         WHERE r.project_id = ? AND ${IS_DEPLOY}
+         WHERE r.project_id = ? AND r.kind = 'deploy'
          ORDER BY COALESCE(r.started_at_ms, 0) DESC, r.id DESC
          LIMIT 1`,
       )
@@ -99,7 +96,7 @@ export async function handleRuns(
     const id = Number(runMatch[1]);
     const row = db
       .query<RunRow, import("bun:sqlite").SQLQueryBindings[]>(
-        `SELECT r.*, ${RUN_KIND}, c.name as cron_name, c.command as cron_command
+        `SELECT r.*, c.name as cron_name, c.command as cron_command
          FROM runs r
          LEFT JOIN crons c ON c.id = r.cron_id
          WHERE r.id = ?`,
