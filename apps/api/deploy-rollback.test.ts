@@ -281,7 +281,7 @@ test("a failed route switch reapplies the original routes and release", async ()
 test("writes the new routes before the new release is recorded", async () => {
   let routes = "";
   const write = spyOn(Bun, "write").mockImplementation(async (_path, content) => {
-    routes = String(content);
+    if (typeof content === "string") routes = content;
     return routes.length;
   });
   const skipReload = process.env.MOOR_SKIP_CADDY_RELOAD;
