@@ -43,6 +43,9 @@ beforeEach(() => {
       createBody = JSON.parse(init.body);
     if (fail && path.startsWith(fail)) return new Response("failed " + fail, { status: 500 });
     if (path === "create?name=moor-app") return Response.json({ Id: "new" });
+    if (path.startsWith("old/rename")) oldName = "/" + url.searchParams.get("name");
+    if (path === "old/start") oldRunning = true;
+    if (path.startsWith("old/stop")) oldRunning = false;
     return new Response(null, { status: 204 });
   };
   const spy = spyOn(globalThis, "fetch").mockImplementation(
@@ -51,6 +54,9 @@ beforeEach(() => {
   restore = () => spy.mockRestore();
 });
 afterEach(() => restore());
+
+const newIsUnhealthy: DeployDeps["waitForStartup"] = async (_projectId, containerId) =>
+  containerId === "new" ? { ok: false, message: "unhealthy" } : { ok: true };
 
 function stored() {
   return db
@@ -101,7 +107,7 @@ test.each(["create?", "new/archive", "new/start", "unhealthy"])(
   async (failure) => {
     fail = failure;
     const stream = await redeploy({
-      waitForStartup: async () => ({ ok: false, message: "unhealthy" }),
+      waitForStartup: newIsUnhealthy,
     });
     expect(stream).toContain("event: error");
     expect(stream).toContain("rolled back");
@@ -110,8 +116,7 @@ test.each(["create?", "new/archive", "new/start", "unhealthy"])(
     expect(requests).not.toContain("old?force=true");
     expect(requests).not.toContain("moor-app?force=true");
     if (failure !== "create?") expect(requests).toContain("new?force=true");
-    expect(requests).toContain("old/rename?name=moor-app");
-    expect(requests).toContain("old/start");
+    expect([oldName, oldRunning]).toEqual(["/moor-app", true]);
     expect(stored()).toMatchObject({
       container_id: "old",
       status: "running",
@@ -153,6 +158,21 @@ test("retires the old container only after startup and routing succeed", async (
   });
   expect(db.query("SELECT value FROM env_vars").all()).toEqual([{ value: "new" }]);
   expect(db.query("SELECT host_port FROM port_mappings").all()).toEqual([{ host_port: 9090 }]);
+});
+
+test("promotion keeps a project edit made while the app was starting", async () => {
+  const stream = await redeploy({
+    waitForStartup: async () => {
+      db.query("UPDATE projects SET domain_port = 7000 WHERE id = 301").run();
+      return { ok: true };
+    },
+  });
+  expect(stream).toContain("event: done");
+  expect(stored()).toMatchObject({
+    container_id: "new",
+    domain: "new.example.com",
+    domain_port: 7000,
+  });
 });
 
 test("a failed route switch reapplies the original routes and release", async () => {
@@ -197,7 +217,7 @@ test("routes Caddy rejected are not applied again", async () => {
 test("reports a rollback failure without claiming the previous container is running", async () => {
   fail = "old/start";
   const stream = await redeploy({
-    waitForStartup: async () => ({ ok: false, message: "unhealthy" }),
+    waitForStartup: newIsUnhealthy,
     refreshLiveState: async () => {},
   });
   expect(stream).toContain("unhealthy");
@@ -260,7 +280,7 @@ test("a stop without a confirmed result starts the original container again", as
 
 test("keeps the failed container's last logs in the deployment output", async () => {
   const stream = await redeploy({
-    waitForStartup: async () => ({ ok: false, message: "unhealthy" }),
+    waitForStartup: newIsUnhealthy,
     getContainerLogs: async (id) => {
       requests.push("logs " + id);
       return { ok: true, logs: "missing DATABASE_URL", lastTimestamp: 0 };
@@ -290,10 +310,11 @@ function storedProject(): Project {
 function expectPreviousReleaseRestored() {
   expect(requests.filter((path) => path !== "old/json")).toEqual([
     "moor-app?force=true",
-    "old/rename?name=moor-app",
     "old/start",
+    "old/rename?name=moor-app",
     "route",
   ]);
+  expect([oldName, oldRunning]).toEqual(["/moor-app", true]);
   expect(stored()).toMatchObject({ status: "running", container_id: "old" });
 }
 
@@ -301,6 +322,34 @@ test("restores the previous release when Moor starts after an interrupted replac
   interruptReplacement();
   await recoverInterruptedReplacements(interruptedDeps);
   expectPreviousReleaseRestored();
+});
+
+test("startup recovery is retried after the previous release could not be started", async () => {
+  interruptReplacement();
+  fail = "old/start";
+  await recoverInterruptedReplacements(interruptedDeps);
+  fail = "";
+  requests.length = 0;
+  await recoverInterruptedReplacements(interruptedDeps);
+  expectPreviousReleaseRestored();
+});
+
+test("reports a previous release that does not stay up after a rollback", async () => {
+  const stream = await redeploy({
+    waitForStartup: async (_projectId, id) => ({ ok: false, message: id + " exited" }),
+  });
+  expect(stream).toContain("new exited. Rollback failed: The previous release did not stay up.");
+  expect(stored()).toMatchObject({ status: "error", container_id: "old" });
+});
+
+test("rollback does not run a job again that finished before it was stopped", async () => {
+  const stream = await redeploy({
+    stopContainer: async () => ({ wasRunning: false }),
+    waitForStartup: newIsUnhealthy,
+  });
+  expect(stream).toContain("rolled back");
+  expect(requests).not.toContain("old/start");
+  expect(stored()).toMatchObject({ status: "stopped", container_id: "old" });
 });
 
 test("startup recovery does not start a release that was stopped before the deployment", async () => {
@@ -350,11 +399,11 @@ test("starting a project restores the release an interrupted replacement kept", 
 test("a deploy after an interrupted replacement can still roll back", async () => {
   interruptReplacement();
   const stream = await redeploy({
-    waitForStartup: async () => ({ ok: false, message: "unhealthy" }),
+    waitForStartup: newIsUnhealthy,
   });
   expect(stream).toContain("rolled back");
   expect(requests).not.toContain("old?force=true");
-  expect(requests.slice(-3)).toEqual(["old/rename?name=moor-app", "old/start", "old/json"]);
+  expect([oldName, oldRunning]).toEqual(["/moor-app", true]);
   expect(stored()).toMatchObject({ status: "running", container_id: "old" });
 });
 

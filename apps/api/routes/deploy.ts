@@ -227,10 +227,22 @@ export async function handleDeploy(
       key.trim(),
       value,
     ]);
+    const readSettings = () =>
+      db
+        .query<Record<string, unknown>, [number]>("SELECT * FROM projects WHERE id = ?")
+        .get(projectId);
+    const settingsBefore = readSettings();
     const configure = () => {
-      if (stage && Object.keys(updateBody).length > 0) {
-        const response = saveProjectUpdate(projectId, updateBody);
-        if (!response.ok) return { step: "update", response };
+      if (stage) {
+        const settings = readSettings();
+        const unedited = { ...updateBody };
+        for (const key of Object.keys(unedited)) {
+          if (settings?.[key] !== settingsBefore?.[key]) Reflect.deleteProperty(unedited, key);
+        }
+        if (Object.keys(unedited).length > 0) {
+          const response = saveProjectUpdate(projectId, unedited);
+          if (!response.ok) return { step: "update", response };
+        }
       }
       for (const volume of newVolumes.values()) {
         const response = addProjectVolume({ id: projectId, name: projectName }, volume);

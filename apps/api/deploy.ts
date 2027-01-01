@@ -369,9 +369,9 @@ async function restoreInterruptedReplacement(
   writeWarn(`[run] restoring ${project.name} after an interrupted replacement`);
   const name = `moor-${project.name}`;
   await deps.removeContainer(name);
-  await deps.renameContainer(containerId, name);
   const wasRunning = running || project.status === "running";
   if (wasRunning && !running) await deps.startContainer(containerId);
+  await deps.renameContainer(containerId, name);
   await deps.refreshLiveState(project.id, containerId);
   try {
     await deps.syncCaddyRoutes();
@@ -434,6 +434,7 @@ async function replaceDeployment(
   const name = `moor-${project.name}`;
   let renamed = false;
   let stopped = false;
+  let restart = previous?.running ?? false;
   let routing = false;
   let candidate: string | undefined;
   try {
@@ -451,7 +452,7 @@ async function replaceDeployment(
       renamed = true;
       if (previous.running) {
         stopped = true;
-        await deps.stopContainer(previous.id);
+        restart = (await deps.stopContainer(previous.id)).wasRunning;
       }
     }
 
@@ -512,12 +513,23 @@ async function replaceDeployment(
     const failedCandidate = candidate;
     if (failedCandidate) await recover(() => deps.removeContainer(failedCandidate));
     if (previous && renamed) await recover(() => deps.renameContainer(previous.id, name));
-    if (previous?.running && stopped) await recover(() => deps.startContainer(previous.id));
+    let restarted = false;
+    if (previous && stopped && restart)
+      await recover(async () => {
+        await deps.startContainer(previous.id);
+        restarted = true;
+      });
     if (routing && !(error instanceof CaddyRejectedRoutesError))
       await recover(() => deps.syncCaddyRoutes());
+    if (previous && restarted)
+      await recover(async () => {
+        const restored = await deps.waitForStartup(project.id, previous.id);
+        if (!restored.ok)
+          throw new Error("The previous release did not stay up. " + restored.message);
+      });
     deps.setProjectRecordedStatus(
       project.id,
-      failures.length || !previous ? "error" : previous.running ? "running" : "stopped",
+      failures.length || !previous ? "error" : restart ? "running" : "stopped",
       project.container_id,
     );
     if (previous && stopped) await recover(() => deps.refreshLiveState(project.id, previous.id));
