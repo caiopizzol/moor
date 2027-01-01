@@ -459,6 +459,20 @@ describe("#80 PR #4 applyUpdate — concurrency + race", () => {
     expect(listAudit().map((row) => row.state)).toEqual(["in_progress", "crashed"]);
   });
 
+  test("a slow launch still owns the audit before the respawner exists", async () => {
+    const { deps } = makeDeps({
+      resolveDataDir: () => import.meta.dir,
+      inspectRespawner: async () => ({ ok: false, kind: "missing" }),
+      launchRespawner: async () => {
+        db.query("UPDATE update_audit SET started_at_ms = 1").run();
+        const retry = await applyUpdate({}, deps);
+        expect(retry).toEqual({ ok: false, error: { code: "already_in_progress" } });
+      },
+    });
+    expect((await applyUpdate({}, deps)).ok).toBe(true);
+    expect(listAudit().map((row) => row.state)).toEqual(["in_progress"]);
+  });
+
   test("hasInProgressAudit blocks a second apply", async () => {
     const { deps } = makeDeps();
     const r1 = await applyUpdate({}, deps);

@@ -101,6 +101,8 @@ export function listAudit(limit = 20): UpdateAuditRow[] {
     .all(limit);
 }
 
+export const pendingLaunches = new Set<number>();
+
 export async function sweepStaleInProgress(
   isAbandoned: (auditId: number) => Promise<boolean>,
   nowMs: number = Date.now(),
@@ -113,7 +115,7 @@ export async function sweepStaleInProgress(
     .all(cutoff);
   const swept: number[] = [];
   for (const { id } of rows) {
-    if (!(await isAbandoned(id))) continue;
+    if (pendingLaunches.has(id) || !(await isAbandoned(id))) continue;
     if (
       finalizeAudit(id, "crashed", {
         error_log:

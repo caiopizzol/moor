@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DiscoveryResult, MountRecord } from "./compose-context";
+import type { ComposeContext, DiscoveryResult, MountRecord } from "./compose-context";
 import { discoverComposeContext } from "./compose-context";
 import { DEFAULT_KEEP_BACKUPS, defaultBackupDir, runBackup } from "./db-backup";
 import { SOCKET as SOCKET_PATH } from "./docker";
@@ -12,6 +12,7 @@ import {
   finalizeAudit,
   hasInProgressAudit,
   insertAuditInProgress,
+  pendingLaunches,
   setBackupPath,
 } from "./update-audit";
 import {
@@ -197,7 +198,7 @@ export async function applyUpdate(
   if (!ctx.ok) {
     return { ok: false, error: { code: "context_failed", reason: ctx.error.message } };
   }
-  const { labels, data_mount, default_network } = ctx.context;
+  const { labels } = ctx.context;
 
   if (!isValidServiceName(labels.service)) {
     return {
@@ -231,6 +232,21 @@ export async function applyUpdate(
     prev_image_id: current.image_id,
   });
 
+  pendingLaunches.add(auditId);
+  try {
+    return await launchUpdate(deps, auditId, targetDigest, current.image_id, ctx.context);
+  } finally {
+    pendingLaunches.delete(auditId);
+  }
+}
+
+async function launchUpdate(
+  deps: ApplyDeps,
+  auditId: number,
+  targetDigest: string,
+  prevImageId: string,
+  { labels, data_mount, default_network }: ComposeContext,
+): Promise<ApplyResult> {
   enableDrain({ reason: DRAIN_REASON(auditId), ttl_minutes: DRAIN_TTL_MIN });
 
   const failAndReturn = (error: ApplyError, errorLog: string): ApplyResult => {
@@ -278,7 +294,7 @@ export async function applyUpdate(
     const contextJson = buildUpdateContextJson({
       audit_id: auditId,
       target_digest: targetDigest,
-      prev_image_id: current.image_id,
+      prev_image_id: prevImageId,
       service: labels.service,
       working_dir: labels.working_dir,
       config_files: labels.config_files,
