@@ -4,6 +4,7 @@ import type {
   UpdateProjectRequest,
 } from "../../../packages/contract/src/index";
 import { CaddyRejectedRoutesError, changeCaddyRoutes, syncCaddyRoutes } from "../caddy";
+import type { ApplyRoutes } from "../caddy";
 import { parseStringArray, serializeStringArray, validateStringArray } from "../container-config";
 import db from "../db";
 import { withProjectLifecycleLock, withProjectLifecycleLocks } from "../deploy";
@@ -323,7 +324,7 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
 
 async function insertProject(
   body: Partial<CreateProjectRequest>,
-  applyRoutes: () => Promise<void>,
+  applyRoutes: ApplyRoutes,
 ): Promise<Response> {
   const {
     name,
@@ -398,7 +399,7 @@ async function insertProject(
   if (!result) return errorResponse("Unable to create project", 500);
 
   if (domain) {
-    const failed = await applyCaddySync("Project", applyRoutes, {
+    const failed = await applyCaddySync("Project", () => applyRoutes(Number(result.id)), {
       undo: () => db.query("DELETE FROM projects WHERE id = ?").run(Number(result.id)),
       outcome: "The project was not created.",
     });
@@ -419,7 +420,7 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
 async function saveProject(
   id: number,
   body: UpdateProjectRequest,
-  applyRoutes: () => Promise<void>,
+  applyRoutes: ApplyRoutes,
 ): Promise<Response> {
   const fields: string[] = [];
   const values: (string | number | null)[] = [];
@@ -580,7 +581,7 @@ async function saveProject(
         .run(previous?.domain ?? null, previous?.domain_port ?? null, id);
     const failed = await applyCaddySync(
       "Project",
-      applyRoutes,
+      () => applyRoutes(id),
       row.domain ? { undo, outcome: "The domain and its port were not changed." } : undefined,
     );
     if (failed) return failed;

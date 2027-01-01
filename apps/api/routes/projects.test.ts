@@ -183,6 +183,7 @@ describe("project domains", () => {
   const originalRoutes = existsSync(routesPath) ? readFileSync(routesPath, "utf8") : null;
   const ownedByCaddyfile = "moor.example.com";
   let restoreFetch: () => void = () => {};
+  let adminReachable = true;
 
   function routes(): string {
     return readFileSync(routesPath, "utf8");
@@ -191,18 +192,23 @@ describe("project domains", () => {
   beforeEach(() => {
     process.env.HOSTNAME = "moor-test";
     db.query("DELETE FROM projects").run();
-    let reloadExit = 0;
-    const docker = async (input: string | URL | Request) => {
+    adminReachable = true;
+    const exits = { validate: 0, reload: 0 };
+    const docker = async (input: string | URL | Request, init?: RequestInit) => {
       const { pathname } = new URL(input instanceof Request ? input.url : input);
       if (pathname.endsWith("/containers/moor-test/json"))
         return Response.json({ Config: { Labels: { "com.docker.compose.project": "moor" } } });
       if (pathname.endsWith("/containers/json")) return Response.json([{ Id: "caddy" }]);
-      if (pathname.endsWith("/exec")) return Response.json({ Id: "reload" });
-      if (pathname.endsWith("/start")) {
-        reloadExit = routes().includes(ownedByCaddyfile) ? 1 : 0;
-        return new Response();
+      if (pathname.endsWith("/exec")) {
+        const command = /caddy (validate|reload)/.exec(JSON.stringify(init?.body))?.[1];
+        return Response.json({ Id: command ?? "cleanup" });
       }
-      return Response.json({ Running: false, ExitCode: reloadExit });
+      const rejected = routes().includes(ownedByCaddyfile);
+      if (pathname.endsWith("/validate/start")) exits.validate = rejected ? 1 : 0;
+      if (pathname.endsWith("/reload/start")) exits.reload = rejected || !adminReachable ? 1 : 0;
+      if (pathname.endsWith("/start")) return new Response();
+      const ExitCode = pathname.includes("/validate/") ? exits.validate : exits.reload;
+      return Response.json({ Running: false, ExitCode });
     };
     const spy = spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(docker, { preconnect: () => {} }),
@@ -297,6 +303,39 @@ describe("project domains", () => {
     ]);
 
     expect((await create("fourth", "fourth.example.com")).status).toBe(201);
+  });
+
+  test("a conflicting domain is refused even before its port is known", async () => {
+    const waiting = { docker_image: "nginx", domain: "waiting.example.com" };
+    const accepted = await call("POST", "/api/projects", { name: "waiting", ...waiting });
+    const { id } = IdBody.parse(await accepted.json());
+    expect(routes()).not.toContain(waiting.domain);
+
+    const created = await call("POST", "/api/projects", {
+      name: "conflict",
+      docker_image: "nginx",
+      domain: ownedByCaddyfile,
+    });
+    const updated = await call("PUT", `/api/projects/${id}`, { domain: ownedByCaddyfile });
+    expect([created.status, updated.status]).toEqual([500, 500]);
+
+    db.query(
+      "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) SELECT id, 8181, 80, 'tcp' FROM projects",
+    ).run();
+    expect((await create("next", "next.example.com")).status).toBe(201);
+    expect(routes()).toContain(waiting.domain);
+    expect(routes()).toContain("next.example.com");
+  });
+
+  test("a valid domain stays saved when Caddy cannot reload", async () => {
+    adminReachable = false;
+
+    const response = await create("app", "app.example.com");
+
+    expect(response.status).toBe(500);
+    expect(await errorMessage(response)).toContain("Manual recovery");
+    expect(savedDomains()).toEqual([{ name: "app", domain: "app.example.com", domain_port: 80 }]);
+    expect(routes()).toContain("app.example.com");
   });
 
   test.each(["before", "after"])("a save made just %s a rejected one is kept", async (order) => {
