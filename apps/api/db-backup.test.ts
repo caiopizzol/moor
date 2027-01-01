@@ -287,3 +287,47 @@ test("offline restore validates first and rebuilds managed routes without replac
   expect(readFileSync(routes, "utf8")).toContain("old.example.com");
   expect(readFileSync(config, "utf8")).toContain("import /app/data/moor-routes");
 });
+
+test("a restore killed right after the swap leaves the snapshot, not the previous database", () => {
+  const dir = mkdtempSync(join(testRoot, "killed-restore-"));
+  const live = join(dir, "moor.db");
+  const snapshot = runBackup({ dir });
+  const previous = new Database(join(dir, "previous.db"), { create: true });
+  previous.exec("PRAGMA journal_mode = WAL");
+  previous.exec("CREATE TABLE previous_only (id INTEGER)");
+  copyFileSync(join(dir, "previous.db"), live);
+  copyFileSync(join(dir, "previous.db-wal"), `${live}-wal`);
+  previous.close();
+  const preload = join(dir, "kill-after-rename.ts");
+  writeFileSync(
+    preload,
+    `import { mock } from "bun:test";
+     const fs = { ...(await import("node:fs")) };
+     mock.module("node:fs", () => ({
+       ...fs,
+       renameSync: (from: string, to: string) => {
+         fs.renameSync(from, to);
+         process.kill(process.pid, "SIGKILL");
+       },
+     }));`,
+  );
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      "--preload",
+      preload,
+      join(import.meta.dir, "restore.ts"),
+      basename(snapshot.path),
+    ],
+    { env: { ...process.env, MOOR_DB_PATH: live } },
+  );
+  expect(child.signalCode).toBe("SIGKILL");
+  const restored = new Database(live);
+  const tables = restored
+    .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all()
+    .map((row) => row.name);
+  restored.close();
+  expect(tables).toContain("projects");
+  expect(tables).not.toContain("previous_only");
+});

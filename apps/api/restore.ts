@@ -26,9 +26,9 @@ if (!name) {
     } finally {
       db.close();
     }
-    renameSync(staged, live);
     rmSync(`${live}-wal`, { force: true });
     rmSync(`${live}-shm`, { force: true });
+    renameSync(staged, live);
     renameSync(join(staging, "moor-routes"), join(dir, "moor-routes"));
     await ensureRoutesFile(dir);
     writeLog(await Bun.file(join(dir, "moor-routes")).text());
