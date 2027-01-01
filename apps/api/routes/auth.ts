@@ -9,12 +9,9 @@ import {
   validateSession,
   verifyPassword,
 } from "../auth";
+import { identifyLoginClient, startLoginAttempt } from "../login-limit";
 
-const loginAttempts = { count: 0, lastAttempt: 0, lockedUntil: 0 };
-const MAX_ATTEMPTS = 5;
-const LOCKOUT_MS = 30_000;
-
-export async function handleAuth(req: Request, url: URL): Promise<Response | null> {
+export async function handleAuth(req: Request, url: URL, peer: string): Promise<Response | null> {
   if (!url.pathname.startsWith("/api/auth")) return null;
 
   if (url.pathname === "/api/auth/status" && req.method === "GET") {
@@ -28,14 +25,6 @@ export async function handleAuth(req: Request, url: URL): Promise<Response | nul
     if (!isSetupComplete()) {
       return Response.json({ error: "Admin password not configured" }, { status: 503 });
     }
-    const now = Date.now();
-    if (now < loginAttempts.lockedUntil) {
-      const retryAfter = Math.ceil((loginAttempts.lockedUntil - now) / 1000);
-      return Response.json(
-        { error: `Too many attempts. Try again in ${retryAfter}s` },
-        { status: 429, headers: { "Retry-After": String(retryAfter) } },
-      );
-    }
     const body: unknown = await req.json().catch(() => null);
     if (
       !body ||
@@ -46,18 +35,17 @@ export async function handleAuth(req: Request, url: URL): Promise<Response | nul
     ) {
       return Response.json({ error: "Password required" }, { status: 400 });
     }
-    const valid = await verifyPassword(body.password);
-    if (!valid) {
-      loginAttempts.count++;
-      loginAttempts.lastAttempt = now;
-      if (loginAttempts.count >= MAX_ATTEMPTS) {
-        loginAttempts.lockedUntil = now + LOCKOUT_MS;
-        loginAttempts.count = 0;
-      }
-      return Response.json({ error: "Invalid password" }, { status: 401 });
+    const attempt = startLoginAttempt(await identifyLoginClient(req, peer));
+    if (!attempt.allowed) {
+      const { retryAfterSeconds } = attempt;
+      return Response.json(
+        { error: `Too many attempts. Try again in ${retryAfterSeconds}s` },
+        { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
+      );
     }
-    loginAttempts.count = 0;
-    loginAttempts.lockedUntil = 0;
+    const valid = await verifyPassword(body.password);
+    if (!valid) return Response.json({ error: "Invalid password" }, { status: 401 });
+    attempt.succeeded();
     const token = createSession(cliLogin ? 30 * 24 : undefined);
     if (cliLogin) return Response.json({ token }, { headers: { "Cache-Control": "no-store" } });
     return new Response(JSON.stringify({ ok: true }), {

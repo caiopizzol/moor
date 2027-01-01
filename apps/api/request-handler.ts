@@ -29,6 +29,10 @@ import { handleVolumes } from "./routes/volumes";
 import { upgradeTerminal } from "./terminal";
 import type { UpgradeServer } from "./terminal";
 
+type HttpServer = UpgradeServer & {
+  requestIP?: (req: Request) => { address: string } | null;
+};
+
 const clientDist = join(import.meta.dir, "..", "web", "dist");
 
 type ApiRoute = (req: Request, url: URL) => Promise<Response | null>;
@@ -72,7 +76,7 @@ function isWriteFromAnotherSite(req: Request): boolean {
 
 export async function handleRequest(
   req: Request,
-  server: UpgradeServer,
+  server: HttpServer,
 ): Promise<Response | undefined> {
   const url = new URL(req.url);
 
@@ -93,7 +97,7 @@ export async function handleRequest(
       return errorResponse("Request came from another site", 403);
     }
     try {
-      const authRes = await handleAuth(req, url);
+      const authRes = await handleAuth(req, url, server.requestIP?.(req)?.address ?? "unknown");
       if (authRes) return authRes;
 
       const sessionToken = getSessionFromCookie(req);
