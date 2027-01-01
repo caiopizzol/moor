@@ -9,6 +9,7 @@ import type { Project } from "../deploy";
 const { default: db, requireRow } = await import("../db");
 const { acquireProjectNameLifecycleLock, startProject, withProjectLifecycleLock } =
   await import("../deploy");
+const { changeCaddyRoutes } = await import("../caddy");
 const { handleProjects } = await import("./projects");
 
 const CREDENTIALED = "https://x-access-token:TOKEN_AAAA@github.com/owner/repo";
@@ -305,6 +306,33 @@ describe("project domains", () => {
     ]);
 
     expect((await create("fourth", "fourth.example.com")).status).toBe(201);
+  });
+
+  test("renaming a project that has a domain moves its route", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+
+    expect((await call("PUT", `/api/projects/${id}`, { name: "beta" })).status).toBe(200);
+
+    expect(routes()).toContain("moor-beta:80");
+    expect(routes()).not.toContain("moor-alpha");
+  });
+
+  test("an edit that kept the old name does not undo a rename made while it waited", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+    const queue = Promise.withResolvers<void>();
+    const busy = changeCaddyRoutes(() => queue.promise);
+    const edit = call("PUT", `/api/projects/${id}`, { name: "alpha", domain_port: 9000 });
+    await Bun.sleep(5);
+    const rename = call("PUT", `/api/projects/${id}`, { name: "beta" });
+    await Bun.sleep(5);
+    queue.resolve();
+    await busy;
+
+    expect([(await edit).status, (await rename).status]).toEqual([200, 200]);
+    expect(savedDomains()).toEqual([
+      { name: "beta", domain: "alpha.example.com", domain_port: 9000 },
+    ]);
+    expect(routes()).toContain("moor-beta:9000");
   });
 
   test("a conflicting domain is refused even before its port is known", async () => {

@@ -142,9 +142,9 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
       )
       .get(id);
     const renaming = current !== null && body.name !== undefined && body.name !== current.name;
-    return renaming
-      ? withProjectLifecycleLocks(current, () => updateProject(id, body))
-      : updateProject(id, body);
+    if (renaming) return withProjectLifecycleLocks(current, () => updateProject(id, body));
+    const { name: _unchanged, ...edit } = body;
+    return updateProject(id, Object.keys(edit).length > 0 ? edit : body);
   }
 
   if (req.method === "DELETE" && id) {
@@ -587,7 +587,8 @@ async function saveProject(
 
   if (!row) return errorResponse("Not found", 404);
 
-  if ("domain" in body || "domain_port" in body) {
+  const editsDomain = "domain" in body || "domain_port" in body;
+  if (editsDomain || ("name" in body && row.domain)) {
     const undo = () =>
       db
         .query("UPDATE projects SET domain = ?, domain_port = ? WHERE id = ?")
@@ -595,7 +596,9 @@ async function saveProject(
     const failed = await applyCaddySync(
       "Project",
       () => applyRoutes(id),
-      row.domain ? { undo, outcome: "The domain and its port were not changed." } : undefined,
+      editsDomain && row.domain
+        ? { undo, outcome: "The domain and its port were not changed." }
+        : undefined,
     );
     if (failed) return failed;
   }
