@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,15 +29,20 @@ beforeEach(() => {
   stub("curl", 'while [ "$1" != "-o" ]; do shift; done; echo "services: {}" > "$2"');
   stub("docker", "exit 0");
   stub("id", "echo 1000");
+  stub("uname", "echo x86_64");
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function install(args: string[] = [], env: Record<string, string> = {}): string {
-  const result = Bun.spawnSync(["sh", installer, ...args], {
+function runInstaller(args: string[] = [], env: Record<string, string> = {}) {
+  return Bun.spawnSync(["sh", installer, ...args], {
     cwd: target,
     env: { PATH: `${join(root, "bin")}:/usr/bin:/bin`, ...env },
   });
+}
+
+function install(args: string[] = [], env: Record<string, string> = {}): string {
+  const result = runInstaller(args, env);
   expect(result.exitCode).toBe(0);
   return result.stdout.toString();
 }
@@ -76,4 +89,24 @@ test("an install run with sudo hands its files back and keeps using sudo", async
   expect(output).toContain("Run: sudo docker compose up -d");
   expect(await Bun.file(log).text()).toBe("-h 1001:1002 .env docker-compose.yml\n");
   expect(envFileMode()).toBe(0o600);
+});
+
+test.each([
+  ["Docker's", 'if [ "$1" = info ]; then echo aarch64; fi', "x86_64"],
+  ["the machine's, when Docker cannot be reached", '[ "$1" != info ]', "aarch64"],
+])("an ARM server is refused before any file is written: %s", (_source, docker, machine) => {
+  stub("docker", docker);
+  stub("uname", `echo ${machine}`);
+
+  const result = runInstaller();
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("this one is aarch64");
+  expect(readdirSync(target)).toEqual([]);
+});
+
+test("an x86-64 Docker server is accepted from an ARM machine", () => {
+  stub("docker", 'if [ "$1" = info ]; then echo x86_64; fi');
+  stub("uname", "echo arm64");
+  expect(install()).toContain("Run: docker compose up -d");
 });
