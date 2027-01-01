@@ -26,8 +26,8 @@ Moor's images are built for x86-64 (AMD64) Linux servers; ARM isn't supported ye
 
 ```bash
 mkdir -p moor && cd moor
-curl -fsSL https://moor.sh/install | sh -s -- --with-api-key
-sudo docker compose up -d
+curl -fsSL https://moor.sh/install | sh -s -- --with-api-key &&
+  sudo docker compose up -d
 ```
 
 Drop `sudo` if your user can already run Docker. The installer creates `docker-compose.yml` and `.env` in the current directory. It saves a random admin password and an API key for agents in `.env`, readable only by you, and prints both.
