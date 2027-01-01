@@ -126,8 +126,8 @@ export async function ensureRoutesFile(dir = DATA_DIR): Promise<void> {
   const configPath = resolve(dir, "Caddyfile");
   const routesFile = Bun.file(routesPath);
   if (!(await routesFile.exists())) {
-    await Bun.write(routesPath, "# No domain routes configured\n");
-    writeLog("[caddy] created empty moor-routes file");
+    await writeCaddyRoutes(dir);
+    writeLog("[caddy] rebuilt the missing moor-routes file");
   }
 
   const caddyFile = Bun.file(configPath);

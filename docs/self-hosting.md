@@ -99,14 +99,14 @@ moor server backup
 docker compose pull moor && docker compose up -d --no-deps --wait moor
 ```
 
-Moor keeps seven verified database backups in `/app/data` on `moor-data`. Back up project volumes and your custom `Caddyfile` separately. To restore, stop both services and substitute a listed filename below. The restore command checks the snapshot, replaces the database and rebuilds managed routes. Stop on any error. Check the printed domains and upstreams before restarting, then visit each domain to verify the destination.
+Moor keeps seven verified database backups in `/app/data` on `moor-data`. Back up project volumes and your custom `Caddyfile` separately. To restore, stop both services and substitute a listed filename below. The restore command checks the snapshot, replaces the database and rebuilds managed routes. Run the commands one at a time and stop on any error. Check the printed domains and upstreams before restarting, then visit each domain to verify the destination.
 
 ```bash
 docker compose stop caddy moor
 docker compose run --rm --no-deps moor bun apps/api/restore.ts
 docker compose run --rm --no-deps moor bun apps/api/restore.ts moor.db.backup-1700000000000
-docker compose run --rm --no-deps caddy caddy validate --config /app/data/Caddyfile --adapter caddyfile &&
-  docker compose up -d --wait
+docker compose run --rm --no-deps caddy caddy validate --config /app/data/Caddyfile --adapter caddyfile
+docker compose up -d --wait
 ```
 
 ## Optional settings

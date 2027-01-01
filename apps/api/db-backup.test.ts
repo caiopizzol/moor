@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import {
   copyFileSync,
+  existsSync,
   readdirSync,
   readFileSync,
   mkdtempSync,
@@ -31,6 +32,7 @@ const {
   runBackup,
   runScheduledBackup,
 } = await import("./db-backup");
+const { ensureRoutesFile } = await import("./caddy");
 
 afterAll(() => {
   rmSync(testRoot, { recursive: true, force: true });
@@ -288,17 +290,18 @@ test("offline restore validates first and rebuilds managed routes without replac
   expect(readFileSync(config, "utf8")).toContain("import /app/data/moor-routes");
 });
 
-test("a restore killed right after the swap leaves the snapshot, not the previous database", () => {
-  const dir = mkdtempSync(join(testRoot, "killed-restore-"));
+function tablesAfterKilledRestore(moment: "before" | "after"): string[] {
+  const dir = mkdtempSync(join(testRoot, `killed-${moment}-`));
   const live = join(dir, "moor.db");
   const snapshot = runBackup({ dir });
+  writeFileSync(join(dir, "moor-routes"), "stale.example.com");
   const previous = new Database(join(dir, "previous.db"), { create: true });
   previous.exec("PRAGMA journal_mode = WAL");
   previous.exec("CREATE TABLE previous_only (id INTEGER)");
   copyFileSync(join(dir, "previous.db"), live);
   copyFileSync(join(dir, "previous.db-wal"), `${live}-wal`);
   previous.close();
-  const preload = join(dir, "kill-after-rename.ts");
+  const preload = join(dir, "kill-at-rename.ts");
   writeFileSync(
     preload,
     `import { mock } from "bun:test";
@@ -306,7 +309,7 @@ test("a restore killed right after the swap leaves the snapshot, not the previou
      mock.module("node:fs", () => ({
        ...fs,
        renameSync: (from: string, to: string) => {
-         fs.renameSync(from, to);
+         if (${moment === "after"}) fs.renameSync(from, to);
          process.kill(process.pid, "SIGKILL");
        },
      }));`,
@@ -322,12 +325,46 @@ test("a restore killed right after the swap leaves the snapshot, not the previou
     { env: { ...process.env, MOOR_DB_PATH: live } },
   );
   expect(child.signalCode).toBe("SIGKILL");
-  const restored = new Database(live);
-  const tables = restored
+  expect(existsSync(join(dir, "moor-routes"))).toBe(false);
+  const database = new Database(live);
+  const tables = database
     .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
     .all()
     .map((row) => row.name);
-  restored.close();
+  database.close();
+  return tables;
+}
+
+test("a restore killed right after the swap leaves the snapshot, not the previous database", () => {
+  const tables = tablesAfterKilledRestore("after");
   expect(tables).toContain("projects");
   expect(tables).not.toContain("previous_only");
+});
+
+test("a restore killed right before the swap keeps the previous database's latest writes", () => {
+  expect(tablesAfterKilledRestore("before")).toEqual(["previous_only"]);
+});
+
+test("startup rebuilds missing routes from the database", async () => {
+  const dir = mkdtempSync(join(testRoot, "routes-"));
+  db.query(
+    "INSERT INTO projects(name,domain,domain_port) VALUES ('rebuilt-app','rebuilt.example.com',8080)",
+  ).run();
+  await ensureRoutesFile(dir);
+  expect(readFileSync(join(dir, "moor-routes"), "utf8")).toContain("rebuilt.example.com");
+});
+
+test("a damaged backup is checked once, not on every status request", () => {
+  const dir = mkdtempSync(join(testRoot, "damaged-"));
+  writeFileSync(join(dir, backupFilename(1)), "not a database".repeat(1000));
+  const opened = spyOn(Database.prototype, "query");
+  try {
+    expect(getLatestBackupInfo(dir).location).toBeNull();
+    const checks = opened.mock.calls.length;
+    expect(checks).toBeGreaterThan(0);
+    expect(getLatestBackupInfo(dir).location).toBeNull();
+    expect(opened.mock.calls.length).toBe(checks);
+  } finally {
+    opened.mockRestore();
+  }
 });

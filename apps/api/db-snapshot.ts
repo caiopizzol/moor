@@ -26,7 +26,7 @@ export function validateSnapshot(path: string): void {
 
 export type BackupEntry = { path: string; mtimeMs: number; sizeBytes: number };
 
-const verified = new Map<string, string>();
+const checked = new Map<string, { signature: string; valid: boolean }>();
 
 export function listBackups(dir: string): BackupEntry[] {
   return backupCandidates(dir).filter(isVerified);
@@ -60,13 +60,15 @@ function backupCandidates(dir: string): Candidate[] {
 }
 
 function isVerified({ path, signature }: Candidate): boolean {
-  if (verified.get(path) === signature) return true;
+  const known = checked.get(path);
+  if (known?.signature === signature) return known.valid;
+  let valid = true;
   try {
     validateSnapshot(path);
   } catch {
-    return false;
+    valid = false;
   }
-  if (verified.size >= 64) verified.clear();
-  verified.set(path, signature);
-  return true;
+  if (checked.size >= 64) checked.clear();
+  checked.set(path, { signature, valid });
+  return valid;
 }
