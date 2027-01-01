@@ -1,6 +1,9 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const { default: db } = await import("./db");
 const { disableDrain, getDrainState } = await import("./drain");
@@ -445,12 +448,14 @@ describe("#80 PR #4 applyUpdate — discovery + image-inspect refusals", () => {
 });
 
 describe("#80 PR #4 applyUpdate — concurrency + race", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "moor-update-apply-"));
   beforeEach(reset);
   afterEach(reset);
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
 
   test("a retry can recover a stale markerless audit before the next poll", async () => {
     const { deps } = makeDeps({
-      resolveDataDir: () => import.meta.dir,
+      resolveDataDir: () => dataDir,
       inspectRespawner: async () => ({ ok: false, kind: "missing" }),
     });
     expect((await applyUpdate({}, deps)).ok).toBe(true);
@@ -461,7 +466,7 @@ describe("#80 PR #4 applyUpdate — concurrency + race", () => {
 
   test("a slow launch still owns the audit before the respawner exists", async () => {
     const { deps } = makeDeps({
-      resolveDataDir: () => import.meta.dir,
+      resolveDataDir: () => dataDir,
       inspectRespawner: async () => ({ ok: false, kind: "missing" }),
       launchRespawner: async () => {
         db.query("UPDATE update_audit SET started_at_ms = 1").run();
@@ -474,7 +479,7 @@ describe("#80 PR #4 applyUpdate — concurrency + race", () => {
   });
 
   test("hasInProgressAudit blocks a second apply", async () => {
-    const { deps } = makeDeps();
+    const { deps } = makeDeps({ resolveDataDir: () => dataDir });
     const r1 = await applyUpdate({}, deps);
     expect(r1.ok).toBe(true);
 

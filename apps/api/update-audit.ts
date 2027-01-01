@@ -105,9 +105,8 @@ export const pendingLaunches = new Set<number>();
 
 export async function sweepStaleInProgress(
   isAbandoned: (auditId: number) => Promise<boolean>,
-  nowMs: number = Date.now(),
 ): Promise<number[]> {
-  const cutoff = nowMs - STALE_IN_PROGRESS_MS;
+  const cutoff = Date.now() - STALE_IN_PROGRESS_MS;
   const rows = db
     .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
       "SELECT id FROM update_audit WHERE state = 'in_progress' AND started_at_ms < ?",
