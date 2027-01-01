@@ -174,9 +174,9 @@ function makeDefaultDeps(): DeployDeps {
     getProjectLifecycleState: (project) =>
       db
         .query<ProjectLifecycleState, import("bun:sqlite").SQLQueryBindings[]>(
-          "SELECT image_tag, container_id FROM projects WHERE id = ?",
+          "SELECT image_tag, container_id FROM projects WHERE id = ? AND name = ?",
         )
-        .get(project.id),
+        .get(project.id, project.name),
     syncCaddyRoutes,
     updateProjectImageTag: (projectId, imageTag) => {
       db.query("UPDATE projects SET image_tag = ? WHERE id = ?").run(imageTag, projectId);

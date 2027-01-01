@@ -1,6 +1,7 @@
 process.env.MOOR_DB_PATH = ":memory:";
 process.env.HOSTNAME = "";
 
+import { BinaryWriter, WireType } from "@bufbuild/protobuf/wire";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ResolvedFile } from "./container-config";
 import type { DockerFetch } from "./docker";
@@ -104,6 +105,8 @@ beforeEach(() => {
   db.query("DELETE FROM registry_credentials").run();
 });
 
+const openFakeSession = async () => ({ id: "test-session", close: () => {} });
+
 describe("buildImageStreaming", () => {
   test("parses chunked JSON frames, omits progress frames, and sends build params", async () => {
     const calls: DockerCall[] = [];
@@ -127,6 +130,7 @@ describe("buildImageStreaming", () => {
       true,
       undefined,
       fetchImpl,
+      openFakeSession,
     );
 
     expect(lines).toEqual([
@@ -140,12 +144,89 @@ describe("buildImageStreaming", () => {
     if (!buildCall) throw new Error("expected a build call");
     const url = new URL(`http://localhost${buildCall.path}`);
     expect(url.pathname).toBe("/v1.44/build");
+    expect(url.searchParams.get("version")).toBe("2");
+    expect(url.searchParams.get("session")).toBe("test-session");
+    expect(url.searchParams.get("buildargs")).toBe('{"BUILDKIT_CONTEXT_KEEP_GIT_DIR":"1"}');
     expect(url.searchParams.get("remote")).toBe("https://github.com/acme/app.git#main");
     expect(url.searchParams.get("dockerfile")).toBe("Dockerfile.prod");
     expect(url.searchParams.get("t")).toBe("moor/app:latest");
     expect(url.searchParams.get("nocache")).toBe("true");
     expect(buildCall.method).toBe("POST");
     expect(buildCall.timeout).toBe(1_800_000);
+  });
+
+  test("streams BuildKit steps and output without printing the private clone URL", async () => {
+    const clone = "https://user:secret@github.com/acme/private";
+    const signal = new AbortController().signal;
+    const lines: string[] = [];
+    const waiting = new BinaryWriter()
+      .tag(3, WireType.LengthDelimited)
+      .string("waiting step")
+      .finish();
+    const vertex = new BinaryWriter()
+      .tag(3, WireType.LengthDelimited)
+      .string("load " + clone)
+      .tag(5, WireType.LengthDelimited)
+      .bytes(new Uint8Array())
+      .finish();
+    const log = new BinaryWriter()
+      .tag(3, WireType.Varint)
+      .uint32(1)
+      .tag(4, WireType.LengthDelimited)
+      .string("hello\n")
+      .finish();
+    const trace = new BinaryWriter()
+      .tag(1, WireType.LengthDelimited)
+      .bytes(waiting)
+      .tag(1, WireType.LengthDelimited)
+      .bytes(vertex)
+      .tag(3, WireType.LengthDelimited)
+      .bytes(log)
+      .finish();
+    const frame = JSON.stringify({
+      id: "moby.buildkit.trace",
+      aux: Buffer.from(trace).toString("base64"),
+    });
+    await buildImageStreaming(
+      clone,
+      "dev",
+      "Dockerfile",
+      "app",
+      (line) => lines.push(line),
+      false,
+      signal,
+      async (path, options) => {
+        expect(new URL(path, "http://docker").searchParams.get("remote")).toBe(clone + ".git#dev");
+        expect(options?.signal).toBe(signal);
+        return streamResponse([frame.slice(0, 40), frame.slice(40)]);
+      },
+      openFakeSession,
+    );
+    expect(lines.join("")).toBe("load https://github.com/acme/private\nhello\n");
+  });
+
+  test("propagates cancellation to the build request", async () => {
+    const abort = new AbortController();
+    const closed: string[] = [];
+    const error = await rejectionOf(
+      buildImageStreaming(
+        "https://github.com/acme/app",
+        "main",
+        "Dockerfile",
+        "app",
+        () => {},
+        false,
+        abort.signal,
+        async (_path, options) => {
+          abort.abort();
+          options?.signal?.throwIfAborted();
+          return streamResponse([]);
+        },
+        async () => ({ id: "cancelled", close: () => closed.push("cancelled") }),
+      ),
+    );
+    expect(error.name).toBe("AbortError");
+    expect(closed).toEqual(["cancelled"]);
   });
 
   test("redacts Docker error frames while preserving build-error classification", async () => {
@@ -171,6 +252,7 @@ describe("buildImageStreaming", () => {
         false,
         undefined,
         fetchImpl,
+        openFakeSession,
       );
     } catch (error) {
       thrown = error;

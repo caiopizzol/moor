@@ -1,10 +1,12 @@
 import { writeError, writeLog, writeWarn } from "./log";
-import { readdirSync, statSync, unlinkSync } from "node:fs";
+import { linkSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import db from "./db";
-
-export const BACKUP_FILE_PREFIX = "moor.db.backup-";
+import { BACKUP_FILE_PREFIX, latestBackup, listBackups, validateSnapshot } from "./db-snapshot";
+export { BACKUP_FILE_PREFIX, listBackups, isBackupFile, type BackupEntry } from "./db-snapshot";
 export const DEFAULT_KEEP_BACKUPS = 7;
+
+const STAGED_SNAPSHOT = ".moor.db.snapshot";
 
 const MIN_INTERVAL_MS = 60_000;
 const MAX_INTERVAL_MS = 2_147_483_647;
@@ -15,39 +17,12 @@ export function backupFilename(epochMs: number): string {
   return `${BACKUP_FILE_PREFIX}${epochMs}`;
 }
 
-export function isBackupFile(name: string): boolean {
-  return name.startsWith(BACKUP_FILE_PREFIX);
-}
-
 export function defaultBackupDir(): string {
   const dbPath = process.env.MOOR_DB_PATH ?? join(import.meta.dir, "..", "..", "data", "moor.db");
   if (dbPath === ":memory:") {
     throw new Error("Cannot determine backup directory: MOOR_DB_PATH is ':memory:'");
   }
   return dirname(dbPath);
-}
-
-export type BackupEntry = { path: string; mtimeMs: number; sizeBytes: number };
-
-export function listBackups(dir: string): BackupEntry[] {
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const entries: BackupEntry[] = [];
-  for (const name of names) {
-    if (!isBackupFile(name)) continue;
-    const p = join(dir, name);
-    try {
-      const s = statSync(p);
-      if (!s.isFile()) continue;
-      entries.push({ path: p, mtimeMs: s.mtimeMs, sizeBytes: s.size });
-    } catch {}
-  }
-  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return entries;
 }
 
 export function pruneBackups(dir: string, keep: number): string[] {
@@ -73,8 +48,15 @@ export function runBackup(opts: { dir: string; keep?: number }): BackupResult {
   const filename = backupFilename(start);
   const targetPath = join(opts.dir, filename);
 
-  const escaped = targetPath.replace(/'/g, "''");
-  db.exec(`VACUUM INTO '${escaped}'`);
+  const staged = join(opts.dir, STAGED_SNAPSHOT);
+  rmSync(staged, { force: true });
+  try {
+    db.query("VACUUM INTO ?").run(staged);
+    validateSnapshot(staged);
+    linkSync(staged, targetPath);
+  } finally {
+    rmSync(staged, { force: true });
+  }
   const sizeBytes = statSync(targetPath).size;
   if (opts.keep !== undefined) pruneBackups(opts.dir, opts.keep);
   return { path: targetPath, sizeBytes, durationMs: Date.now() - start };
@@ -86,7 +68,7 @@ export function getLatestBackupInfo(dir: string = trySafeBackupDir()): {
   location: string | null;
 } {
   if (dir === "") return { last_backup_at: null, age_seconds: null, location: null };
-  const [latest] = listBackups(dir);
+  const latest = latestBackup(dir);
   if (!latest) return { last_backup_at: null, age_seconds: null, location: null };
   return {
     last_backup_at: new Date(latest.mtimeMs).toISOString(),

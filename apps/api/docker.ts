@@ -1,3 +1,5 @@
+import { BuildKitProgress } from "./buildkit";
+import { openBuildKitSession, type BuildKitSession } from "./buildkit-session";
 import { writeError, writeLog, writeWarn } from "./log";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -210,11 +212,18 @@ export async function getPublishedHostPorts(
   return ports;
 }
 
-function parseBuildLine(line: string): { text: string; error?: boolean } | null {
+function parseBuildLine(
+  line: string,
+  progress: BuildKitProgress,
+): { text: string; error?: boolean } | null {
   try {
     const parsed: unknown = JSON.parse(line);
     if (!isJsonObject(parsed)) return null;
     if (typeof parsed.error === "string") return { text: `ERROR: ${parsed.error}\n`, error: true };
+    if (parsed.id === "moby.buildkit.trace" && typeof parsed.aux === "string") {
+      const text = progress.read(parsed.aux);
+      return text ? { text } : null;
+    }
     if (typeof parsed.stream === "string") return { text: parsed.stream };
     if (isJsonObject(parsed.aux) && typeof parsed.aux.ID === "string") {
       return { text: `Built image: ${parsed.aux.ID.slice(0, 19)}\n` };
@@ -241,10 +250,47 @@ export async function buildImageStreaming(
   noCache = false,
   signal?: AbortSignal,
   fetchImpl: DockerFetch = dockerFetch,
+  openSession: (signal?: AbortSignal) => Promise<BuildKitSession> = (sessionSignal) =>
+    openBuildKitSession(SOCKET, sessionSignal),
+): Promise<void> {
+  const session = await openSession(signal);
+  try {
+    await streamBuild(
+      { cloneUrl, branch, dockerfile, tag, noCache, sessionId: session.id },
+      onLine,
+      signal,
+      fetchImpl,
+    );
+  } finally {
+    session.close();
+  }
+}
+
+type BuildRequest = {
+  cloneUrl: string;
+  branch: string;
+  dockerfile: string;
+  tag: string;
+  noCache: boolean;
+  sessionId: string;
+};
+
+async function streamBuild(
+  { cloneUrl, branch, dockerfile, tag, noCache, sessionId }: BuildRequest,
+  onLine: (text: string) => void,
+  signal: AbortSignal | undefined,
+  fetchImpl: DockerFetch,
 ): Promise<void> {
   const gitUrl = cloneUrl.endsWith(".git") ? cloneUrl : `${cloneUrl}.git`;
   const remote = `${gitUrl}#${branch}`;
-  const params = new URLSearchParams({ remote, t: tag, dockerfile });
+  const params = new URLSearchParams({
+    remote,
+    t: tag,
+    dockerfile,
+    version: "2",
+    session: sessionId,
+    buildargs: JSON.stringify({ BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1" }),
+  });
   if (noCache) params.set("nocache", "true");
   writeLog(
     `[buildImageStreaming] remote=${redactCredentials(remote) ?? remote} tag=${tag} dockerfile=${dockerfile} nocache=${noCache}`,
@@ -264,6 +310,7 @@ export async function buildImageStreaming(
 
   const safeEmit = (text: string): void => onLine(redactCredentialsInText(text));
 
+  const progress = new BuildKitProgress();
   let buildError: string | null = null;
   let buffer = "";
   const reader = res.body?.getReader();
@@ -279,7 +326,7 @@ export async function buildImageStreaming(
     buffer = lines.pop() || "";
     for (const line of lines) {
       if (!line) continue;
-      const parsed = parseBuildLine(line);
+      const parsed = parseBuildLine(line, progress);
       if (parsed) {
         safeEmit(parsed.text);
         if (parsed.error) buildError = parsed.text;
@@ -287,12 +334,15 @@ export async function buildImageStreaming(
     }
   }
   if (buffer) {
-    const parsed = parseBuildLine(buffer);
+    const parsed = parseBuildLine(buffer, progress);
     if (parsed) {
       safeEmit(parsed.text);
       if (parsed.error) buildError = parsed.text;
     }
   }
+
+  const unfinished = progress.flush();
+  if (unfinished) safeEmit(unfinished);
 
   if (buildError) throw new Error(redactCredentialsInText(buildError));
 }
