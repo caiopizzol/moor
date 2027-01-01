@@ -167,6 +167,13 @@ describe("HTTP authentication boundary", () => {
       expect(res?.status).toBe(400);
     });
 
+    test("another site cannot sign a visitor in", async () => {
+      const forged = await write({ Origin: SIBLING }, "/api/auth/login");
+      expect(forged?.status).toBe(403);
+      const own = await write({ Origin: `https://${HOST}` }, "/api/auth/login");
+      expect(own?.status).toBe(400);
+    });
+
     test("another site cannot sign the admin out", async () => {
       const cookie = { Cookie: "moor_session=valid-session" };
       const forged = await write({ ...cookie, Origin: SIBLING }, "/api/auth/logout");
