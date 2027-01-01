@@ -4,5 +4,8 @@
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0"
   }
 }
