@@ -2,7 +2,7 @@ process.env.MOOR_DB_PATH = ":memory:";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
-const { default: db, requireRow } = await import("./db");
+const { default: db, closeInterruptedRuns, requireRow } = await import("./db");
 const { BuildRun, activeBuildRuns, interruptActiveBuildRuns } = await import("./build-runs");
 const { TAIL_CAP_BYTES } = await import("./output-cap");
 
@@ -170,36 +170,18 @@ describe("#65 orphan sweep on Moor restart", () => {
     db.query("DELETE FROM projects").run();
   });
 
-  const SWEEP_SQL = `
-    UPDATE runs
-    SET finished_at = datetime('now'),
-        finished_at_ms = CAST((strftime('%s', 'now') * 1000) AS INTEGER),
-        exit_code = 1,
-        stderr = COALESCE(stderr, '') ||
-                 CASE WHEN stderr IS NULL OR stderr = '' THEN '' ELSE char(10) END ||
-                 '[moor restarted; terminal state unknown]',
-        stderr_total_bytes = COALESCE(stderr_total_bytes, 0) +
-          length(CAST(
-            CASE WHEN stderr IS NULL OR stderr = ''
-                 THEN '[moor restarted; terminal state unknown]'
-                 ELSE char(10) || '[moor restarted; terminal state unknown]'
-            END
-          AS BLOB))
-    WHERE finished_at IS NULL AND cron_id IS NULL
-  `;
-
   test("in-progress build/manual runs are marked failed with an honest stderr note", () => {
     const projectId = makeProject();
     const inserted = requireRow(
       db
         .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
-          `INSERT INTO runs (project_id, cron_id, started_at, stderr_total_bytes)
-         VALUES (?, NULL, datetime('now'), 0) RETURNING id`,
+          `INSERT INTO runs (project_id, cron_id, started_at, stdout_total_bytes, stderr_total_bytes)
+         VALUES (?, NULL, datetime('now'), 0, 0) RETURNING id`,
         )
         .get(projectId),
     );
 
-    db.exec(SWEEP_SQL);
+    closeInterruptedRuns();
 
     const row = requireRow(
       db
@@ -227,12 +209,12 @@ describe("#65 orphan sweep on Moor restart", () => {
     const inserted = requireRow(
       db
         .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
-          `INSERT INTO runs (project_id, cron_id, started_at, exit_code)
-         VALUES (?, NULL, datetime('now'), 0) RETURNING id`,
+          `INSERT INTO runs (project_id, cron_id, started_at, stdout_total_bytes, exit_code)
+         VALUES (?, NULL, datetime('now'), 0, 0) RETURNING id`,
         )
         .get(projectId),
     );
-    db.exec(SWEEP_SQL);
+    closeInterruptedRuns();
     const row = requireRow(
       db
         .query<
@@ -256,7 +238,7 @@ describe("#65 orphan sweep on Moor restart", () => {
         )
         .get(projectId),
     );
-    db.exec(SWEEP_SQL);
+    closeInterruptedRuns();
     const row = requireRow(
       db
         .query<
@@ -269,7 +251,7 @@ describe("#65 orphan sweep on Moor restart", () => {
     expect(row.stderr_total_bytes).toBe(row.stderr.length);
   });
 
-  test("in-progress cron runs are NOT touched by the build sweep", () => {
+  test("in-progress cron runs are closed with the cron interruption exit code", () => {
     const projectId = makeProject();
     const cron = requireRow(
       db
@@ -287,19 +269,21 @@ describe("#65 orphan sweep on Moor restart", () => {
         .get(projectId, cron.id),
     );
 
-    db.exec(SWEEP_SQL);
+    closeInterruptedRuns();
 
     const row = requireRow(
       db
         .query<
           {
             finished_at: string | null;
+            exit_code: number;
           },
           import("bun:sqlite").SQLQueryBindings[]
-        >("SELECT finished_at FROM runs WHERE id = ?")
+        >("SELECT finished_at, exit_code FROM runs WHERE id = ?")
         .get(cronRun.id),
     );
-    expect(row.finished_at).toBeNull();
+    expect(row.finished_at).not.toBeNull();
+    expect(row.exit_code).toBe(-1);
   });
 
   test("already-finalized rows are left alone (no double-finalize)", () => {
@@ -314,7 +298,7 @@ describe("#65 orphan sweep on Moor restart", () => {
         .get(projectId),
     );
 
-    db.exec(SWEEP_SQL);
+    closeInterruptedRuns();
 
     const row = requireRow(
       db
