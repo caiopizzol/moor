@@ -58,11 +58,9 @@ function healthDeadlineMs(config: unknown): number {
     return typeof value === "number" && value > 0 ? value / 1_000_000 : fallback;
   }
   const retries = typeof check.Retries === "number" && check.Retries > 0 ? check.Retries : 3;
-  return (
-    duration(check.StartPeriod, 0) +
-    retries * (duration(check.Interval, 30_000) + duration(check.Timeout, 30_000)) +
-    5_000
-  );
+  const timeout = duration(check.Timeout, 30_000);
+  const lastUncountedProbeEnds = duration(check.StartPeriod, 0) + timeout;
+  return lastUncountedProbeEnds + retries * (duration(check.Interval, 30_000) + timeout) + 5_000;
 }
 
 export function readContainerState(

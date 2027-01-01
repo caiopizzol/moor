@@ -163,15 +163,23 @@ describe("waitForStartup", () => {
 });
 
 describe("Docker health checks", () => {
-  function checked(status: string): InspectResult {
-    const state = readContainerState({ Running: true, Health: { Status: status } }, 0, {
-      StartPeriod: 60_000_000_000,
-      Interval: 1_000_000_000,
-      Timeout: 1_000_000_000,
-      Retries: 2,
-    });
+  function checked(status: string, observed: Partial<ContainerState> = {}): InspectResult {
+    const state = readContainerState(
+      { Running: true, ...observed, Health: { Status: status } },
+      observed.RestartCount ?? 0,
+      {
+        StartPeriod: 60_000_000_000,
+        Interval: 1_000_000_000,
+        Timeout: 1_000_000_000,
+        Retries: 2,
+      },
+    );
     if (!state) throw new Error("Missing container state");
     return container(state);
+  }
+
+  function startedAt(elapsedMs: number): string {
+    return new Date(START + elapsedMs).toISOString();
   }
 
   test("a running but unhealthy container fails deployment", async () => {
@@ -193,5 +201,45 @@ describe("Docker health checks", () => {
     expect(result.ok).toBe(false);
     expect(result).toHaveProperty("message", expect.stringContaining("timed out"));
     expect(elapsedMs).toBeGreaterThanOrEqual(64_000);
+  });
+
+  test("a crash loop fails without waiting for the health check's start period", async () => {
+    const { result, elapsedMs } = await watch((elapsed) =>
+      elapsed % 2_000 < 1_000
+        ? checked("starting", {
+            RestartCount: Math.floor(elapsed / 2_000),
+            StartedAt: startedAt(elapsed - (elapsed % 2_000)),
+          })
+        : checked("unhealthy", { Restarting: true, ExitCode: 7 }),
+    );
+    expect(result).toHaveProperty("message", expect.stringContaining("exited with code 7"));
+    expect(elapsedMs).toBeLessThan(20_000);
+  });
+
+  test("a restart renews the start period, as Docker does", async () => {
+    const { result, elapsedMs } = await watch((elapsed) => {
+      if (elapsed < 30_000) return checked("starting", { StartedAt: startedAt(0) });
+      if (elapsed < 30_250) return checked("starting", { Restarting: true, ExitCode: 1 });
+      return checked(elapsed < 88_000 ? "starting" : "healthy", {
+        RestartCount: 1,
+        StartedAt: startedAt(30_250),
+      });
+    });
+    expect(result).toEqual({ ok: true });
+    expect(elapsedMs).toBe(88_000);
+  });
+
+  test("a healthy app passes when Docker only answers near the deadline", async () => {
+    const { result } = await watch((elapsed) => {
+      if (elapsed < 12_000) return { ok: false, kind: "error", message: "timeout" };
+      const state = readContainerState(
+        { Running: true, StartedAt: startedAt(0), Health: { Status: "healthy" } },
+        0,
+        { Interval: 1_000_000_000, Timeout: 1_000_000_000, Retries: 1 },
+      );
+      if (!state) throw new Error("Missing container state");
+      return container(state);
+    });
+    expect(result).toEqual({ ok: true });
   });
 });
