@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { Project } from "../deploy";
 
 const { default: db, requireRow } = await import("../db");
-const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
+const { acquireProjectNameLifecycleLock, startProject, withProjectLifecycleLock } =
+  await import("../deploy");
+const { changeCaddyRoutes } = await import("../caddy");
 const { handleProjects } = await import("./projects");
 
 const CREDENTIALED = "https://x-access-token:TOKEN_AAAA@github.com/owner/repo";
@@ -303,6 +306,58 @@ describe("project domains", () => {
     ]);
 
     expect((await create("fourth", "fourth.example.com")).status).toBe(201);
+  });
+
+  test("renaming a project that has a domain moves its route", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+
+    expect((await call("PUT", `/api/projects/${id}`, { name: "beta" })).status).toBe(200);
+
+    expect(routes()).toContain("moor-beta:80");
+    expect(routes()).not.toContain("moor-alpha");
+  });
+
+  test("a rename is undone when Caddy rejects the routes", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+    insertProject("broken", null);
+    db.query("UPDATE projects SET domain = ?, domain_port = 80 WHERE name = 'broken'").run(
+      ownedByCaddyfile,
+    );
+
+    const response = await call("PUT", `/api/projects/${id}`, { name: "beta" });
+
+    expect(await errorMessage(response)).toStartWith("The name, domain and port were not changed.");
+    expect(savedDomains()).toContainEqual({
+      name: "alpha",
+      domain: "alpha.example.com",
+      domain_port: 80,
+    });
+    expect(routes()).toContain("moor-alpha:80");
+  });
+
+  test("saving the same name does not reload Caddy", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+    adminReachable = false;
+
+    expect((await call("PUT", `/api/projects/${id}`, { name: "alpha" })).status).toBe(200);
+  });
+
+  test("an edit that kept the old name does not undo a rename made while it waited", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+    const queue = Promise.withResolvers<void>();
+    const busy = changeCaddyRoutes(() => queue.promise);
+    const edit = call("PUT", `/api/projects/${id}`, { name: "alpha", domain_port: 9000 });
+    await Bun.sleep(5);
+    const rename = call("PUT", `/api/projects/${id}`, { name: "beta" });
+    await Bun.sleep(5);
+    queue.resolve();
+    await busy;
+
+    expect([(await edit).status, (await rename).status]).toEqual([200, 200]);
+    expect(savedDomains()).toEqual([
+      { name: "beta", domain: "alpha.example.com", domain_port: 9000 },
+    ]);
+    expect(routes()).toContain("moor-beta:9000");
   });
 
   test("a conflicting domain is refused even before its port is known", async () => {
@@ -1110,4 +1165,88 @@ describe("project request body validation", () => {
     expect(await errorMessage(res)).toBe("domain_port must be a positive integer or null");
     expect(projectCount()).toBe(0);
   });
+});
+
+test("renaming a deployed project cannot move its upstream or change its port", async () => {
+  const { id } = insertProject("alpha", null);
+  db.query(
+    "UPDATE projects SET container_id = 'live', status = 'running', domain = 'app.example.com', domain_port = 80 WHERE id = ?",
+  ).run(id);
+  db.query(
+    "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, 8888, 80, 'tcp')",
+  ).run(id);
+  const path = `/api/projects/${id}`;
+  const response = await call("PUT", path, { name: "beta", branch: "next" });
+  expect(response.status).toBe(409);
+  expect(await errorMessage(response)).toContain("container");
+  expect((await call("PUT", path, { name: "alpha", cpus: 1 })).status).toBe(200);
+  expect(await (await call("GET", path)).json()).toMatchObject({
+    name: "alpha",
+    branch: "main",
+    cpus: 1,
+    domain: "app.example.com",
+    domain_port: 80,
+    container_id: "live",
+    ports: [{ host_port: 8888, container_port: 80 }],
+  });
+});
+
+test("a rename waits for the first deployment to record its container", async () => {
+  const { id } = insertProject("first", null);
+  let rename: Promise<Response> | undefined;
+  await withProjectLifecycleLock(id, async () => {
+    rename = call("PUT", `/api/projects/${id}`, { name: "second" });
+    await Bun.sleep(5);
+    db.query("UPDATE projects SET container_id = 'created' WHERE id = ?").run(id);
+  });
+  expect((await rename)?.status).toBe(409);
+});
+
+test("a project without a container can still be renamed", async () => {
+  const { id } = insertProject("unused", null);
+  const response = await call("PUT", `/api/projects/${id}`, { name: "renamed" });
+  expect(await response.json()).toMatchObject({ name: "renamed" });
+});
+
+test("edits that keep the name do not wait for a running deployment", async () => {
+  const { id } = insertProject("building", null);
+  await withProjectLifecycleLock(id, async () => {
+    const edit = call("PUT", `/api/projects/${id}`, { name: "building", branch: "next" });
+    const response = await Promise.race([edit, Bun.sleep(100)]);
+    expect(response?.status).toBe(200);
+  });
+});
+
+test("a rename waits for a deployment that holds the project name", async () => {
+  const { id } = insertProject("held-name", null);
+  const releaseName = await acquireProjectNameLifecycleLock("held-name");
+  const rename = call("PUT", `/api/projects/${id}`, { name: "free-name" });
+  await Bun.sleep(5);
+  const during = await (await call("GET", `/api/projects/${id}`)).json();
+  releaseName();
+  expect(during).toMatchObject({ name: "held-name" });
+  expect((await rename).status).toBe(200);
+});
+
+test("a start requested under the old name does not create a container after a rename", async () => {
+  const { id } = insertProject("before-rename", null);
+  db.query("UPDATE projects SET image_tag = 'nginx:alpine' WHERE id = ?").run(id);
+  const project = requireRow(
+    db
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT * FROM projects WHERE id = ?",
+      )
+      .get(id),
+  );
+  expect((await call("PUT", `/api/projects/${id}`, { name: "after-rename" })).status).toBe(200);
+  let created = false;
+  const result = await startProject(project, {
+    requireNotDraining: () => null,
+    createAndStartContainer: async () => {
+      created = true;
+      return "unexpected";
+    },
+  });
+  expect(result.kind === "response" && result.response.status).toBe(404);
+  expect(created).toBe(false);
 });

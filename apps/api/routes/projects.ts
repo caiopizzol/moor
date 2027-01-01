@@ -136,7 +136,15 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
   if (req.method === "PUT" && id) {
     const body = await readProjectRequest(req);
     if (body instanceof Response) return body;
-    return await updateProject(id, body);
+    const current = db
+      .query<{ id: number; name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT id, name FROM projects WHERE id = ?",
+      )
+      .get(id);
+    const renaming = current !== null && body.name !== undefined && body.name !== current.name;
+    if (renaming) return withProjectLifecycleLocks(current, () => updateProject(id, body));
+    const { name: _unchanged, ...edit } = body;
+    return updateProject(id, Object.keys(edit).length > 0 ? edit : body);
   }
 
   if (req.method === "DELETE" && id) {
@@ -456,9 +464,9 @@ async function saveProject(
 
   const previous = db
     .query<
-      { domain: string | null; domain_port: number | null },
+      { name: string; domain: string | null; domain_port: number | null },
       import("bun:sqlite").SQLQueryBindings[]
-    >("SELECT domain, domain_port FROM projects WHERE id = ?")
+    >("SELECT name, domain, domain_port FROM projects WHERE id = ?")
     .get(id);
   let domain = normalizeDomain(body.domain);
   if (domain && domain === normalizeDomain(previous?.domain)) {
@@ -557,6 +565,11 @@ async function saveProject(
   }
 
   if ("name" in body && body.name) {
+    const deployed = db
+      .query("SELECT 1 FROM projects WHERE id = ? AND name != ? AND container_id IS NOT NULL")
+      .get(id, body.name);
+    if (deployed) return errorResponse("Cannot rename a project while it has a container.", 409);
+
     const existing = db
       .query("SELECT id FROM projects WHERE name = ? AND id != ?")
       .get(body.name, id);
@@ -574,15 +587,18 @@ async function saveProject(
 
   if (!row) return errorResponse("Not found", 404);
 
-  if ("domain" in body || "domain_port" in body) {
+  const editsDomain = "domain" in body || "domain_port" in body;
+  const renamed = previous !== null && row.name !== previous.name;
+  if (previous && (editsDomain || (renamed && row.domain))) {
     const undo = () =>
       db
-        .query("UPDATE projects SET domain = ?, domain_port = ? WHERE id = ?")
-        .run(previous?.domain ?? null, previous?.domain_port ?? null, id);
+        .query("UPDATE projects SET name = ?, domain = ?, domain_port = ? WHERE id = ?")
+        .run(previous.name, previous.domain, previous.domain_port, id);
+    const unchanged = renamed ? "The name, domain and port" : "The domain and its port";
     const failed = await applyCaddySync(
       "Project",
       () => applyRoutes(id),
-      row.domain ? { undo, outcome: "The domain and its port were not changed." } : undefined,
+      row.domain ? { undo, outcome: `${unchanged} were not changed.` } : undefined,
     );
     if (failed) return failed;
   }

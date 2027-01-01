@@ -43,11 +43,12 @@ export async function waitForStartup(
   let lastCrash: ContainerState | null = null;
   let currentStart: string | undefined;
   let upSince = startedWatchingAt;
+  let giveUpAt = startedWatchingAt + GIVE_UP_AFTER_MS;
+  let firstRestartAt: number | undefined;
 
   while (true) {
     const result = await inspect(containerId);
     const now = clock.now();
-    const timedOut = now - startedWatchingAt >= GIVE_UP_AFTER_MS;
 
     if (result.ok) {
       const { state } = result;
@@ -62,17 +63,46 @@ export async function waitForStartup(
         currentStart = state.StartedAt;
         upSince = now;
       }
-      if (now - upSince >= STABLE_AFTER_MS) {
+      if (live_status === "restarting") firstRestartAt ??= now;
+      if (state.Health) giveUpAt = Math.max(giveUpAt, upSince + state.Health.deadlineMs);
+
+      if (state.Health?.Status === "unhealthy" && !state.Restarting) {
+        return {
+          ok: false,
+          message: "Docker reported the container as unhealthy. Check its health check logs.",
+        };
+      }
+      const passesHealthCheck = !state.Health || state.Health.Status === "healthy";
+      if (passesHealthCheck && now - upSince >= STABLE_AFTER_MS) {
         setProjectLiveState(projectId, containerId, "running", null);
         return { ok: true };
       }
-      if (timedOut && live_status === "running") return { ok: true };
-      if (timedOut) return crashLoop(lastCrash);
+      if (
+        live_status === "restarting" &&
+        firstRestartAt !== undefined &&
+        now - firstRestartAt >= GIVE_UP_AFTER_MS
+      ) {
+        return crashLoop(lastCrash);
+      }
+      if (now >= giveUpAt) {
+        if (state.Health) {
+          return {
+            ok: false,
+            message: "Startup verification timed out waiting for a healthy container.",
+          };
+        }
+        return live_status === "running" ? { ok: true } : crashLoop(lastCrash);
+      }
     } else if (result.kind === "missing") {
       setProjectLiveState(projectId, containerId, "missing", null);
       return crashed("container was removed");
-    } else if (timedOut) {
-      return lastCrash ? crashLoop(lastCrash) : { ok: true };
+    } else if (now >= giveUpAt) {
+      return lastCrash
+        ? crashLoop(lastCrash)
+        : {
+            ok: false,
+            message: "Startup verification timed out. Docker inspection failed: " + result.message,
+          };
     }
 
     await clock.sleep(POLL_INTERVAL_MS);

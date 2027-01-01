@@ -718,4 +718,42 @@ describe("realInspect response validation", () => {
     inspectReturns(() => Response.json({ RestartCount: 7, State: state }));
     expect(await realInspect("C")).toEqual({ ok: true, state: { ...state, RestartCount: 7 } });
   });
+
+  test("the health deadline covers the configured start period, retries and Docker's defaults", async () => {
+    const second = 1_000_000_000;
+    for (const [Healthcheck, deadlineMs] of [
+      [
+        { StartPeriod: 60 * second, Interval: 10 * second, Timeout: 2 * second, Retries: 2 },
+        96_000,
+      ],
+      [
+        {
+          StartPeriod: 5 * second,
+          StartInterval: 30 * second,
+          Interval: second,
+          Timeout: second,
+          Retries: 1,
+        },
+        43_000,
+      ],
+      [{ Test: ["CMD", "true"] }, 215_000],
+    ] as const) {
+      inspectReturns(() =>
+        Response.json({
+          State: { Running: true, Health: { Status: "starting" } },
+          Config: { Healthcheck },
+        }),
+      );
+      expect(await realInspect("C")).toEqual({
+        ok: true,
+        state: { Running: true, Health: { Status: "starting", deadlineMs } },
+      });
+      restoreFetch();
+    }
+  });
+
+  test("a container with its health check disabled has no health state", async () => {
+    inspectReturns(() => Response.json({ State: { Running: true, Health: { Status: "none" } } }));
+    expect(await realInspect("C")).toEqual({ ok: true, state: { Running: true } });
+  });
 });
