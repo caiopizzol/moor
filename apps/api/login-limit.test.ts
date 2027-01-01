@@ -110,6 +110,12 @@ test("addresses in one IPv6 network count as one client", async () => {
   expect(await login(CADDY, PASSWORD, "2001:db8:1:3::1")).toBe(200);
 });
 
+test("a successful login clears the client's failures", async () => {
+  expect(await countChecked(times(4, () => login(CADDY, "wrong", OWNER)))).toBe(4);
+  expect(await login(CADDY, PASSWORD, OWNER)).toBe(200);
+  expect(await countChecked(times(6, () => login(CADDY, "wrong", OWNER)))).toBe(5);
+});
+
 test("successful logins do not use up the limit", async () => {
   for (const status of await Promise.all(times(5, () => login(TUNNEL, PASSWORD))))
     expect(status).toBe(200);
