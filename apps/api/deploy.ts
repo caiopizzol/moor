@@ -470,10 +470,12 @@ async function replaceDeployment(
       previous ? config.extras : { ...config.extras, replaceContainerId: null },
     );
     log("Checking that the app stays up...\n");
-    const startup = await deps.waitForStartup(project.id, candidate);
+    const startup = await deps
+      .waitForStartup(project.id, candidate)
+      .catch((error: unknown): StartupResult => ({ ok: false, message: errorText(error) }));
     if (!startup.ok) {
-      const output = await deps.getContainerLogs(candidate, { tail: 50 });
-      if (output.ok && output.logs.trim())
+      const output = await deps.getContainerLogs(candidate, { tail: 50 }).catch(() => null);
+      if (output?.ok && output.logs.trim())
         log(`Last logs from the failed container:\n${redactCredentialsInText(output.logs)}\n`);
       throw new Error(startup.message);
     }

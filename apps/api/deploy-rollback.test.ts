@@ -340,6 +340,29 @@ test("keeps the failed container's last logs in the deployment output", async ()
   expect(requests.indexOf("logs new")).toBeLessThan(requests.indexOf("new?force=true"));
 });
 
+test("keeps the last logs and the error when the startup check itself fails", async () => {
+  const stream = await redeploy({
+    waitForStartup: async (_projectId, id) => {
+      if (id === "new") throw new Error("check broke");
+      return { ok: true };
+    },
+    getContainerLogs: async () => ({ ok: true, logs: "missing DATABASE_URL", lastTimestamp: 0 }),
+  });
+  expect(stream).toContain("missing DATABASE_URL");
+  expect(stream).toContain("check broke. Deployment rolled back");
+});
+
+test("a failed log read does not replace the startup error", async () => {
+  const stream = await redeploy({
+    waitForStartup: newIsUnhealthy,
+    getContainerLogs: async () => {
+      throw new Error("log read broke");
+    },
+  });
+  expect(stream).toContain("unhealthy. Deployment rolled back");
+  expect(stream).not.toContain("log read broke");
+});
+
 const interruptedDeps: Partial<DeployDeps> = {
   syncCaddyRoutes: async () => {
     requests.push("route");
