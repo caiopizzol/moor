@@ -599,8 +599,10 @@ export async function createAndStartContainer(
   const networkName = await findAppNetworkName(fetchImpl);
   const rotateJsonLogs = await usesJsonFileLogs(fetchImpl);
 
-  if (extras.replaceContainerId) {
-    await removeContainerWithFetch(extras.replaceContainerId, fetchImpl);
+  if (extras.replaceContainerId !== undefined) {
+    await removeContainerWithFetch(name, fetchImpl);
+    if (extras.replaceContainerId)
+      await removeContainerWithFetch(extras.replaceContainerId, fetchImpl);
   }
 
   const body = buildContainerCreateBody({

@@ -90,6 +90,7 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     startContainer: async () => {},
     renameContainer: async () => {},
     removeContainer: async () => {},
+    getContainerLogs: async () => ({ ok: true, logs: "", lastTimestamp: 0 }),
     autoDetectPorts: async (projectId, imageTag) => {
       ops.push(`detectPorts:${projectId}:${imageTag}`);
       return [{ host_port: 18080, container_port: 8080 }];
@@ -514,6 +515,7 @@ describe("startProject with an existing container", () => {
       makeDeps(ops, { inspectContainer: async () => ({ ok: true, state: { Running: true } }) }),
     );
     expect(lifecycleOps(ops)).toEqual([
+      "status:running:container-old",
       "stop:container-old",
       "create",
       "status:running:container-1",

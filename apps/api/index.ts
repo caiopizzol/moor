@@ -2,6 +2,7 @@ import { writeError, writeLog, writeWarn } from "./log";
 import { checkInitialPassword, checkPasswordReset, cleanExpiredSessions } from "./auth";
 import { activeBuildRuns, interruptActiveBuildRuns } from "./build-runs";
 import { ensureRoutesFile } from "./caddy";
+import { recoverInterruptedReplacements } from "./deploy";
 import { startCleanupScheduler, stopCleanupScheduler } from "./cleanup-scheduler";
 import { interruptActiveRuns, startCronScheduler, stopCronScheduler } from "./cron";
 
@@ -60,6 +61,7 @@ const server = Bun.serve({
   websocket: terminalWebSocket,
 });
 
+void recoverInterruptedReplacements();
 startCronScheduler();
 startSessionCleanup();
 setInterval(cleanExpiredSessions, 3600_000);

@@ -1,4 +1,4 @@
-import { writeError, writeLog } from "./log";
+import { writeError, writeLog, writeWarn } from "./log";
 import { classifyBuildError } from "./build-error-classifier";
 import { activeBuildRuns, BuildRun } from "./build-runs";
 import { previewSettings } from "./deploy-settings";
@@ -13,6 +13,7 @@ import db from "./db";
 import {
   buildImageStreaming,
   createAndStartContainer,
+  getContainerLogs,
   projectLabels,
   pullImageStreaming,
   startContainer,
@@ -29,6 +30,7 @@ import { getResolvedProjectFiles } from "./routes/files";
 import { getProjectVolumes } from "./routes/volumes";
 import { type ResolveFailure, resolveCredentialForBuild } from "./source-credential-resolver";
 import {
+  type InspectResult,
   type Inspector,
   realInspect,
   reconcileProjectStatusAfterInterrupt,
@@ -144,6 +146,7 @@ export type DeployDeps = {
   startContainer: typeof startContainer;
   renameContainer: typeof renameContainer;
   removeContainer: typeof removeContainer;
+  getContainerLogs: typeof getContainerLogs;
   listEnvVars: (projectId: number) => EnvVar[];
   getProjectPorts: (projectId: number) => PortBinding[];
   getProjectVolumes: (projectId: number) => VolumeMount[];
@@ -176,6 +179,7 @@ function makeDefaultDeps(): DeployDeps {
     startContainer,
     renameContainer,
     removeContainer,
+    getContainerLogs,
     listEnvVars: (projectId) =>
       db
         .query<EnvVar, import("bun:sqlite").SQLQueryBindings[]>(
@@ -350,6 +354,55 @@ async function createStartAndRecord(
 
 type PreviousContainer = { id: string; running: boolean };
 
+function previousContainerSuffix(containerId: string): string {
+  return `-previous-${containerId}`;
+}
+
+async function restoreInterruptedReplacement(
+  project: Project,
+  containerId: string,
+  inspected: Extract<InspectResult, { ok: true }>,
+  deps: DeployDeps,
+): Promise<boolean> {
+  const { Running: running } = inspected.state;
+  if (!inspected.name?.endsWith(previousContainerSuffix(containerId))) return running;
+  writeWarn(`[run] restoring ${project.name} after an interrupted replacement`);
+  const name = `moor-${project.name}`;
+  await deps.removeContainer(name);
+  await deps.renameContainer(containerId, name);
+  const wasRunning = running || project.status === "running";
+  if (wasRunning && !running) await deps.startContainer(containerId);
+  await deps.refreshLiveState(project.id, containerId);
+  try {
+    await deps.syncCaddyRoutes();
+  } catch (error) {
+    writeWarn(`[run] could not restore routes: ${errorText(error)}`);
+  }
+  return wasRunning;
+}
+
+export async function recoverInterruptedReplacements(
+  partialDeps?: Partial<DeployDeps>,
+): Promise<void> {
+  const deps = makeDeployDeps(partialDeps);
+  const projects = db
+    .query<Project, []>("SELECT * FROM projects WHERE container_id IS NOT NULL")
+    .all();
+  for (const project of projects) {
+    try {
+      await withProjectLifecycleLocks(project, async () => {
+        const current = refreshProjectLifecycleState(project, deps);
+        if (!current?.container_id) return;
+        const inspected = await deps.inspectContainer(current.container_id);
+        if (inspected.ok)
+          await restoreInterruptedReplacement(current, current.container_id, inspected, deps);
+      });
+    } catch (error) {
+      writeError(`[run] could not restore ${project.name}: ${errorText(error)}`);
+    }
+  }
+}
+
 async function previousContainer(
   project: Project,
   deps: DeployDeps,
@@ -362,7 +415,7 @@ async function previousContainer(
     throw new Error("Cannot inspect the previous container: " + inspected.message);
   }
   if (inspected.imageId) deps.updateProjectImageTag(project.id, inspected.imageId);
-  return { id, running: inspected.state.Running };
+  return { id, running: await restoreInterruptedReplacement(project, id, inspected, deps) };
 }
 
 function errorText(error: unknown): string {
@@ -389,12 +442,17 @@ async function replaceDeployment(
       return buildContainerStartConfig(project, deps, deps.listEnvVars(project.id), ports);
     });
     if (previous) {
-      if (previous.running) {
-        await deps.stopContainer(previous.id);
-        stopped = true;
-      }
-      await deps.renameContainer(previous.id, `${name}-previous-${previous.id}`);
+      deps.setProjectRecordedStatus(
+        project.id,
+        previous.running ? "running" : "stopped",
+        previous.id,
+      );
+      await deps.renameContainer(previous.id, name + previousContainerSuffix(previous.id));
       renamed = true;
+      if (previous.running) {
+        stopped = true;
+        await deps.stopContainer(previous.id);
+      }
     }
 
     candidate = await deps.createAndStartContainer(
@@ -406,11 +464,16 @@ async function replaceDeployment(
       { memoryLimitMb: project.memory_limit_mb, cpus: project.cpus },
       config.volumes,
       config.labels,
-      config.extras,
+      previous ? config.extras : { ...config.extras, replaceContainerId: null },
     );
     log("Checking that the app stays up...\n");
     const startup = await deps.waitForStartup(project.id, candidate);
-    if (!startup.ok) throw new Error(startup.message);
+    if (!startup.ok) {
+      const output = await deps.getContainerLogs(candidate, { tail: 50 });
+      if (output.ok && output.logs.trim())
+        log(`Last logs from the failed container:\n${redactCredentialsInText(output.logs)}\n`);
+      throw new Error(startup.message);
+    }
 
     const apply = () => {
       input.applySettings?.();
@@ -803,8 +866,14 @@ async function handleExistingContainer(
     };
   }
 
+  try {
+    const running = await restoreInterruptedReplacement(project, containerId, inspected, deps);
+    if (!running) return null;
+  } catch (error) {
+    return errorResult(`Could not restore the previous container: ${errorText(error)}`, 500);
+  }
+
   const { state } = inspected;
-  if (!state.Running) return null;
   if (state.Paused || state.Restarting) {
     writeLog(`[start] container ${containerId} is paused or restarting, replacing it`);
     return restartProject(project, deps, { lifecycleLockHeld: true });

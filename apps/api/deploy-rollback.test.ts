@@ -1,16 +1,18 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import type { DeployDeps } from "./deploy";
+import type { DeployDeps, Project } from "./deploy";
 
 const { default: db } = await import("./db");
-const { deployProject } = await import("./deploy");
 const { CaddyRejectedRoutesError } = await import("./caddy");
+const { deployProject, recoverInterruptedReplacements, startProject } = await import("./deploy");
 const { handleDeploy } = await import("./routes/deploy");
 
 const requests: string[] = [];
 let restore = () => {};
 let fail = "";
+let oldName = "/moor-app";
+let oldRunning = true;
 let createBody: unknown;
 const oldImage = "sha256:" + "a".repeat(64);
 
@@ -25,12 +27,15 @@ beforeEach(() => {
   db.query("INSERT INTO env_vars(project_id,key,value) VALUES (301,'MODE','old')").run();
   requests.length = 0;
   fail = "";
+  oldName = "/moor-app";
+  oldRunning = true;
   const docker = async (input: Request | URL | string, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     const path = url.pathname.replace("/v1.44/containers/", "") + url.search;
     requests.push(path);
     if (path === "new/json") return Response.json({ State: { Running: true } });
-    if (path === "old/json") return Response.json({ Image: oldImage, State: { Running: true } });
+    if (path === "old/json")
+      return Response.json({ Name: oldName, Image: oldImage, State: { Running: oldRunning } });
     if (path.startsWith("/v1.44/images/"))
       return Response.json({ Config: { ExposedPorts: { "9090/tcp": {} } } });
     if (path === "json") return Response.json([]);
@@ -227,12 +232,13 @@ test("a failed pull never stops the previous container or applies settings", asy
   expect(db.query("SELECT value FROM env_vars").get()).toEqual({ value: "old" });
 });
 
-test("a failed rename starts the original container again", async () => {
+test("a failed rename leaves the original container running", async () => {
   fail = "old/rename?name=moor-app-previous";
   const stream = await redeploy();
   expect(stream).toContain("rename failed");
   expect(requests).not.toContain("create?name=moor-app");
-  expect(requests).toContain("old/start");
+  expect(requests).not.toContain("old/stop?t=10");
+  expect(stored()).toMatchObject({ status: "running", container_id: "old" });
 });
 
 test("retirement failure leaves the verified release serving", async () => {
@@ -242,4 +248,131 @@ test("retirement failure leaves the verified release serving", async () => {
   expect(stream).toContain("event: done");
   expect(requests).not.toContain("new?force=true");
   expect(stored()).toMatchObject({ status: "running", container_id: "new" });
+});
+
+test("a stop without a confirmed result starts the original container again", async () => {
+  fail = "old/stop";
+  const stream = await redeploy();
+  expect(stream).toContain("rolled back");
+  expect(requests).not.toContain("create?name=moor-app");
+  expect(requests.indexOf("old/start")).toBeGreaterThan(requests.indexOf("old/stop?t=10"));
+});
+
+test("keeps the failed container's last logs in the deployment output", async () => {
+  const stream = await redeploy({
+    waitForStartup: async () => ({ ok: false, message: "unhealthy" }),
+    getContainerLogs: async (id) => {
+      requests.push("logs " + id);
+      return { ok: true, logs: "missing DATABASE_URL", lastTimestamp: 0 };
+    },
+  });
+  expect(stream).toContain("missing DATABASE_URL");
+  expect(requests.indexOf("logs new")).toBeLessThan(requests.indexOf("new?force=true"));
+});
+
+const interruptedDeps: Partial<DeployDeps> = {
+  syncCaddyRoutes: async () => {
+    requests.push("route");
+  },
+};
+
+function interruptReplacement() {
+  oldName = "/moor-app-previous-old";
+  oldRunning = false;
+}
+
+function storedProject(): Project {
+  const project = db.query<Project, []>("SELECT * FROM projects WHERE id=301").get();
+  if (!project) throw new Error("No project");
+  return project;
+}
+
+function expectPreviousReleaseRestored() {
+  expect(requests.filter((path) => path !== "old/json")).toEqual([
+    "moor-app?force=true",
+    "old/rename?name=moor-app",
+    "old/start",
+    "route",
+  ]);
+  expect(stored()).toMatchObject({ status: "running", container_id: "old" });
+}
+
+test("restores the previous release when Moor starts after an interrupted replacement", async () => {
+  interruptReplacement();
+  await recoverInterruptedReplacements(interruptedDeps);
+  expectPreviousReleaseRestored();
+});
+
+test("startup recovery does not start a release that was stopped before the deployment", async () => {
+  interruptReplacement();
+  db.query("UPDATE projects SET status='stopped' WHERE id=301").run();
+  await recoverInterruptedReplacements(interruptedDeps);
+  expect(requests).toContain("old/rename?name=moor-app");
+  expect(requests).not.toContain("old/start");
+  expect(stored()).toMatchObject({ status: "stopped", container_id: "old" });
+});
+
+test("records the previous release's state before replacing it", async () => {
+  let during: unknown;
+  await redeploy({
+    waitForStartup: async () => {
+      during = stored();
+      return { ok: true };
+    },
+  });
+  expect(during).toMatchObject({ status: "running", container_id: "old" });
+  expect(requests.findIndex((path) => path.startsWith("old/rename"))).toBeLessThan(
+    requests.indexOf("old/stop?t=10"),
+  );
+});
+
+test("a failed restore on start keeps the previous release", async () => {
+  interruptReplacement();
+  fail = "moor-app?force=true";
+  const result = await startProject(storedProject(), interruptedDeps);
+  expect(result.kind === "response" && result.response.status).toBe(500);
+  expect(requests).not.toContain("old?force=true");
+  expect(requests).not.toContain("create?name=moor-app");
+});
+
+test("startup recovery leaves other containers alone", async () => {
+  oldRunning = false;
+  await recoverInterruptedReplacements(interruptedDeps);
+  expect(requests).toEqual(["old/json"]);
+});
+
+test("starting a project restores the release an interrupted replacement kept", async () => {
+  interruptReplacement();
+  await startProject(storedProject(), interruptedDeps);
+  expectPreviousReleaseRestored();
+});
+
+test("a deploy after an interrupted replacement can still roll back", async () => {
+  interruptReplacement();
+  const stream = await redeploy({
+    waitForStartup: async () => ({ ok: false, message: "unhealthy" }),
+  });
+  expect(stream).toContain("rolled back");
+  expect(requests).not.toContain("old?force=true");
+  expect(requests.slice(-3)).toEqual(["old/rename?name=moor-app", "old/start", "old/json"]);
+  expect(stored()).toMatchObject({ status: "running", container_id: "old" });
+});
+
+test("a project without a recorded container replaces a leftover one with its name", async () => {
+  db.query("UPDATE projects SET container_id=NULL WHERE id=301").run();
+  const result = await deployProject(
+    storedProject(),
+    { noCache: false },
+    {
+      ...interruptedDeps,
+      pullImageStreaming: async () => {},
+      waitForStartup: async () => ({ ok: true }),
+    },
+  );
+  if (result.kind !== "stream") throw new Error("No deploy stream");
+  expect(await new Response(result.stream).text()).toContain("event: done");
+  expect(requests.indexOf("moor-app?force=true")).toBeGreaterThan(-1);
+  expect(requests.indexOf("moor-app?force=true")).toBeLessThan(
+    requests.indexOf("create?name=moor-app"),
+  );
 });
