@@ -518,8 +518,11 @@ async function usesJsonFileLogs(fetchImpl: DockerFetch): Promise<boolean> {
     const response = await fetchImpl("/v1.44/info", { timeout: 5000 });
     if (!response.ok) throw new Error(`Docker info returned ${response.status}`);
     return requiredString(await readJsonValue(response), "LoggingDriver") === "json-file";
-  } catch {
-    writeWarn("[createContainer] couldn't detect Docker's logging driver, using daemon defaults");
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    writeWarn(
+      `[createContainer] couldn't detect Docker's logging driver, using daemon defaults: ${msg}`,
+    );
     return false;
   }
 }
