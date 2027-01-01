@@ -93,6 +93,7 @@ async function redeploy(
     }),
   });
   const res = await handleDeploy(req, new URL(req.url), {
+    checkSource: async () => ({ ok: true, reachable: true, default_branch: "main" }),
     runProject: (project, input) =>
       deployProject(project, input, {
         pullImageStreaming: async () => {},
@@ -206,6 +207,35 @@ test("promotion keeps a source edit that the deployed source would clear", async
     github_url: "https://github.com/acme/next",
     docker_image: null,
     domain: "new.example.com",
+  });
+});
+
+test("a repository edited during a deployment does not get the deployed branch", async () => {
+  db.query(
+    "UPDATE projects SET docker_image=NULL, github_url='https://github.com/acme/app' WHERE id=301",
+  ).run();
+  const stream = await redeploy(
+    {
+      resolveCredentialForBuild: () => ({
+        ok: true,
+        value: { cloneUrl: "https://github.com/acme/app", used_credential_id: null },
+      }),
+      buildImageStreaming: async () => {
+        db.query(
+          "UPDATE projects SET github_url='https://github.com/acme/next' WHERE id=301",
+        ).run();
+      },
+    },
+    { docker_image: undefined, branch: "release", dockerfile: "app.Dockerfile" },
+  );
+  expect(stream).toContain("event: done");
+  expect(
+    db.query("SELECT container_id,github_url,branch,dockerfile FROM projects WHERE id=301").get(),
+  ).toEqual({
+    container_id: "new",
+    github_url: "https://github.com/acme/next",
+    branch: "main",
+    dockerfile: "Dockerfile",
   });
 });
 

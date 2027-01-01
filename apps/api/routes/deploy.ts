@@ -240,6 +240,10 @@ export async function handleDeploy(
         const edited = (key: string) => settings?.[key] !== settingsBefore?.[key];
         const source = ["github_url", "docker_image", "source_credential_id"];
         const sourceEdited = source.some(edited);
+        const deployedRepo = updateBody.github_url ?? settingsBefore?.github_url;
+        if (sourceEdited && settings?.github_url !== deployedRepo) {
+          source.push("branch", "dockerfile");
+        }
         const unedited = { ...updateBody };
         for (const key of Object.keys(unedited)) {
           if (edited(key) || (sourceEdited && source.includes(key))) {
