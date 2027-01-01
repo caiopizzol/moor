@@ -124,6 +124,76 @@ describe("HTTP authentication boundary", () => {
     expect(forged?.status).toBe(401);
   });
 
+  describe("writes sent by a browser", () => {
+    const HOST = "moor.example.com";
+    const SIBLING = "https://app.example.com";
+    const invalidDeploy = JSON.stringify({ name: "-invalid", run: false });
+
+    async function write(headers: Record<string, string>, path = "/api/deploy") {
+      return request(path, {
+        method: "POST",
+        headers: { Host: HOST, "Content-Type": "text/plain", ...headers },
+        body: invalidDeploy,
+      });
+    }
+
+    beforeEach(() => {
+      completeSetup();
+      process.env.MOOR_API_KEY = "test-api-key";
+      db.query(
+        "INSERT INTO sessions (token, expires_at) VALUES ('valid-session', datetime('now', '+1 hour'))",
+      ).run();
+    });
+
+    test.each<Record<string, string>>([
+      { Origin: SIBLING },
+      { Origin: "null" },
+      { Origin: SIBLING, "Sec-Fetch-Site": "same-site" },
+      { Origin: "https://evil.test", "Sec-Fetch-Site": "cross-site" },
+      { "Sec-Fetch-Site": "same-site" },
+    ])("are refused from another site: %p", async (headers) => {
+      const res = await write({ Cookie: "moor_session=valid-session", ...headers });
+      expect(res?.status).toBe(403);
+      expect(await res?.json()).toEqual({ error: "Request came from another site" });
+    });
+
+    test.each<Record<string, string>>([
+      {},
+      { Origin: `https://${HOST}` },
+      { Origin: `https://${HOST}`, "Sec-Fetch-Site": "same-origin" },
+      { Host: "moor:3000", Origin: `https://${HOST}`, "Sec-Fetch-Site": "same-origin" },
+    ])("reach the route from Moor's own pages and scripts: %p", async (headers) => {
+      const res = await write({ Cookie: "moor_session=valid-session", ...headers });
+      expect(res?.status).toBe(400);
+    });
+
+    test("another site cannot sign a visitor in", async () => {
+      const forged = await write({ Origin: SIBLING }, "/api/auth/login");
+      expect(forged?.status).toBe(403);
+      const own = await write({ Origin: `https://${HOST}` }, "/api/auth/login");
+      expect(own?.status).toBe(400);
+    });
+
+    test("another site cannot sign the admin out", async () => {
+      const cookie = { Cookie: "moor_session=valid-session" };
+      const forged = await write({ ...cookie, Origin: SIBLING }, "/api/auth/logout");
+      expect(forged?.status).toBe(403);
+      expect((await request("/api/server/drain", { headers: cookie }))?.status).toBe(200);
+    });
+
+    test("a bearer token is accepted from any origin", async () => {
+      const res = await write({ Authorization: "Bearer test-api-key", Origin: SIBLING });
+      expect(res?.status).toBe(400);
+    });
+
+    test("reads are not affected", async () => {
+      const res = await request("/api/server/drain", {
+        headers: { Cookie: "moor_session=valid-session", Host: HOST, Origin: SIBLING },
+      });
+      expect(res?.status).toBe(200);
+    });
+  });
+
   test("terminal upgrades are rejected before the server upgrade hook", async () => {
     completeSetup();
     const projectTerminal = await request("/api/projects/1/terminal");
