@@ -4,7 +4,8 @@ import { basename, dirname, join } from "node:path";
 import db from "./db";
 import { disableDrain } from "./drain";
 import { sweepArtifactsForAudit } from "./update-artifacts";
-import { finalizeAudit } from "./update-audit";
+import { realInspect, type Inspector } from "./status-reconciler";
+import { finalizeAudit, sweepStaleInProgress } from "./update-audit";
 
 export const MARKER_PREFIX = ".update-result-";
 export const MARKER_SUFFIX = ".json";
@@ -247,10 +248,25 @@ let pollHandle: ReturnType<typeof setInterval> | null = null;
 let pollPhase: "fast" | "slow" = "fast";
 let pollTickCount = 0;
 
-export function runScheduledIngest(dir: string = defaultMarkerDir()): IngestResult[] {
+export async function runScheduledIngest(
+  dir: string = defaultMarkerDir(),
+  inspect: Inspector = realInspect,
+): Promise<IngestResult[]> {
   if (dir === "") return [];
   try {
     const results = ingestAllMarkers(dir);
+    const swept = await sweepStaleInProgress(async (id) => {
+      const result = await inspect(`moor-respawner-${id}`);
+      if (result.ok || result.kind !== "missing") return false;
+      const marker = `${MARKER_PREFIX}${id}${MARKER_SUFFIX}`;
+      if (!readdirSync(dir).includes(marker)) return true;
+      results.push(ingestMarker(join(dir, marker)));
+      return false;
+    });
+    for (const id of swept) {
+      writeWarn(`[update-audit] no respawner or result for stale audit ${id}, marked crashed`);
+      sweepArtifactsForAudit(dir, id, true);
+    }
     if (results.length > 0) {
       writeLog(
         `[update-marker] ingested ${results.length} marker(s); kinds: ${results.map((r) => r.kind).join(",")}`,
@@ -267,12 +283,12 @@ export function startMarkerPoller(): void {
   pollPhase = "fast";
   pollTickCount = 0;
   const fastTick = () => {
-    runScheduledIngest();
+    void runScheduledIngest();
     pollTickCount++;
     if (pollPhase === "fast" && pollTickCount >= FAST_POLL_CYCLES) {
       if (pollHandle !== null) clearInterval(pollHandle);
       pollPhase = "slow";
-      pollHandle = setInterval(() => runScheduledIngest(), SLOW_POLL_MS);
+      pollHandle = setInterval(() => void runScheduledIngest(), SLOW_POLL_MS);
       writeLog(`[update-marker] switched to slow poll (${SLOW_POLL_MS / 1000}s)`);
     }
   };

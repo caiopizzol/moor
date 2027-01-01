@@ -205,14 +205,14 @@ describe("#80 PR #1 hasInProgressAudit / listAudit", () => {
 describe("#80 PR #1 sweepStaleInProgress (30-min grace window)", () => {
   beforeEach(reset);
 
-  test("rows within the grace window are NOT swept", () => {
+  test("rows within the grace window are NOT swept", async () => {
     insertAuditInProgress({ from_digest: null, to_digest: null, prev_image_id: null });
-    const swept = sweepStaleInProgress();
+    const swept = await sweepStaleInProgress(async () => true);
     expect(swept).toEqual([]);
     expect(hasInProgressAudit()).toBe(true);
   });
 
-  test("rows older than the grace window ARE swept to 'crashed' with explanatory error_log", () => {
+  test("rows older than the grace window ARE swept to 'crashed' with explanatory error_log", async () => {
     const id = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -222,7 +222,7 @@ describe("#80 PR #1 sweepStaleInProgress (30-min grace window)", () => {
     const longAgo = Date.now() - STALE_IN_PROGRESS_MS - 1000;
     db.query("UPDATE update_audit SET started_at_ms = ? WHERE id = ?").run(longAgo, id);
 
-    const swept = sweepStaleInProgress();
+    const swept = await sweepStaleInProgress(async () => true);
     expect(swept).toEqual([id]);
 
     const row = requireRow(
@@ -239,7 +239,7 @@ describe("#80 PR #1 sweepStaleInProgress (30-min grace window)", () => {
     expect(row.duration_ms).toBeGreaterThanOrEqual(STALE_IN_PROGRESS_MS);
   });
 
-  test("already-terminal rows are NOT re-finalized by sweep", () => {
+  test("already-terminal rows are NOT re-finalized by sweep", async () => {
     const id = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -250,7 +250,7 @@ describe("#80 PR #1 sweepStaleInProgress (30-min grace window)", () => {
       Date.now() - STALE_IN_PROGRESS_MS - 1000,
       id,
     );
-    const swept = sweepStaleInProgress();
+    const swept = await sweepStaleInProgress(async () => true);
     expect(swept).toEqual([]);
     expect(
       requireRow(
@@ -263,7 +263,7 @@ describe("#80 PR #1 sweepStaleInProgress (30-min grace window)", () => {
     ).toBe("success");
   });
 
-  test("mixed: sweeps stale in_progress rows, leaves fresh + terminal rows alone", () => {
+  test("mixed: sweeps stale in_progress rows, leaves fresh + terminal rows alone", async () => {
     const fresh = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -281,7 +281,7 @@ describe("#80 PR #1 sweepStaleInProgress (30-min grace window)", () => {
       stale,
     );
 
-    const swept = sweepStaleInProgress();
+    const swept = await sweepStaleInProgress(async () => true);
     expect(swept).toEqual([stale]);
 
     const states = db

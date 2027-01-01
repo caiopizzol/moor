@@ -448,6 +448,17 @@ describe("#80 PR #4 applyUpdate — concurrency + race", () => {
   beforeEach(reset);
   afterEach(reset);
 
+  test("a retry can recover a stale markerless audit before the next poll", async () => {
+    const { deps } = makeDeps({
+      resolveDataDir: () => import.meta.dir,
+      inspectRespawner: async () => ({ ok: false, kind: "missing" }),
+    });
+    expect((await applyUpdate({}, deps)).ok).toBe(true);
+    db.query("UPDATE update_audit SET started_at_ms = 1").run();
+    expect((await applyUpdate({}, deps)).ok).toBe(true);
+    expect(listAudit().map((row) => row.state)).toEqual(["in_progress", "crashed"]);
+  });
+
   test("hasInProgressAudit blocks a second apply", async () => {
     const { deps } = makeDeps();
     const r1 = await applyUpdate({}, deps);

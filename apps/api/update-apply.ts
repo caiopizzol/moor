@@ -4,6 +4,8 @@ import type { DiscoveryResult, MountRecord } from "./compose-context";
 import { discoverComposeContext } from "./compose-context";
 import { DEFAULT_KEEP_BACKUPS, defaultBackupDir, runBackup } from "./db-backup";
 import { SOCKET as SOCKET_PATH } from "./docker";
+import { realInspect, type Inspector } from "./status-reconciler";
+import { runScheduledIngest } from "./update-marker";
 import { readJsonValue } from "./http";
 import { disableDrain, enableDrain } from "./drain";
 import {
@@ -90,6 +92,7 @@ export type ApplyDeps = {
   takeBackup: (dir: string) => Promise<{ path: string }>;
   writeFile: (path: string, content: string) => void;
   launchRespawner: RespawnerLauncher;
+  inspectRespawner: Inspector;
   resolveDataDir: () => string;
 
   runningVersion: () => string;
@@ -106,6 +109,7 @@ function makeDefaultDeps(): ApplyDeps {
     },
     writeFile: (path, content) => writeFileSync(path, content, { mode: 0o600 }),
 
+    inspectRespawner: realInspect,
     launchRespawner: (opts) => realLaunchRespawner(opts),
     resolveDataDir: defaultBackupDir,
     runningVersion: readPackageVersion,
@@ -217,6 +221,7 @@ export async function applyUpdate(
     };
   }
 
+  if (hasInProgressAudit()) await runScheduledIngest(deps.resolveDataDir(), deps.inspectRespawner);
   if (hasInProgressAudit()) {
     return { ok: false, error: { code: "already_in_progress" } };
   }

@@ -361,7 +361,43 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     expect(readdirSync(markerDir).some((n) => n === "moor.db.backup-12345")).toBe(true);
   });
 
-  test("runScheduledIngest ingests pending markers", () => {
+  test("polling a restored audit waits for grace and a confirmed missing respawner", async () => {
+    const id = insertAuditInProgress({ from_digest: null, to_digest: null, prev_image_id: null });
+    const state = () => db.query("SELECT state FROM update_audit WHERE id = ?").get(id);
+    const missing = async (name: string) => {
+      expect(name).toBe(`moor-respawner-${id}`);
+      return { ok: false, kind: "missing" } as const;
+    };
+    await runScheduledIngest(markerDir, missing);
+    expect(state()).toEqual({ state: "in_progress" });
+    db.query("UPDATE update_audit SET started_at_ms = started_at_ms - ? WHERE id = ?").run(
+      STALE_IN_PROGRESS_MS + 1,
+      id,
+    );
+    await runScheduledIngest(markerDir, async () => ({ ok: true, state: { Running: true } }));
+    await runScheduledIngest(markerDir, async () => ({
+      ok: false,
+      kind: "error",
+      message: "timeout",
+    }));
+    expect(state()).toEqual({ state: "in_progress" });
+    await runScheduledIngest(markerDir, missing);
+    expect(state()).toEqual({ state: "crashed" });
+  });
+
+  test("a result published during Docker inspection wins over expiry", async () => {
+    const id = insertAuditInProgress({ from_digest: null, to_digest: null, prev_image_id: null });
+    db.query("UPDATE update_audit SET started_at_ms = 1 WHERE id = ?").run(id);
+    await runScheduledIngest(markerDir, async () => {
+      writeMarker(id, { audit_id: id, state: "success" });
+      return { ok: false, kind: "missing" };
+    });
+    expect(db.query("SELECT state FROM update_audit WHERE id = ?").get(id)).toEqual({
+      state: "success",
+    });
+  });
+
+  test("runScheduledIngest ingests pending markers", async () => {
     const auditId = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -369,7 +405,7 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     });
     writeMarker(auditId, { audit_id: auditId, state: "success" });
 
-    const results = runScheduledIngest(markerDir);
+    const results = await runScheduledIngest(markerDir);
     expect(results.length).toBe(1);
     expect(results[0]).toMatchObject({ kind: "ingested" });
   });
@@ -379,7 +415,7 @@ describe("#80 PR #2 boot order: ingest BEFORE sweep", () => {
   beforeEach(resetAll);
   afterEach(resetAll);
 
-  test("a stale-but-valid marker that arrived during downtime wins against the sweep", () => {
+  test("a stale-but-valid marker that arrived during downtime wins against the sweep", async () => {
     const auditId = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -392,7 +428,7 @@ describe("#80 PR #2 boot order: ingest BEFORE sweep", () => {
     writeMarker(auditId, { audit_id: auditId, state: "success" });
 
     ingestAllMarkers(markerDir);
-    const sweptIds = sweepStaleInProgress();
+    const sweptIds = await sweepStaleInProgress(async () => true);
 
     expect(sweptIds).toEqual([]);
     expect(
@@ -406,7 +442,7 @@ describe("#80 PR #2 boot order: ingest BEFORE sweep", () => {
     ).toBe("success");
   });
 
-  test("wrong order (sweep first) loses the race — codifies why index.ts must ingest first", () => {
+  test("wrong order (sweep first) loses the race — codifies why index.ts must ingest first", async () => {
     const auditId = insertAuditInProgress({
       from_digest: null,
       to_digest: null,
@@ -418,7 +454,7 @@ describe("#80 PR #2 boot order: ingest BEFORE sweep", () => {
     );
     writeMarker(auditId, { audit_id: auditId, state: "success" });
 
-    sweepStaleInProgress();
+    await sweepStaleInProgress(async () => true);
     ingestAllMarkers(markerDir);
 
     const row = requireRow(
