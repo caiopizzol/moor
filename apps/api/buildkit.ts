@@ -6,6 +6,8 @@ const LOG = { vertex: 1, stream: 3, message: 4 };
 const WARNING = { short: 3 };
 const LINE_FEED = 10;
 const CARRIAGE_RETURN = 13;
+const SPACE = 32;
+const MAX_UNFINISHED_BYTES = 64 * 1024;
 
 const decode = (bytes: Uint8Array | undefined): string => new TextDecoder().decode(bytes);
 
@@ -62,7 +64,11 @@ export class BuildKitProgress {
 
   private finishedLines(source: string, chunk: Uint8Array): string {
     const output = Buffer.concat([this.unfinishedLines.get(source) ?? Buffer.alloc(0), chunk]);
-    const end = Math.max(output.lastIndexOf(LINE_FEED), output.lastIndexOf(CARRIAGE_RETURN)) + 1;
+    let end = Math.max(output.lastIndexOf(LINE_FEED), output.lastIndexOf(CARRIAGE_RETURN)) + 1;
+    if (output.length - end > MAX_UNFINISHED_BYTES) {
+      const afterSpace = output.lastIndexOf(SPACE) + 1;
+      end = afterSpace > end ? afterSpace : output.length;
+    }
     if (end < output.length) this.unfinishedLines.set(source, output.subarray(end));
     else this.unfinishedLines.delete(source);
     return decode(output.subarray(0, end));

@@ -1,6 +1,9 @@
+process.env.MOOR_DB_PATH = ":memory:";
+
 import { BinaryWriter, WireType } from "@bufbuild/protobuf/wire";
 import { expect, test } from "bun:test";
-import { buildImageStreaming } from "./docker";
+
+const { buildImageStreaming } = await import("./docker");
 
 function message(fields: [number, string | Uint8Array | number][]): Uint8Array {
   const writer = new BinaryWriter();
@@ -77,6 +80,23 @@ test("prints an unfinished last line when its step completes or the build ends",
     [step("a", "RUN one", true), log("a", "no newline")],
   );
   expect(lines).toEqual(["RUN one\nRUN two\n", "no newline\n", "still going\n"]);
+});
+
+test("does not hold an endless line in memory or split a URL to release it", async () => {
+  const lines = await build(
+    [step("a", "RUN dots"), log("a", ".".repeat(70_000) + " https://user:sec")],
+    [log("a", "ret@github.com/acme/private\n")],
+  );
+  expect(lines).toEqual([
+    "RUN dots\n" + ".".repeat(70_000) + " ",
+    "https://github.com/acme/private\n",
+  ]);
+});
+
+test("releases an endless line that has no spaces after the last finished one", async () => {
+  const dots = ".".repeat(70_000);
+  const lines = await build([step("a", "RUN dots"), log("a", "first line\n" + dots)]);
+  expect(lines).toEqual(["RUN dots\nfirst line\n" + dots]);
 });
 
 test("prints separate steps that share a name", async () => {
