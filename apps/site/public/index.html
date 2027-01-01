@@ -676,9 +676,9 @@
       jobs, manage environment variables, route custom domains with automatic HTTPS via Caddy, and
       monitor server resources (CPU, memory, disk). Moor is a thin layer over Docker — you stay in
       control while getting a UI, cron, logs, and a terminal. No heavy abstractions. Install with:
-      curl -fsSL moor.sh/install | sh, then docker compose up -d. Built with Bun, SQLite, React, and
-      the Docker Engine API. Open source under MIT license at github.com/caiopizzol/moor. Built by
-      Caio Pizzol (caiopizzol.com), Head of DX at SuperDoc.</span
+      curl -fsSL https://moor.sh/install | sh, then docker compose up -d. Built with Bun, SQLite,
+      React, and the Docker Engine API. Open source under MIT license at github.com/caiopizzol/moor.
+      Built by Caio Pizzol (caiopizzol.com), Head of DX at SuperDoc.</span
     >
     <div class="page">
       <!-- Header -->
@@ -990,8 +990,11 @@
           <div class="section-desc">Two commands. That's it.</div>
           <div class="install-block">
             <div class="install-code">
-              <span><span class="prompt">$</span> curl -fsSL moor.sh/install | sh</span>
-              <span><span class="prompt">$</span> docker compose up -d</span>
+              <span
+                ><span class="prompt">$</span> curl -fsSL https://moor.sh/install | sh
+                &amp;&amp;</span
+              >
+              <span><span class="prompt">&gt;</span> docker compose up -d</span>
             </div>
             <button class="install-copy" onclick="copyInstall(this)" title="Copy to clipboard">
               <svg
@@ -1021,7 +1024,7 @@
 
     <script>
       function copyInstall(btn) {
-        var text = "curl -fsSL moor.sh/install | sh\ndocker compose up -d";
+        var text = "curl -fsSL https://moor.sh/install | sh &&\n  docker compose up -d";
         navigator.clipboard.writeText(text).then(function () {
           btn.classList.add("copied");
           btn.innerHTML =

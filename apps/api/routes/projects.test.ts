@@ -1,6 +1,8 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 
 const { default: db, requireRow } = await import("../db");
@@ -172,6 +174,201 @@ describe("project deletion when the Caddy reload fails", () => {
     expect(body.message).toContain("docker is down");
     expect(body.error).toBe(body.message);
     expect(db.query("SELECT id FROM projects WHERE id = ?").get(id)).toBeNull();
+  });
+});
+
+describe("project domains", () => {
+  const routesPath = join(import.meta.dir, "../../../data/moor-routes");
+  const originalHostname = process.env.HOSTNAME;
+  const originalRoutes = existsSync(routesPath) ? readFileSync(routesPath, "utf8") : null;
+  const ownedByCaddyfile = "moor.example.com";
+  let restoreFetch: () => void = () => {};
+  let adminReachable = true;
+
+  function routes(): string {
+    return readFileSync(routesPath, "utf8");
+  }
+
+  beforeEach(() => {
+    process.env.HOSTNAME = "moor-test";
+    db.query("DELETE FROM projects").run();
+    adminReachable = true;
+    const exits = { validate: 0, reload: 0 };
+    const docker = async (input: string | URL | Request, init?: RequestInit) => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input);
+      if (pathname.endsWith("/containers/moor-test/json"))
+        return Response.json({ Config: { Labels: { "com.docker.compose.project": "moor" } } });
+      if (pathname.endsWith("/containers/json")) return Response.json([{ Id: "caddy" }]);
+      if (pathname.endsWith("/exec")) {
+        const command = /caddy (validate|reload)/.exec(JSON.stringify(init?.body))?.[1];
+        return Response.json({ Id: command ?? "cleanup" });
+      }
+      const rejected = routes().includes(ownedByCaddyfile);
+      if (pathname.endsWith("/validate/start")) exits.validate = rejected ? 1 : 0;
+      if (pathname.endsWith("/reload/start")) exits.reload = rejected || !adminReachable ? 1 : 0;
+      if (pathname.endsWith("/start")) return new Response();
+      const ExitCode = pathname.includes("/validate/") ? exits.validate : exits.reload;
+      return Response.json({ Running: false, ExitCode });
+    };
+    const spy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(docker, { preconnect: () => {} }),
+    );
+    restoreFetch = () => spy.mockRestore();
+  });
+
+  afterEach(() => {
+    restoreFetch();
+    db.query("DELETE FROM projects").run();
+    if (originalHostname === undefined) delete process.env.HOSTNAME;
+    else process.env.HOSTNAME = originalHostname;
+    if (originalRoutes === null) rmSync(routesPath, { force: true });
+    else writeFileSync(routesPath, originalRoutes);
+  });
+
+  function create(name: string, domain: string): Promise<Response> {
+    return call("POST", "/api/projects", { name, docker_image: "nginx", domain, domain_port: 80 });
+  }
+
+  function savedDomains(): unknown[] {
+    return db.query("SELECT name, domain, domain_port FROM projects ORDER BY id").all();
+  }
+
+  test.each([
+    "not a domain {",
+    "https://app.example.com",
+    "app.example.com:8080",
+    "app.example.com/path",
+    "a.example.com, b.example.com",
+    "app.example.com {\n}\nb.example.com",
+    "app..example.com",
+    "-app.example.com",
+  ])("%p is refused on create and update", async (domain) => {
+    const { id } = insertProject("app", null);
+
+    expect((await create("other", domain)).status).toBe(400);
+    expect((await call("PUT", `/api/projects/${id}`, { domain })).status).toBe(400);
+
+    expect(savedDomains()).toEqual([{ name: "app", domain: null, domain_port: null }]);
+  });
+
+  test("a domain another project uses is refused on create and update", async () => {
+    expect((await create("first", "App.Example.com")).status).toBe(201);
+    const { id } = insertProject("second", null);
+
+    const created = await create("third", "app.example.com");
+    const updated = await call("PUT", `/api/projects/${id}`, { domain: " APP.example.com " });
+
+    expect([created.status, updated.status]).toEqual([409, 409]);
+    expect(await errorMessage(updated)).toBe(
+      'Domain "app.example.com" is already used by project "first".',
+    );
+    expect(savedDomains()).toEqual([
+      { name: "first", domain: "app.example.com", domain_port: 80 },
+      { name: "second", domain: null, domain_port: null },
+    ]);
+  });
+
+  test("a project keeps a domain saved before these checks when it is edited", async () => {
+    const { id } = insertProject("app", null);
+    const domain = "example.com, WWW.example.com";
+    db.query("UPDATE projects SET domain = ? WHERE id = ?").run(domain, id);
+
+    const response = await call("PUT", `/api/projects/${id}`, { domain, domain_port: 3000 });
+
+    expect(response.status).toBe(200);
+    expect(savedDomains()).toEqual([{ name: "app", domain, domain_port: 3000 }]);
+  });
+
+  test("routes Caddy rejects are undone, so other projects keep working", async () => {
+    await create("first", "first.example.com");
+    const second = IdBody.parse(await (await create("second", "second.example.com")).json());
+    const accepted = routes();
+
+    const created = await create("third", ownedByCaddyfile);
+    expect(created.status).toBe(500);
+    expect(await errorMessage(created)).toStartWith("The project was not created.");
+    expect(routes()).toBe(accepted);
+
+    const updated = await call("PUT", `/api/projects/${second.id}`, {
+      domain: ownedByCaddyfile,
+      domain_port: 9000,
+      branch: "next",
+    });
+    expect(updated.status).toBe(500);
+    expect(await errorMessage(updated)).toStartWith("The domain and its port were not changed.");
+    expect(routes()).toBe(accepted);
+    expect(savedDomains()).toEqual([
+      { name: "first", domain: "first.example.com", domain_port: 80 },
+      { name: "second", domain: "second.example.com", domain_port: 80 },
+    ]);
+
+    expect((await create("fourth", "fourth.example.com")).status).toBe(201);
+  });
+
+  test("a conflicting domain is refused even before its port is known", async () => {
+    const waiting = { docker_image: "nginx", domain: "waiting.example.com" };
+    const accepted = await call("POST", "/api/projects", { name: "waiting", ...waiting });
+    const { id } = IdBody.parse(await accepted.json());
+    expect(routes()).not.toContain(waiting.domain);
+
+    const created = await call("POST", "/api/projects", {
+      name: "conflict",
+      docker_image: "nginx",
+      domain: ownedByCaddyfile,
+    });
+    const updated = await call("PUT", `/api/projects/${id}`, { domain: ownedByCaddyfile });
+    expect([created.status, updated.status]).toEqual([500, 500]);
+
+    db.query(
+      "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) SELECT id, 8181, 80, 'tcp' FROM projects",
+    ).run();
+    expect((await create("next", "next.example.com")).status).toBe(201);
+    expect(routes()).toContain(waiting.domain);
+    expect(routes()).toContain("next.example.com");
+  });
+
+  test("a rejected project is removed even if the routes file cannot be restored", async () => {
+    await create("app", "app.example.com");
+    const write = spyOn(Bun, "write");
+    write.mockImplementationOnce(async () => {
+      writeFileSync(routesPath, ownedByCaddyfile);
+      return 0;
+    });
+    write.mockRejectedValueOnce(new Error("disk is full"));
+
+    const created = await create("other", ownedByCaddyfile);
+    write.mockRestore();
+
+    expect(await errorMessage(created)).toMatch(/^The project was not created.*disk is full/s);
+    expect(savedDomains()).toEqual([{ name: "app", domain: "app.example.com", domain_port: 80 }]);
+  });
+
+  test("a valid domain stays saved when Caddy cannot reload", async () => {
+    adminReachable = false;
+
+    const response = await create("app", "app.example.com");
+
+    expect(response.status).toBe(500);
+    expect(await errorMessage(response)).toContain("Manual recovery");
+    expect(savedDomains()).toEqual([{ name: "app", domain: "app.example.com", domain_port: 80 }]);
+    expect(routes()).toContain("app.example.com");
+  });
+
+  test.each(["before", "after"])("a save made just %s a rejected one is kept", async (order) => {
+    const { id } = IdBody.parse(await (await create("app", "app.example.com")).json());
+    const save = () => call("PUT", `/api/projects/${id}`, { domain: "new.example.com" });
+    const reject = () => create("other", ownedByCaddyfile);
+
+    const responses = await Promise.all(
+      order === "before" ? [save(), reject()] : [reject(), save()],
+    );
+
+    expect(responses.map(({ status }) => status)).toEqual(
+      order === "before" ? [200, 500] : [500, 200],
+    );
+    expect(savedDomains()).toEqual([{ name: "app", domain: "new.example.com", domain_port: 80 }]);
+    expect(routes()).toContain("new.example.com");
+    expect(routes()).not.toContain(ownedByCaddyfile);
   });
 });
 
