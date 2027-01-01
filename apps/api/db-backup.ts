@@ -1,9 +1,9 @@
 import { writeError, writeLog, writeWarn } from "./log";
-import { readdirSync, statSync, unlinkSync } from "node:fs";
+import { linkSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import db from "./db";
-
-export const BACKUP_FILE_PREFIX = "moor.db.backup-";
+import { BACKUP_FILE_PREFIX, listBackups, validateSnapshot } from "./db-snapshot";
+export { BACKUP_FILE_PREFIX, listBackups, isBackupFile, type BackupEntry } from "./db-snapshot";
 export const DEFAULT_KEEP_BACKUPS = 7;
 
 const MIN_INTERVAL_MS = 60_000;
@@ -15,39 +15,12 @@ export function backupFilename(epochMs: number): string {
   return `${BACKUP_FILE_PREFIX}${epochMs}`;
 }
 
-export function isBackupFile(name: string): boolean {
-  return name.startsWith(BACKUP_FILE_PREFIX);
-}
-
 export function defaultBackupDir(): string {
   const dbPath = process.env.MOOR_DB_PATH ?? join(import.meta.dir, "..", "..", "data", "moor.db");
   if (dbPath === ":memory:") {
     throw new Error("Cannot determine backup directory: MOOR_DB_PATH is ':memory:'");
   }
   return dirname(dbPath);
-}
-
-export type BackupEntry = { path: string; mtimeMs: number; sizeBytes: number };
-
-export function listBackups(dir: string): BackupEntry[] {
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const entries: BackupEntry[] = [];
-  for (const name of names) {
-    if (!isBackupFile(name)) continue;
-    const p = join(dir, name);
-    try {
-      const s = statSync(p);
-      if (!s.isFile()) continue;
-      entries.push({ path: p, mtimeMs: s.mtimeMs, sizeBytes: s.size });
-    } catch {}
-  }
-  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return entries;
 }
 
 export function pruneBackups(dir: string, keep: number): string[] {
@@ -73,8 +46,14 @@ export function runBackup(opts: { dir: string; keep?: number }): BackupResult {
   const filename = backupFilename(start);
   const targetPath = join(opts.dir, filename);
 
-  const escaped = targetPath.replace(/'/g, "''");
-  db.exec(`VACUUM INTO '${escaped}'`);
+  const staged = join(opts.dir, `.snapshot-${crypto.randomUUID()}`);
+  try {
+    db.query("VACUUM INTO ?").run(staged);
+    validateSnapshot(staged);
+    linkSync(staged, targetPath);
+  } finally {
+    rmSync(staged, { force: true });
+  }
   const sizeBytes = statSync(targetPath).size;
   if (opts.keep !== undefined) pruneBackups(opts.dir, opts.keep);
   return { path: targetPath, sizeBytes, durationMs: Date.now() - start };

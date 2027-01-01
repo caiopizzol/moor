@@ -14,8 +14,6 @@ type DomainProject = {
 type DomainRoute = { name: string; domain: string; port: number };
 
 const DATA_DIR = resolve(import.meta.dir, "..", "..", "data");
-const CADDY_ROUTES_PATH = resolve(DATA_DIR, "moor-routes");
-const CADDY_CONFIG_PATH = resolve(DATA_DIR, "Caddyfile");
 
 const DEFAULT_CADDYFILE = `\
 :80 {
@@ -42,6 +40,12 @@ function generateRoutes(routes: DomainRoute[]): string {
 }
 
 export async function syncCaddyRoutes(): Promise<void> {
+  await writeCaddyRoutes(DATA_DIR);
+  await reloadCaddy();
+}
+
+export async function writeCaddyRoutes(dir: string): Promise<void> {
+  const routesPath = resolve(dir, "moor-routes");
   const projects = db
     .query<DomainProject, import("bun:sqlite").SQLQueryBindings[]>(
       `SELECT id, name, domain,
@@ -52,10 +56,8 @@ export async function syncCaddyRoutes(): Promise<void> {
     .all();
 
   const routes = toRoutes(projects);
-  await Bun.write(CADDY_ROUTES_PATH, generateRoutes(routes));
-  writeLog(`[caddy] wrote ${routes.length} route(s) to ${CADDY_ROUTES_PATH}`);
-
-  await reloadCaddy();
+  await Bun.write(routesPath, generateRoutes(routes));
+  writeLog(`[caddy] wrote ${routes.length} route(s) to ${routesPath}`);
 }
 
 async function reloadCaddy(): Promise<void> {
@@ -77,16 +79,18 @@ async function reloadCaddy(): Promise<void> {
   writeLog("[caddy] reloaded successfully");
 }
 
-export async function ensureRoutesFile(): Promise<void> {
-  const routesFile = Bun.file(CADDY_ROUTES_PATH);
+export async function ensureRoutesFile(dir = DATA_DIR): Promise<void> {
+  const routesPath = resolve(dir, "moor-routes");
+  const configPath = resolve(dir, "Caddyfile");
+  const routesFile = Bun.file(routesPath);
   if (!(await routesFile.exists())) {
-    await Bun.write(CADDY_ROUTES_PATH, "# No domain routes configured\n");
+    await Bun.write(routesPath, "# No domain routes configured\n");
     writeLog("[caddy] created empty moor-routes file");
   }
 
-  const caddyFile = Bun.file(CADDY_CONFIG_PATH);
+  const caddyFile = Bun.file(configPath);
   if (!(await caddyFile.exists())) {
-    await Bun.write(CADDY_CONFIG_PATH, DEFAULT_CADDYFILE);
+    await Bun.write(configPath, DEFAULT_CADDYFILE);
     writeLog("[caddy] created default Caddyfile");
   }
 }

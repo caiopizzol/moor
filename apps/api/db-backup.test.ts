@@ -1,6 +1,15 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import {
+  copyFileSync,
+  readdirSync,
+  readFileSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const testRoot = mkdtempSync(join(tmpdir(), "moor-db-backup-test-"));
 const testDbPath = join(testRoot, "moor.db");
@@ -168,4 +177,67 @@ describe("#90 runScheduledBackup", () => {
     runScheduledBackup(2);
     expect(listBackups(testRoot).length).toBe(2);
   });
+});
+
+test("incomplete snapshots cannot displace a valid backup in status or retention", () => {
+  const dir = mkdtempSync(join(testRoot, "interrupted-"));
+  const valid = runBackup({ dir });
+  Bun.sleepSync(5);
+  writeFileSync(join(dir, backupFilename(10)), "");
+  writeFileSync(join(dir, backupFilename(11)), "corrupt");
+  const unrelated = new Database(join(dir, backupFilename(12)), { create: true });
+  unrelated.exec("CREATE TABLE unrelated (id INTEGER)");
+  unrelated.close();
+  copyFileSync(valid.path, valid.path + ".part");
+  expect(getLatestBackupInfo(dir).location).toBe(valid.path);
+  expect(pruneBackups(dir, 1)).toEqual([]);
+  expect(listBackups(dir).map((b) => b.path)).toEqual([valid.path]);
+  expect(readdirSync(dir)).toHaveLength(5);
+});
+
+test("a failed snapshot is never published or counted towards retention", () => {
+  const dir = mkdtempSync(join(testRoot, "failed-"));
+  const valid = runBackup({ dir });
+  Bun.sleepSync(5);
+  db.exec("ALTER TABLE auth RENAME TO hidden_auth");
+  try {
+    expect(() => runBackup({ dir, keep: 1 })).toThrow();
+    expect(readdirSync(dir)).toEqual([basename(valid.path)]);
+  } finally {
+    db.exec("ALTER TABLE hidden_auth RENAME TO auth");
+  }
+});
+
+test("offline restore validates first and rebuilds managed routes without replacing custom config", () => {
+  const dir = mkdtempSync(join(testRoot, "restore-"));
+  const live = join(dir, "moor.db");
+  const routes = join(dir, "moor-routes");
+  const config = join(dir, "Caddyfile");
+  const restore = (...names: string[]) =>
+    Bun.spawnSync([process.execPath, join(import.meta.dir, "restore.ts"), ...names], {
+      env: { ...process.env, MOOR_DB_PATH: live },
+    });
+  writeFileSync(live, "keep this database");
+  writeFileSync(routes, "new.example.com");
+  writeFileSync(config, "custom configuration");
+  writeFileSync(join(dir, backupFilename(1)), "");
+  expect(restore(backupFilename(1)).success).toBe(false);
+  expect(readFileSync(live, "utf8")).toBe("keep this database");
+  expect(readFileSync(routes, "utf8")).toBe("new.example.com");
+  db.query(
+    "INSERT INTO projects(name,domain,domain_port) VALUES ('restore-app','old.example.com',8080)",
+  ).run();
+  const valid = runBackup({ dir });
+  expect(restore().stdout.toString().trim()).toBe(basename(valid.path));
+  const result = restore(basename(valid.path));
+  if (!result.success) throw new Error(result.stderr.toString());
+  expect(readFileSync(routes, "utf8")).toContain("old.example.com");
+  expect(readFileSync(routes, "utf8")).toContain("moor-restore-app:8080");
+  expect(readFileSync(routes, "utf8")).not.toContain("new.example.com");
+  expect(readFileSync(config, "utf8")).toBe("custom configuration");
+  rmSync(routes);
+  rmSync(config);
+  expect(restore(basename(valid.path)).success).toBe(true);
+  expect(readFileSync(routes, "utf8")).toContain("old.example.com");
+  expect(readFileSync(config, "utf8")).toContain("import /app/data/moor-routes");
 });
