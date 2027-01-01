@@ -383,6 +383,7 @@ async function restoreInterruptedReplacement(
 
 export async function recoverInterruptedReplacements(
   partialDeps?: Partial<DeployDeps>,
+  stop?: AbortSignal,
 ): Promise<void> {
   const deps = makeDeployDeps(partialDeps);
   const projects = db
@@ -391,6 +392,7 @@ export async function recoverInterruptedReplacements(
   for (const project of projects) {
     try {
       await withProjectLifecycleLocks(project, async () => {
+        if (stop?.aborted) return;
         const current = refreshProjectLifecycleState(project, deps);
         if (!current?.container_id) return;
         const inspected = await deps.inspectContainer(current.container_id);

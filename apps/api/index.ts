@@ -61,7 +61,8 @@ const server = Bun.serve({
   websocket: terminalWebSocket,
 });
 
-void recoverInterruptedReplacements();
+const stopRecovery = new AbortController();
+const recovery = recoverInterruptedReplacements(undefined, stopRecovery.signal);
 startCronScheduler();
 startSessionCleanup();
 setInterval(cleanExpiredSessions, 3600_000);
@@ -99,6 +100,7 @@ const shutdown = async () => {
     stopDockerEventConsumer();
     stopHistoryRetention();
     stopCronScheduler();
+    stopRecovery.abort();
     void server.stop();
 
     const interruptedTargets: Array<{ projectId: number; containerId: string | null }> = [];
@@ -135,6 +137,7 @@ const shutdown = async () => {
         .map((t) => reconcileProjectStatusAfterInterrupt(t.projectId, t.containerId)),
     );
 
+    await recovery;
     await new Promise((r) => setTimeout(r, 250));
   } finally {
     clearTimeout(hardExit);
