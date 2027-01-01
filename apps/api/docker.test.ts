@@ -146,6 +146,7 @@ describe("buildImageStreaming", () => {
     expect(url.pathname).toBe("/v1.44/build");
     expect(url.searchParams.get("version")).toBe("2");
     expect(url.searchParams.get("session")).toBe("test-session");
+    expect(url.searchParams.get("buildargs")).toBe('{"BUILDKIT_CONTEXT_KEEP_GIT_DIR":"1"}');
     expect(url.searchParams.get("remote")).toBe("https://github.com/acme/app.git#main");
     expect(url.searchParams.get("dockerfile")).toBe("Dockerfile.prod");
     expect(url.searchParams.get("t")).toBe("moor/app:latest");

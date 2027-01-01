@@ -289,6 +289,7 @@ async function streamBuild(
     dockerfile,
     version: "2",
     session: sessionId,
+    buildargs: JSON.stringify({ BUILDKIT_CONTEXT_KEEP_GIT_DIR: "1" }),
   });
   if (noCache) params.set("nocache", "true");
   writeLog(
