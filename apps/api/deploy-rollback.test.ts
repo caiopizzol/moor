@@ -36,12 +36,13 @@ beforeEach(() => {
     if (path === "new/json") return Response.json({ State: { Running: true } });
     if (path === "old/json")
       return Response.json({ Name: oldName, Image: oldImage, State: { Running: oldRunning } });
-    if (path.startsWith("/v1.44/images/"))
+    if (path.startsWith("/v1.44/images/") && fail !== "images")
       return Response.json({ Config: { ExposedPorts: { "9090/tcp": {} } } });
     if (path === "json") return Response.json([]);
     if (path === "create?name=moor-app" && typeof init?.body === "string")
       createBody = JSON.parse(init.body);
-    if (fail && path.startsWith(fail)) return new Response("failed " + fail, { status: 500 });
+    if (fail && (path.startsWith(fail) || path.startsWith(`/v1.44/${fail}/`)))
+      return new Response("failed " + fail, { status: 500 });
     if (path === "create?name=moor-app") return Response.json({ Id: "new" });
     if (path.startsWith("old/rename")) oldName = "/" + url.searchParams.get("name");
     if (path === "old/start") oldRunning = true;
@@ -251,6 +252,15 @@ test("a failed pull never stops the previous container or applies settings", asy
     domain: "old.example.com",
   });
   expect(db.query("SELECT value FROM env_vars").get()).toEqual({ value: "old" });
+});
+
+test("a failed image inspection leaves the serving container and its ports alone", async () => {
+  fail = "images";
+  const stream = await redeploy();
+  expect(stream).toContain("Image inspect failed");
+  expect(requests).not.toContain("old/stop?t=10");
+  expect(stored()).toMatchObject({ status: "running", container_id: "old" });
+  expect(db.query("SELECT host_port FROM port_mappings").all()).toEqual([{ host_port: 8080 }]);
 });
 
 test("a failed rename leaves the original container running", async () => {

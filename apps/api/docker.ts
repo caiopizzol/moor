@@ -935,19 +935,15 @@ export async function execInContainerStreaming(
 }
 
 export async function getImageExposedPorts(imageTag: string): Promise<number[]> {
-  try {
-    const res = await dockerFetch(`/v1.44/images/${encodeURIComponent(imageTag)}/json`);
-    if (!res.ok) return [];
-    const data = await readJsonValue(res);
-    const config = isJsonObject(data) && isJsonObject(data.Config) ? data.Config : undefined;
-    const exposed = config && isJsonObject(config.ExposedPorts) ? config.ExposedPorts : undefined;
-    if (!exposed) return [];
-    return Object.keys(exposed)
-      .map((k) => Number.parseInt(k, 10))
-      .filter((n) => !Number.isNaN(n));
-  } catch {
-    return [];
-  }
+  const res = await dockerFetch(`/v1.44/images/${encodeURIComponent(imageTag)}/json`);
+  if (!res.ok) throw new Error(`Image inspect failed (${res.status}): ${await res.text()}`);
+  const data = await readJsonValue(res);
+  const config = isJsonObject(data) && isJsonObject(data.Config) ? data.Config : undefined;
+  const exposed = config && isJsonObject(config.ExposedPorts) ? config.ExposedPorts : undefined;
+  if (!exposed) return [];
+  return Object.keys(exposed)
+    .map((k) => Number.parseInt(k, 10))
+    .filter((n) => !Number.isNaN(n));
 }
 
 export type LogsFetchResult =
