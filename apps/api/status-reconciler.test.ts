@@ -724,7 +724,17 @@ describe("realInspect response validation", () => {
     for (const [Healthcheck, deadlineMs] of [
       [
         { StartPeriod: 60 * second, Interval: 10 * second, Timeout: 2 * second, Retries: 2 },
-        91_000,
+        96_000,
+      ],
+      [
+        {
+          StartPeriod: 5 * second,
+          StartInterval: 30 * second,
+          Interval: second,
+          Timeout: second,
+          Retries: 1,
+        },
+        43_000,
       ],
       [{ Test: ["CMD", "true"] }, 215_000],
     ] as const) {

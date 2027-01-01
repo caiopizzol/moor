@@ -59,7 +59,9 @@ function healthDeadlineMs(config: unknown): number {
   }
   const retries = typeof check.Retries === "number" && check.Retries > 0 ? check.Retries : 3;
   const timeout = duration(check.Timeout, 30_000);
-  const lastUncountedProbeEnds = duration(check.StartPeriod, 0) + timeout;
+  const startPeriod = duration(check.StartPeriod, 0);
+  const startInterval = startPeriod > 0 ? duration(check.StartInterval, 5_000) : 0;
+  const lastUncountedProbeEnds = startPeriod + startInterval + timeout;
   return lastUncountedProbeEnds + retries * (duration(check.Interval, 30_000) + timeout) + 5_000;
 }
 
