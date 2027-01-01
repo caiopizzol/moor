@@ -89,7 +89,7 @@ export function readContainerState(
 }
 
 export type InspectResult =
-  | { ok: true; state: ContainerState }
+  | { ok: true; state: ContainerState; imageId?: string }
   | { ok: false; kind: "missing" }
   | { ok: false; kind: "error"; message: string };
 
@@ -114,7 +114,11 @@ export const realInspect: Inspector = async (containerId: string) => {
     if (!state) {
       return { ok: false, kind: "error", message: "inspect returned no valid State object" };
     }
-    return { ok: true, state };
+    return {
+      ok: true,
+      state,
+      imageId: isJsonObject(data) && typeof data.Image === "string" ? data.Image : undefined,
+    };
   } catch (e) {
     return {
       ok: false,

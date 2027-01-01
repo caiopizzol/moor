@@ -86,6 +86,10 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
       ops.push(`pull:${imageRef}:aborted=${signal?.aborted ?? false}`);
       onLine("pull line\n");
     },
+    saveProjectPorts: () => {},
+    startContainer: async () => {},
+    renameContainer: async () => {},
+    removeContainer: async () => {},
     autoDetectPorts: async (projectId, imageTag) => {
       ops.push(`detectPorts:${projectId}:${imageTag}`);
       return [{ host_port: 18080, container_port: 8080 }];
@@ -144,6 +148,10 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     syncCaddyRoutes: async () => {
       ops.push("caddy");
     },
+    changeCaddyRoutes: (change) =>
+      change(async () => {
+        ops.push("caddy");
+      }),
     updateProjectImageTag: (projectId, imageTag) => {
       ops.push(`image:${projectId}:${imageTag}`);
     },
@@ -505,7 +513,11 @@ describe("startProject with an existing container", () => {
       { noCache: false },
       makeDeps(ops, { inspectContainer: async () => ({ ok: true, state: { Running: true } }) }),
     );
-    expect(lifecycleOps(ops)).toEqual(["create", "status:running:container-1"]);
+    expect(lifecycleOps(ops)).toEqual([
+      "stop:container-old",
+      "create",
+      "status:running:container-1",
+    ]);
   });
 });
 

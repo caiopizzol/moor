@@ -23,6 +23,7 @@ import {
   type Project,
   type ProjectActionResult,
 } from "../deploy";
+import { previewSettings } from "../deploy-settings";
 import { requireNotDraining } from "../drain";
 import { performCheck } from "../source-check";
 import { errorResponse, readJsonObject, responseErrorMessage } from "../http";
@@ -35,7 +36,7 @@ import {
 } from "../volumes";
 import { listProjectEnvs, replaceProjectEnvs } from "./envs";
 import { setProjectFile } from "./files";
-import { createProject, updateProject } from "./projects";
+import { createProject, saveProjectUpdate, updateProject } from "./projects";
 import { addProjectVolume } from "./volumes";
 
 type DeployRouteDeps = {
@@ -116,7 +117,7 @@ export async function handleDeploy(
   };
 
   try {
-    const existing = db
+    let existing = db
       .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
         "SELECT * FROM projects WHERE name = ?",
       )
@@ -130,7 +131,7 @@ export async function handleDeploy(
     if (
       existing &&
       shouldRun &&
-      Array.from(activeBuildRuns.values()).some((run) => run.projectId === existing.id)
+      Array.from(activeBuildRuns.values()).some((run) => run.projectId === existing?.id)
     ) {
       return Response.json(
         {
@@ -152,7 +153,13 @@ export async function handleDeploy(
       }
     }
 
-    if (existing) releaseIdLock = await acquireProjectLifecycleLock(existing.id);
+    if (existing) {
+      releaseIdLock = await acquireProjectLifecycleLock(existing.id);
+      existing = db
+        .query<Project, [number, string]>("SELECT * FROM projects WHERE id = ? AND name = ?")
+        .get(existing.id, input.name);
+      if (!existing) return errorResponse("Project was renamed or removed before deployment", 409);
+    }
     if (shouldRun) {
       const drained = deps.requireNotDraining();
       if (drained) return drained;
@@ -182,13 +189,14 @@ export async function handleDeploy(
       newVolumes.set(volume.name, volume);
     }
 
+    const stage = shouldRun && !!existing?.container_id;
+    const updateBody: UpdateProjectRequest = projectMetadata(input);
+    if (normalizedDomain !== undefined) updateBody.domain = normalizedDomain;
     let projectId: number;
     let projectName: string;
     let action: DeploySummary["action"];
     if (existing) {
-      const updateBody: UpdateProjectRequest = projectMetadata(input);
-      if (normalizedDomain !== undefined) updateBody.domain = normalizedDomain;
-      if (Object.keys(updateBody).length > 0) {
+      if (!stage && Object.keys(updateBody).length > 0) {
         const response = await updateProject(existing.id, updateBody);
         if (!response.ok) return await stepError("update", response);
       }
@@ -215,39 +223,51 @@ export async function handleDeploy(
       releaseIdLock = await acquireProjectLifecycleLock(projectId);
     }
 
-    for (const volume of newVolumes.values()) {
-      const response = addProjectVolume({ id: projectId, name: projectName }, volume);
-      if (!response.ok) {
-        return errorResponse(
-          `[volumes] failed to add ${volume.name}: ${await responseErrorMessage(response)}`,
-          response.status,
-        );
-      }
-    }
-
-    for (const file of input.files ?? []) {
-      const response = setProjectFile(projectId, file);
-      if (!response.ok) {
-        return errorResponse(
-          `[files] failed to set ${file.path}: ${await responseErrorMessage(response)}`,
-          response.status,
-        );
-      }
-    }
-
     const envEntries = Object.entries(input.env ?? {}).map(([key, value]): [string, string] => [
       key.trim(),
       value,
     ]);
-    if (envEntries.length > 0) {
-      const merged = new Map(listProjectEnvs(projectId).map(({ key, value }) => [key, value]));
-      for (const [key, value] of envEntries) merged.set(key, value);
-      replaceProjectEnvs(
-        projectId,
-        Array.from(merged, ([key, value]) => ({ key, value })),
-      );
-    }
+    const configure = () => {
+      if (stage && Object.keys(updateBody).length > 0) {
+        const response = saveProjectUpdate(projectId, updateBody);
+        if (!response.ok) return { step: "update", response };
+      }
+      for (const volume of newVolumes.values()) {
+        const response = addProjectVolume({ id: projectId, name: projectName }, volume);
+        if (!response.ok) {
+          return { step: "volumes", response };
+        }
+      }
 
+      for (const file of input.files ?? []) {
+        const response = setProjectFile(projectId, file);
+        if (!response.ok) {
+          return { step: "files", response };
+        }
+      }
+
+      if (envEntries.length > 0) {
+        const merged = new Map(listProjectEnvs(projectId).map(({ key, value }) => [key, value]));
+        for (const [key, value] of envEntries) merged.set(key, value);
+        replaceProjectEnvs(
+          projectId,
+          Array.from(merged, ([key, value]) => ({ key, value })),
+        );
+      }
+
+      return null;
+    };
+
+    const prepare = () => {
+      const failure = configure();
+      if (failure) return failure;
+      return {
+        project: db.query<Project, [number]>("SELECT * FROM projects WHERE id = ?").get(projectId),
+      };
+    };
+    const prepared = stage ? previewSettings(prepare) : prepare();
+    if ("response" in prepared) return await stepError(prepared.step, prepared.response);
+    const { project } = prepared;
     const summary: DeploySummary = {
       action,
       project_id: projectId,
@@ -260,13 +280,28 @@ export async function handleDeploy(
 
     if (!shouldRun) return deployStreamResponse(summary);
 
-    const project = db
-      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
-        "SELECT * FROM projects WHERE id = ?",
-      )
-      .get(projectId);
     if (!project) return errorResponse("[run] Project not found after configuration", 500);
-    const result = await deps.runProject(project, { noCache: false, lifecycleLockHeld: true });
+    const result = await deps.runProject(project, {
+      noCache: false,
+      lifecycleLockHeld: true,
+      ...(stage
+        ? {
+            previousDomain: existing?.domain,
+            applySettings: () => {
+              if (
+                normalizedDomain &&
+                db
+                  .query("SELECT 1 FROM projects WHERE lower(trim(domain)) = ? AND id != ?")
+                  .get(normalizedDomain, projectId)
+              ) {
+                throw new Error("Domain is already in use by another project");
+              }
+              const failure = configure();
+              if (failure) throw new Error("Failed to apply deployment settings: " + failure.step);
+            },
+          }
+        : {}),
+    });
     if (result.kind === "response") return await stepError("run", result.response);
     if (result.kind === "json" && result.status !== undefined && result.status >= 400) {
       const error = `[run] ${JSON.stringify(result.body) ?? String(result.body)}`;

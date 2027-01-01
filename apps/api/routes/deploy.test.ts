@@ -78,10 +78,16 @@ function realDeployDeps(options: { gate?: Promise<void>; failure?: string }): Pa
       if (options.gate) await options.gate;
       if (options.failure) throw new Error(options.failure);
     },
+    refreshLiveState: async () => {},
+    inspectContainer: async () => ({ ok: true, state: { Running: true } }),
+    stopContainer: async () => ({ wasRunning: true }),
+    renameContainer: async () => {},
+    removeContainer: async () => {},
     createAndStartContainer: async () => "container-agent-smoke",
     waitForStartup: async () => ({ ok: true }),
     autoDetectPorts: async () => [],
     syncCaddyRoutes: async () => {},
+    changeCaddyRoutes: (change) => change(async () => {}),
   };
 }
 

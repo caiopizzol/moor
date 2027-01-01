@@ -461,6 +461,7 @@ export async function startOrCleanup(
 }
 
 export type ContainerExtras = {
+  replaceContainerId?: string | null;
   command?: string[] | null;
   entrypoint?: string[] | null;
   files?: ResolvedFile[];
@@ -598,11 +599,8 @@ export async function createAndStartContainer(
   const networkName = await findAppNetworkName(fetchImpl);
   const rotateJsonLogs = await usesJsonFileLogs(fetchImpl);
 
-  try {
-    writeLog(`[createContainer] removing existing container ${name}...`);
-    await fetchImpl(`/v1.44/containers/${name}?force=true`, { method: "DELETE" });
-  } catch {
-    writeLog("[createContainer] no existing container to remove");
+  if (extras.replaceContainerId) {
+    await removeContainerWithFetch(extras.replaceContainerId, fetchImpl);
   }
 
   const body = buildContainerCreateBody({
@@ -639,16 +637,27 @@ export async function createAndStartContainer(
         await putContainerArchive(Id, files, fetchImpl);
       }
 
-      const startRes = await fetchImpl(`/v1.44/containers/${Id}/start`, { method: "POST" });
-      if (!startRes.ok && startRes.status !== 304) {
-        const err = await startRes.text();
-        throw new Error(`Container start failed: ${err}`);
-      }
+      await startContainer(Id, fetchImpl);
     },
     async (containerId) => removeContainerWithFetch(containerId, fetchImpl),
   );
 
   return Id;
+}
+
+export async function startContainer(
+  id: string,
+  fetchImpl: DockerFetch = dockerFetch,
+): Promise<void> {
+  const res = await fetchImpl(`/v1.44/containers/${id}/start`, { method: "POST" });
+  if (!res.ok && res.status !== 304) throw new Error(`Container start failed: ${await res.text()}`);
+}
+
+export async function renameContainer(id: string, name: string): Promise<void> {
+  const res = await dockerFetch(`/v1.44/containers/${id}/rename?name=${encodeURIComponent(name)}`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Container rename failed: ${await res.text()}`);
 }
 
 export async function stopContainer(containerId: string): Promise<{ wasRunning: boolean }> {
