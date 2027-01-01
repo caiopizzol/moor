@@ -49,6 +49,27 @@ test("cron completion preserves the shutdown terminal record", async () => {
   expect(activeRuns.has(handle.runId)).toBe(false);
 });
 
+test("shutdown keeps the output a cron had already written", async () => {
+  const gate = Promise.withResolvers<void>();
+  const handle = startCron(fixture(), "container", async (_id, _cmd, opts) => {
+    opts?.output?.onStdout(Buffer.from("step 1 done\n"));
+    opts?.output?.onStderr(Buffer.from("slow disk"));
+    await gate.promise;
+    return { exitCode: 0, stdout: "", stderr: "" };
+  });
+  interruptActiveRuns();
+  const row = db.query("SELECT * FROM runs WHERE id = ?").get(handle.runId);
+  gate.resolve();
+  await handle.completion;
+  expect(row).toMatchObject({
+    exit_code: -1,
+    stdout: "step 1 done\n",
+    stdout_total_bytes: 12,
+    stderr: "slow disk\n[moor shutting down; cron run aborted]",
+    stderr_total_bytes: 48,
+  });
+});
+
 test("cron cancellation preserves kill outcomes and shares concurrent stop attempts", async () => {
   for (const scenario of [
     "clean",

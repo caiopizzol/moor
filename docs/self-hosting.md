@@ -113,12 +113,12 @@ docker compose start moor
 
 Set these in `.env`, then run `docker compose up -d`:
 
-| Variable                               | Effect                                                                                                                                     |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `MOOR_DB_BACKUP_INTERVAL_HOURS`        | Back up the database on a schedule. Off by default.                                                                                        |
-| `MOOR_CLEANUP_DANGLING_INTERVAL_HOURS` | Delete dangling images on a schedule. Off by default.                                                                                      |
-| `MOOR_HISTORY_RETENTION_DAYS`          | Keep samples, events and finished runs for 30 days by default. The last deploy per project stays. Set in the override under `environment`. |
-| `MOOR_MONITORED_DISKS`                 | Show other host disks in Moor's stats. Each one also needs the read-only mount shown below.                                                |
+| Variable                               | Effect                                                                                                                                                                             |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MOOR_DB_BACKUP_INTERVAL_HOURS`        | Back up the database on a schedule. Off by default.                                                                                                                                |
+| `MOOR_CLEANUP_DANGLING_INTERVAL_HOURS` | Delete dangling images on a schedule. Off by default.                                                                                                                              |
+| `MOOR_HISTORY_RETENTION_DAYS`          | Days to keep samples, events, finished runs and async execs. Default 30, also used for values below 1. The last deploy per project stays. Set in the override under `environment`. |
+| `MOOR_MONITORED_DISKS`                 | Show other host disks in Moor's stats. Each one also needs the read-only mount shown below.                                                                                        |
 
 Moor runs in a container, so it can't see a separate data disk until you mount it:
 

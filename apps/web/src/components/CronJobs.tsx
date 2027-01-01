@@ -4,6 +4,11 @@ import { api, type Cron, type Run } from "../lib/api";
 
 type Props = { projectId: number };
 
+function savedOutput(text: string | null, totalBytes: number | null): string | null {
+  if (!text || (totalBytes ?? 0) <= new TextEncoder().encode(text).length) return text;
+  return `[earlier output was not kept]\n${text}`;
+}
+
 function describeCron(schedule: string): string | null {
   const [min, hour, dom, mon, dow, ...rest] = schedule.trim().split(/\s+/);
   if (
@@ -528,7 +533,12 @@ export function CronJobs({ projectId }: Props) {
               const failed = !inProgress && run.exit_code !== 0;
               const statusClass = inProgress ? "running" : failed ? "failed" : "success";
               const expanded = expandedRun === run.id;
-              const output = [run.stdout, run.stderr].filter(Boolean).join("\n");
+              const output = [
+                savedOutput(run.stdout, run.stdout_total_bytes),
+                savedOutput(run.stderr, run.stderr_total_bytes),
+              ]
+                .filter(Boolean)
+                .join("\n");
 
               return (
                 <div key={run.id} className="cron-run-item">

@@ -69,9 +69,13 @@ export class TailBuffer {
   }
 
   get tail(): string {
-    return new TextDecoder("utf-8", { fatal: false }).decode(
-      this.buf.subarray(0, this.utf8EndBoundary()),
-    );
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    const text = decoder.decode(this.buf.subarray(0, this.utf8EndBoundary()));
+    const encoded = Buffer.from(text);
+    let start = encoded.length - this.capBytes;
+    if (start <= 0) return text;
+    while (((encoded[start] ?? 0) & 0xc0) === 0x80) start++;
+    return decoder.decode(encoded.subarray(start));
   }
 
   get totalBytes(): number {

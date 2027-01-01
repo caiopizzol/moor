@@ -9,6 +9,7 @@ type CronStopOutcome = { ok: boolean; live_remaining: number; message: string };
 type ActiveCron = {
   controller: AbortController;
   execId: string;
+  finalize: (exitCode: number, out: string, err: string) => void;
   stopOutcome?: Promise<CronStopOutcome>;
 };
 export const activeRuns = new Map<number, ActiveCron>();
@@ -187,9 +188,6 @@ export function startCron(
   );
 
   const controller = new AbortController();
-  const entry: ActiveCron = { controller, execId: "" };
-  activeRuns.set(run.id, entry);
-
   const stdout = new TailBuffer();
   const stderr = new TailBuffer();
   const finalize = (exitCode: number, out: string, err: string): void => {
@@ -216,6 +214,8 @@ export function startCron(
       run.id,
     );
   };
+  const entry: ActiveCron = { controller, execId: "", finalize };
+  activeRuns.set(run.id, entry);
 
   const completion = (async () => {
     try {
@@ -301,13 +301,9 @@ export function stopCronScheduler() {
 }
 
 export function interruptActiveRuns() {
-  const now = Date.now();
-  for (const [runId, active] of activeRuns) {
+  for (const active of activeRuns.values()) {
     active.controller.abort();
-    db.query(
-      `UPDATE runs SET finished_at = ?, finished_at_ms = ?, exit_code = -1, stderr = ?
-       WHERE id = ? AND finished_at IS NULL`,
-    ).run(new Date(now).toISOString(), now, "[moor shutting down; cron run aborted]", runId);
+    active.finalize(-1, "", "[moor shutting down; cron run aborted]");
   }
   activeRuns.clear();
 }

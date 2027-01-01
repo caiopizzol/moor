@@ -294,6 +294,7 @@ describe("schema migrations", () => {
         INSERT INTO projects(name) VALUES ('project');
         INSERT INTO crons(project_id,name,schedule,command) VALUES (1,'job','* * * * *','true');
         INSERT INTO runs(project_id,cron_id,stdout_total_bytes) VALUES (1,NULL,0),(1,NULL,NULL),(1,1,10);
+        INSERT INTO runs(project_id,cron_id,started_at,stdout_total_bytes) VALUES (1,NULL,'2026-05-01T10:00:00.000Z',7);
       `);
       runMigrations(db);
       db.exec(`
@@ -305,7 +306,7 @@ describe("schema migrations", () => {
           .query<{ kind: string }, []>("SELECT kind FROM runs ORDER BY id")
           .all()
           .map((row) => row.kind),
-      ).toEqual(["deploy", "cron", "cron", "cron", "deploy"]);
+      ).toEqual(["deploy", "cron", "cron", "cron", "cron", "deploy"]);
     });
   });
 

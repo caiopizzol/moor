@@ -291,7 +291,7 @@ export const schemaMigrations: readonly Migration[] = [
         "ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'cron' CHECK(kind IN ('deploy','cron'))",
       );
       db.exec(
-        "UPDATE runs SET kind = 'deploy' WHERE cron_id IS NULL AND stdout_total_bytes IS NOT NULL",
+        "UPDATE runs SET kind = 'deploy' WHERE cron_id IS NULL AND stdout_total_bytes IS NOT NULL AND started_at NOT LIKE '%T%'",
       );
       db.exec(`
         CREATE TRIGGER classify_deploy_after_insert AFTER INSERT ON runs
