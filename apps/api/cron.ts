@@ -2,6 +2,7 @@ import { writeError, writeLog } from "./log";
 import db, { requireRow } from "./db";
 import { execInContainer, killExec } from "./docker";
 import { getDrainState, isActive as isDrainActive } from "./drain";
+import { TailBuffer } from "./output-cap";
 import { requireLiveContainer } from "./status-reconciler";
 
 type CronStopOutcome = { ok: boolean; live_remaining: number; message: string };
@@ -189,13 +190,27 @@ export function startCron(
   const entry: ActiveCron = { controller, execId: "" };
   activeRuns.set(run.id, entry);
 
-  const finalize = (exitCode: number, stdout: string, stderr: string): void => {
+  const stdout = new TailBuffer();
+  const stderr = new TailBuffer();
+  const finalize = (exitCode: number, out: string, err: string): void => {
+    if (out) stdout.appendBytes(Buffer.from(out));
+    if (err) stderr.appendBytes(Buffer.from(err));
     const finish = Date.now();
     db.query(
       `UPDATE runs SET finished_at = ?, finished_at_ms = ?, exit_code = ?,
-                       stdout = ?, stderr = ?, duration_ms = ?
+                       stdout = ?, stderr = ?, stdout_total_bytes = ?, stderr_total_bytes = ?, duration_ms = ?
        WHERE id = ? AND finished_at IS NULL`,
-    ).run(new Date(finish).toISOString(), finish, exitCode, stdout, stderr, finish - start, run.id);
+    ).run(
+      new Date(finish).toISOString(),
+      finish,
+      exitCode,
+      stdout.tail,
+      stderr.tail,
+      stdout.totalBytes,
+      stderr.totalBytes,
+      finish - start,
+      run.id,
+    );
   };
 
   const completion = (async () => {
@@ -203,6 +218,10 @@ export function startCron(
       const result = await execute(containerId, cron.command, {
         signal: controller.signal,
         timeout_ms: cron.timeout_ms,
+        output: {
+          onStdout: (bytes) => stdout.appendBytes(bytes),
+          onStderr: (bytes) => stderr.appendBytes(bytes),
+        },
         onExecId: (id) => {
           entry.execId = id;
         },

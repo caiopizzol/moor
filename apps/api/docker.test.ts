@@ -538,7 +538,10 @@ describe("exec exit-code inspection", () => {
   let restoreFetch: () => void = () => {};
   afterEach(() => restoreFetch());
 
-  function fakeExecDaemon(inspect: () => Response): {
+  function fakeExecDaemon(
+    inspect: () => Response,
+    output = () => new Response(new Uint8Array(0)),
+  ): {
     inspectCalls: () => number;
     execBodies: string[];
   } {
@@ -553,7 +556,8 @@ describe("exec exit-code inspection", () => {
         execBodies.push(typeof init?.body === "string" ? init.body : "");
         return Response.json({ Id: "exec-1" }, { status: 201 });
       }
-      if (pathname === "/v1.44/exec/exec-1/start") return new Response(new Uint8Array(0));
+      if (pathname === "/v1.44/exec/exec-1/start")
+        return execBodies.length === 1 ? output() : new Response(new Uint8Array(0));
       if (pathname === "/v1.44/exec/exec-1/json") {
         inspectCount++;
         return inspect();
@@ -622,6 +626,26 @@ describe("exec exit-code inspection", () => {
     expect(await execInContainerStreaming("container-1", "true", streamCallbacks)).toEqual({
       exitCode: 3,
     });
+    await settled(daemon, 2);
+  });
+
+  test("timed exec can stream frames without buffering the response", async () => {
+    const received: number[] = [];
+    const daemon = fakeExecDaemon(
+      () => Response.json({ ExitCode: 0 }),
+      () => {
+        const response = new Response(Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 2, 65, 66));
+        response.arrayBuffer = async () => {
+          throw new Error("unexpected buffering");
+        };
+        return response;
+      },
+    );
+    const result = await execInContainer("container-1", "true", {
+      output: { onStdout: (bytes) => received.push(...bytes), onStderr: () => {} },
+    });
+    expect(received).toEqual([65, 66]);
+    expect(result).toEqual({ exitCode: 0, stdout: "", stderr: "" });
     await settled(daemon, 2);
   });
 
