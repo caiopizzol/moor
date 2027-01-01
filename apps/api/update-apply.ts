@@ -1,15 +1,18 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DiscoveryResult, MountRecord } from "./compose-context";
+import type { ComposeContext, DiscoveryResult, MountRecord } from "./compose-context";
 import { discoverComposeContext } from "./compose-context";
 import { DEFAULT_KEEP_BACKUPS, defaultBackupDir, runBackup } from "./db-backup";
 import { SOCKET as SOCKET_PATH } from "./docker";
+import { realInspect, type Inspector } from "./status-reconciler";
+import { runScheduledIngest } from "./update-marker";
 import { readJsonValue } from "./http";
 import { disableDrain, enableDrain } from "./drain";
 import {
   finalizeAudit,
   hasInProgressAudit,
   insertAuditInProgress,
+  pendingLaunches,
   setBackupPath,
 } from "./update-audit";
 import {
@@ -90,6 +93,7 @@ export type ApplyDeps = {
   takeBackup: (dir: string) => Promise<{ path: string }>;
   writeFile: (path: string, content: string) => void;
   launchRespawner: RespawnerLauncher;
+  inspectRespawner: Inspector;
   resolveDataDir: () => string;
 
   runningVersion: () => string;
@@ -106,6 +110,7 @@ function makeDefaultDeps(): ApplyDeps {
     },
     writeFile: (path, content) => writeFileSync(path, content, { mode: 0o600 }),
 
+    inspectRespawner: realInspect,
     launchRespawner: (opts) => realLaunchRespawner(opts),
     resolveDataDir: defaultBackupDir,
     runningVersion: readPackageVersion,
@@ -193,7 +198,7 @@ export async function applyUpdate(
   if (!ctx.ok) {
     return { ok: false, error: { code: "context_failed", reason: ctx.error.message } };
   }
-  const { labels, data_mount, default_network } = ctx.context;
+  const { labels } = ctx.context;
 
   if (!isValidServiceName(labels.service)) {
     return {
@@ -217,6 +222,7 @@ export async function applyUpdate(
     };
   }
 
+  if (hasInProgressAudit()) await runScheduledIngest(deps.resolveDataDir(), deps.inspectRespawner);
   if (hasInProgressAudit()) {
     return { ok: false, error: { code: "already_in_progress" } };
   }
@@ -226,6 +232,21 @@ export async function applyUpdate(
     prev_image_id: current.image_id,
   });
 
+  pendingLaunches.add(auditId);
+  try {
+    return await launchUpdate(deps, auditId, targetDigest, current.image_id, ctx.context);
+  } finally {
+    pendingLaunches.delete(auditId);
+  }
+}
+
+async function launchUpdate(
+  deps: ApplyDeps,
+  auditId: number,
+  targetDigest: string,
+  prevImageId: string,
+  { labels, data_mount, default_network }: ComposeContext,
+): Promise<ApplyResult> {
   enableDrain({ reason: DRAIN_REASON(auditId), ttl_minutes: DRAIN_TTL_MIN });
 
   const failAndReturn = (error: ApplyError, errorLog: string): ApplyResult => {
@@ -273,7 +294,7 @@ export async function applyUpdate(
     const contextJson = buildUpdateContextJson({
       audit_id: auditId,
       target_digest: targetDigest,
-      prev_image_id: current.image_id,
+      prev_image_id: prevImageId,
       service: labels.service,
       working_dir: labels.working_dir,
       config_files: labels.config_files,

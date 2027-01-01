@@ -20,10 +20,9 @@ import {
 import { terminalWebSocket } from "./terminal";
 import { clearAllSessions, startSessionCleanup } from "./terminal-sessions";
 import { sweepAllArtifacts } from "./update-artifacts";
-import { sweepStaleInProgress } from "./update-audit";
 import {
   defaultMarkerDir,
-  ingestAllMarkers,
+  runScheduledIngest,
   startMarkerPoller,
   stopMarkerPoller,
 } from "./update-marker";
@@ -32,28 +31,7 @@ checkInitialPassword();
 checkPasswordReset();
 void ensureRoutesFile();
 
-{
-  const dir = defaultMarkerDir();
-  if (dir !== "") {
-    const ingestResults = ingestAllMarkers(dir);
-    if (ingestResults.length > 0) {
-      writeLog(
-        `[update-marker] boot ingest: ${ingestResults.length} marker(s); kinds: ${ingestResults
-          .map((r) => r.kind)
-          .join(",")}`,
-      );
-    }
-  }
-}
-
-{
-  const sweptIds = sweepStaleInProgress();
-  if (sweptIds.length > 0) {
-    writeWarn(
-      `[update-audit] swept ${sweptIds.length} stale 'in_progress' row(s) to 'crashed': ${sweptIds.join(", ")}`,
-    );
-  }
-}
+await runScheduledIngest();
 
 {
   const dir = defaultMarkerDir();
