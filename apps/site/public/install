@@ -31,6 +31,18 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
+# The published images are amd64 only. Ask Docker first, since it may run on another machine. This
+# user may not be able to reach it yet, so fall back to this machine.
+arch=$(docker info --format '{{.Architecture}}' 2>/dev/null) || arch=""
+[ -n "$arch" ] || arch=$(uname -m)
+case "$arch" in
+  x86_64 | amd64) ;;
+  *)
+    echo "Error: moor's images need an x86-64 (amd64) server, but this one is $arch." >&2
+    exit 1
+    ;;
+esac
+
 # Download compose file
 curl -fsSL "$BASE/docker-compose.yml" -o docker-compose.yml
 

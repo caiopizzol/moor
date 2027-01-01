@@ -11,9 +11,13 @@ type DomainProject = {
   domain_port: number | null;
 };
 
+export type ApplyRoutes = (savedProjectId?: number) => Promise<void>;
+
 type DomainRoute = { name: string; domain: string; port: number };
 
 const DATA_DIR = resolve(import.meta.dir, "..", "..", "data");
+const CADDY_ROUTES_PATH = resolve(DATA_DIR, "moor-routes");
+const UNKNOWN_PORT = 80;
 
 const DEFAULT_CADDYFILE = `\
 :80 {
@@ -39,14 +43,22 @@ function generateRoutes(routes: DomainRoute[]): string {
     .concat("\n");
 }
 
-export async function syncCaddyRoutes(): Promise<void> {
-  await writeCaddyRoutes(DATA_DIR);
-  await reloadCaddy();
+export class CaddyRejectedRoutesError extends Error {}
+
+let lastChange: Promise<unknown> = Promise.resolve();
+
+export function changeCaddyRoutes<T>(change: (applyRoutes: ApplyRoutes) => Promise<T>): Promise<T> {
+  const result = lastChange.then(() => change(applyRoutes));
+  lastChange = result.catch(() => {});
+  return result;
 }
 
-export async function writeCaddyRoutes(dir: string): Promise<void> {
-  const routesPath = resolve(dir, "moor-routes");
-  const projects = db
+export function syncCaddyRoutes(): Promise<void> {
+  return changeCaddyRoutes((applyRoutes) => applyRoutes());
+}
+
+function domainProjects(): DomainProject[] {
+  return db
     .query<DomainProject, import("bun:sqlite").SQLQueryBindings[]>(
       `SELECT id, name, domain,
               COALESCE(domain_port, (SELECT container_port FROM port_mappings WHERE project_id = projects.id ORDER BY container_port LIMIT 1)) AS domain_port
@@ -54,29 +66,59 @@ export async function writeCaddyRoutes(dir: string): Promise<void> {
        WHERE domain IS NOT NULL AND domain != ''`,
     )
     .all();
-
-  const routes = toRoutes(projects);
-  await Bun.write(routesPath, generateRoutes(routes));
-  writeLog(`[caddy] wrote ${routes.length} route(s) to ${routesPath}`);
 }
 
-async function reloadCaddy(): Promise<void> {
+export async function writeCaddyRoutes(dir: string): Promise<void> {
+  await Bun.write(resolve(dir, "moor-routes"), generateRoutes(toRoutes(domainProjects())));
+}
+
+async function applyRoutes(savedProjectId?: number): Promise<void> {
+  const projects = domainProjects();
+  const routes = toRoutes(projects);
+
+  const checkedRoutes = toRoutes(
+    projects.map((p) =>
+      p.id === savedProjectId ? { ...p, domain_port: p.domain_port ?? UNKNOWN_PORT } : p,
+    ),
+  );
+  const previousFile = Bun.file(CADDY_ROUTES_PATH);
+  const previousRoutes = (await previousFile.exists())
+    ? await previousFile.text()
+    : generateRoutes([]);
+  await Bun.write(CADDY_ROUTES_PATH, generateRoutes(checkedRoutes));
+
+  let rejection: string | null = null;
+  try {
+    rejection = await runCaddy("validate");
+  } finally {
+    if (!rejection) await Bun.write(CADDY_ROUTES_PATH, generateRoutes(routes));
+  }
+  if (rejection) {
+    await Bun.write(CADDY_ROUTES_PATH, previousRoutes).catch((error: unknown) => {
+      rejection += `\nThe previous routes file could not be restored: ${String(error)}`;
+    });
+    throw new CaddyRejectedRoutesError(rejection);
+  }
+  writeLog(`[caddy] wrote ${routes.length} route(s) to ${CADDY_ROUTES_PATH}`);
+
+  const failure = await runCaddy("reload");
+  if (failure) throw new Error(failure);
+}
+
+async function runCaddy(command: "validate" | "reload"): Promise<string | null> {
   if (process.env.MOOR_SKIP_CADDY_RELOAD === "1") {
-    writeWarn("[caddy] reload skipped: MOOR_SKIP_CADDY_RELOAD=1");
-    return;
+    writeWarn(`[caddy] ${command} skipped: MOOR_SKIP_CADDY_RELOAD=1`);
+    return null;
   }
 
   const caddyContainerId = await findCaddyContainerId();
   const { exitCode, stdout, stderr } = await execInContainer(
     caddyContainerId,
-    "caddy reload --config /app/data/Caddyfile --adapter caddyfile",
+    `caddy ${command} --config /app/data/Caddyfile --adapter caddyfile`,
   );
-
-  if (exitCode !== 0) {
-    const detail = stderr.trim() || stdout.trim() || "no output";
-    throw new Error(`caddy reload exited ${exitCode}: ${detail}`);
-  }
-  writeLog("[caddy] reloaded successfully");
+  return exitCode === 0
+    ? null
+    : `caddy ${command} exited ${exitCode}: ${stderr.trim() || stdout.trim() || "no output"}`;
 }
 
 export async function ensureRoutesFile(dir = DATA_DIR): Promise<void> {
