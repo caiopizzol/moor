@@ -21,6 +21,7 @@ export type ContainerState = {
   OOMKilled?: boolean;
   RestartCount?: number;
   StartedAt?: string;
+  Health?: { Status: string; deadlineMs: number };
 };
 
 function restartedRecently(state: ContainerState, nowMs: number): boolean {
@@ -51,7 +52,24 @@ export function parseContainerState(
   return { live_status: "error", live_exit_code: exitCode };
 }
 
-export function readContainerState(value: unknown, restartCount?: unknown): ContainerState | null {
+function healthDeadlineMs(config: unknown): number {
+  const check = isJsonObject(config) ? config : {};
+  function duration(value: unknown, fallback: number): number {
+    return typeof value === "number" && value > 0 ? value / 1_000_000 : fallback;
+  }
+  const retries = typeof check.Retries === "number" && check.Retries > 0 ? check.Retries : 3;
+  return (
+    duration(check.StartPeriod, 0) +
+    retries * (duration(check.Interval, 30_000) + duration(check.Timeout, 30_000)) +
+    5_000
+  );
+}
+
+export function readContainerState(
+  value: unknown,
+  restartCount?: unknown,
+  healthcheck?: unknown,
+): ContainerState | null {
   if (!isJsonObject(value) || typeof value.Running !== "boolean") return null;
   const state: ContainerState = { Running: value.Running };
   if (typeof value.Restarting === "boolean") state.Restarting = value.Restarting;
@@ -59,6 +77,13 @@ export function readContainerState(value: unknown, restartCount?: unknown): Cont
   if (typeof value.ExitCode === "number") state.ExitCode = value.ExitCode;
   if (typeof value.OOMKilled === "boolean") state.OOMKilled = value.OOMKilled;
   if (typeof value.StartedAt === "string") state.StartedAt = value.StartedAt;
+  if (
+    isJsonObject(value.Health) &&
+    typeof value.Health.Status === "string" &&
+    value.Health.Status !== "none"
+  ) {
+    state.Health = { Status: value.Health.Status, deadlineMs: healthDeadlineMs(healthcheck) };
+  }
   if (typeof restartCount === "number") state.RestartCount = restartCount;
   return state;
 }
@@ -81,7 +106,11 @@ export const realInspect: Inspector = async (containerId: string) => {
       return { ok: false, kind: "error", message: `inspect ${res.status}` };
     }
     const data = await readJsonValue(res);
-    const state = isJsonObject(data) ? readContainerState(data.State, data.RestartCount) : null;
+    const healthcheck =
+      isJsonObject(data) && isJsonObject(data.Config) ? data.Config.Healthcheck : undefined;
+    const state = isJsonObject(data)
+      ? readContainerState(data.State, data.RestartCount, healthcheck)
+      : null;
     if (!state) {
       return { ok: false, kind: "error", message: "inspect returned no valid State object" };
     }

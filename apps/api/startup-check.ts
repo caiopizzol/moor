@@ -43,11 +43,14 @@ export async function waitForStartup(
   let lastCrash: ContainerState | null = null;
   let currentStart: string | undefined;
   let upSince = startedWatchingAt;
+  let deadlineMs = GIVE_UP_AFTER_MS;
 
   while (true) {
     const result = await inspect(containerId);
     const now = clock.now();
-    const timedOut = now - startedWatchingAt >= GIVE_UP_AFTER_MS;
+    if (result.ok && result.state.Health)
+      deadlineMs = Math.max(GIVE_UP_AFTER_MS, result.state.Health.deadlineMs);
+    const timedOut = now - startedWatchingAt >= deadlineMs;
 
     if (result.ok) {
       const { state } = result;
@@ -62,17 +65,34 @@ export async function waitForStartup(
         currentStart = state.StartedAt;
         upSince = now;
       }
-      if (now - upSince >= STABLE_AFTER_MS) {
+      if (state.Health && !state.Restarting && state.Health.Status !== "healthy") {
+        if (state.Health.Status === "unhealthy") {
+          return {
+            ok: false,
+            message: "Docker reported the container as unhealthy. Check its health check logs.",
+          };
+        }
+        if (timedOut)
+          return {
+            ok: false,
+            message: "Startup verification timed out waiting for a healthy container.",
+          };
+      } else if (now - upSince >= STABLE_AFTER_MS) {
         setProjectLiveState(projectId, containerId, "running", null);
         return { ok: true };
       }
-      if (timedOut && live_status === "running") return { ok: true };
+      if (timedOut && live_status === "running" && !state.Health) return { ok: true };
       if (timedOut) return crashLoop(lastCrash);
     } else if (result.kind === "missing") {
       setProjectLiveState(projectId, containerId, "missing", null);
       return crashed("container was removed");
     } else if (timedOut) {
-      return lastCrash ? crashLoop(lastCrash) : { ok: true };
+      return lastCrash
+        ? crashLoop(lastCrash)
+        : {
+            ok: false,
+            message: "Startup verification timed out. Docker inspection failed: " + result.message,
+          };
     }
 
     await clock.sleep(POLL_INTERVAL_MS);

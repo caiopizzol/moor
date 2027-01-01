@@ -5,6 +5,7 @@ import type { ContainerState, InspectResult } from "./status-reconciler";
 
 const { default: db, requireRow } = await import("./db");
 const { waitForStartup } = await import("./startup-check");
+const { readContainerState } = await import("./status-reconciler");
 
 const START = Date.parse("2026-12-22T09:00:00Z");
 let projectId = 0;
@@ -104,9 +105,18 @@ describe("waitForStartup", () => {
     expect(result).toEqual({ ok: true });
   });
 
-  test("an unreachable Docker does not turn a started container into a failure", async () => {
-    const { result } = await watch(() => ({ ok: false, kind: "error", message: "timeout" }));
-    expect(result).toEqual({ ok: true });
+  test("an unreachable Docker reports unverified startup without inventing a crash", async () => {
+    const { result, elapsedMs } = await watch(() => ({
+      ok: false,
+      kind: "error",
+      message: "timeout",
+    }));
+    expect(result).toEqual({
+      ok: false,
+      message: "Startup verification timed out. Docker inspection failed: timeout",
+    });
+    expect(elapsedMs).toBe(15_000);
+    expect(liveStatus()).toEqual({ live_status: null });
   });
 
   test("one failed inspect does not hide a crash", async () => {
@@ -149,5 +159,39 @@ describe("waitForStartup", () => {
     );
     expect(result).toEqual({ ok: true });
     expect(liveStatus()).toEqual({ live_status: "running" });
+  });
+});
+
+describe("Docker health checks", () => {
+  function checked(status: string): InspectResult {
+    const state = readContainerState({ Running: true, Health: { Status: status } }, 0, {
+      StartPeriod: 60_000_000_000,
+      Interval: 1_000_000_000,
+      Timeout: 1_000_000_000,
+      Retries: 2,
+    });
+    if (!state) throw new Error("Missing container state");
+    return container(state);
+  }
+
+  test("a running but unhealthy container fails deployment", async () => {
+    const { result } = await watch(() => checked("unhealthy"));
+    expect(result.ok).toBe(false);
+    expect(result).toHaveProperty("message", expect.stringContaining("unhealthy"));
+  });
+
+  test("waits through the configured start period for a healthy result", async () => {
+    const { result, elapsedMs } = await watch((ms) =>
+      checked(ms < 60_000 ? "starting" : "healthy"),
+    );
+    expect(result.ok).toBe(true);
+    expect(elapsedMs).toBe(60_000);
+  });
+
+  test("a health check stuck in starting times out as unverified", async () => {
+    const { result, elapsedMs } = await watch(() => checked("starting"));
+    expect(result.ok).toBe(false);
+    expect(result).toHaveProperty("message", expect.stringContaining("timed out"));
+    expect(elapsedMs).toBeGreaterThanOrEqual(64_000);
   });
 });
