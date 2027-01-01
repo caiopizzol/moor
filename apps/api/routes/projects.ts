@@ -136,7 +136,15 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
   if (req.method === "PUT" && id) {
     const body = await readProjectRequest(req);
     if (body instanceof Response) return body;
-    return withProjectLifecycleLock(id, () => updateProject(id, body));
+    const current = db
+      .query<{ id: number; name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT id, name FROM projects WHERE id = ?",
+      )
+      .get(id);
+    const renaming = current !== null && body.name !== undefined && body.name !== current.name;
+    return renaming
+      ? withProjectLifecycleLocks(current, () => updateProject(id, body))
+      : updateProject(id, body);
   }
 
   if (req.method === "DELETE" && id) {

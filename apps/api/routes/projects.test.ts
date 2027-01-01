@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { Project } from "../deploy";
 
 const { default: db, requireRow } = await import("../db");
-const { acquireProjectNameLifecycleLock, withProjectLifecycleLock } = await import("../deploy");
+const { acquireProjectNameLifecycleLock, startProject, withProjectLifecycleLock } =
+  await import("../deploy");
 const { handleProjects } = await import("./projects");
 
 const CREDENTIALED = "https://x-access-token:TOKEN_AAAA@github.com/owner/repo";
@@ -1151,4 +1153,47 @@ test("a project without a container can still be renamed", async () => {
   const { id } = insertProject("unused", null);
   const response = await call("PUT", `/api/projects/${id}`, { name: "renamed" });
   expect(await response.json()).toMatchObject({ name: "renamed" });
+});
+
+test("edits that keep the name do not wait for a running deployment", async () => {
+  const { id } = insertProject("building", null);
+  await withProjectLifecycleLock(id, async () => {
+    const edit = call("PUT", `/api/projects/${id}`, { name: "building", branch: "next" });
+    const response = await Promise.race([edit, Bun.sleep(100)]);
+    expect(response?.status).toBe(200);
+  });
+});
+
+test("a rename waits for a deployment that holds the project name", async () => {
+  const { id } = insertProject("held-name", null);
+  const releaseName = await acquireProjectNameLifecycleLock("held-name");
+  const rename = call("PUT", `/api/projects/${id}`, { name: "free-name" });
+  await Bun.sleep(5);
+  const during = await (await call("GET", `/api/projects/${id}`)).json();
+  releaseName();
+  expect(during).toMatchObject({ name: "held-name" });
+  expect((await rename).status).toBe(200);
+});
+
+test("a start requested under the old name does not create a container after a rename", async () => {
+  const { id } = insertProject("before-rename", null);
+  db.query("UPDATE projects SET image_tag = 'nginx:alpine' WHERE id = ?").run(id);
+  const project = requireRow(
+    db
+      .query<Project, import("bun:sqlite").SQLQueryBindings[]>(
+        "SELECT * FROM projects WHERE id = ?",
+      )
+      .get(id),
+  );
+  expect((await call("PUT", `/api/projects/${id}`, { name: "after-rename" })).status).toBe(200);
+  let created = false;
+  const result = await startProject(project, {
+    requireNotDraining: () => null,
+    createAndStartContainer: async () => {
+      created = true;
+      return "unexpected";
+    },
+  });
+  expect(result.kind === "response" && result.response.status).toBe(404);
+  expect(created).toBe(false);
 });
