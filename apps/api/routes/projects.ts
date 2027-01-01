@@ -3,7 +3,7 @@ import type {
   CreateProjectRequest,
   UpdateProjectRequest,
 } from "../../../packages/contract/src/index";
-import { CaddyRejectedRoutesError, syncCaddyRoutes } from "../caddy";
+import { CaddyRejectedRoutesError, changeCaddyRoutes, syncCaddyRoutes } from "../caddy";
 import { parseStringArray, serializeStringArray, validateStringArray } from "../container-config";
 import db from "../db";
 import { withProjectLifecycleLock, withProjectLifecycleLocks } from "../deploy";
@@ -17,7 +17,6 @@ import { collectProjectVolumeDockerNames } from "./volumes";
 type ProjectRow = {
   github_url?: string | null;
   domain?: string | null;
-  domain_port?: number | null;
 } & Record<string, unknown>;
 
 function presentProject(row: ProjectRow) {
@@ -70,14 +69,16 @@ function checkDomain(domain: string, projectId: number | null): Response | null 
 
 async function applyCaddySync(
   action: string,
+  applyRoutes: () => Promise<void>,
   onRejected?: { undo: () => void; outcome: string },
 ): Promise<Response | null> {
   try {
-    await syncCaddyRoutes(onRejected?.undo);
+    await applyRoutes();
     return null;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (e instanceof CaddyRejectedRoutesError) {
+      onRejected?.undo();
       const outcome = onRejected?.outcome ?? `${action} saved.`;
       return errorResponse(
         `${outcome} Caddy rejected the new routes and keeps serving the previous ones: ${msg}`,
@@ -195,7 +196,7 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
 
     let caddyFailure: Response | null = null;
     if (hadDomain) {
-      caddyFailure = await applyCaddySync("Project deletion");
+      caddyFailure = await applyCaddySync("Project deletion", syncCaddyRoutes);
     }
 
     const purgeFailures: Array<{ name: string; error: string }> = [];
@@ -315,6 +316,15 @@ function validateProjectName(name: string): string | null {
 }
 
 export async function createProject(body: Partial<CreateProjectRequest>): Promise<Response> {
+  return normalizeDomain(body.domain)
+    ? await changeCaddyRoutes((applyRoutes) => insertProject(body, applyRoutes))
+    : await insertProject(body, syncCaddyRoutes);
+}
+
+async function insertProject(
+  body: Partial<CreateProjectRequest>,
+  applyRoutes: () => Promise<void>,
+): Promise<Response> {
   const {
     name,
     github_url,
@@ -388,7 +398,7 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
   if (!result) return errorResponse("Unable to create project", 500);
 
   if (domain) {
-    const failed = await applyCaddySync("Project", {
+    const failed = await applyCaddySync("Project", applyRoutes, {
       undo: () => db.query("DELETE FROM projects WHERE id = ?").run(Number(result.id)),
       outcome: "The project was not created.",
     });
@@ -401,6 +411,16 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
 }
 
 export async function updateProject(id: number, body: UpdateProjectRequest): Promise<Response> {
+  return "domain" in body || "domain_port" in body
+    ? await changeCaddyRoutes((applyRoutes) => saveProject(id, body, applyRoutes))
+    : await saveProject(id, body, syncCaddyRoutes);
+}
+
+async function saveProject(
+  id: number,
+  body: UpdateProjectRequest,
+  applyRoutes: () => Promise<void>,
+): Promise<Response> {
   const fields: string[] = [];
   const values: (string | number | null)[] = [];
 
@@ -554,21 +574,13 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
   if (!row) return errorResponse("Not found", 404);
 
   if ("domain" in body || "domain_port" in body) {
-    const saved = { domain: row.domain ?? null, domain_port: row.domain_port ?? null };
     const undo = () =>
       db
-        .query(
-          "UPDATE projects SET domain = ?1, domain_port = ?2 WHERE id = ?3 AND domain IS ?4 AND domain_port IS ?5",
-        )
-        .run(
-          previous?.domain ?? null,
-          previous?.domain_port ?? null,
-          id,
-          saved.domain,
-          saved.domain_port,
-        );
+        .query("UPDATE projects SET domain = ?, domain_port = ? WHERE id = ?")
+        .run(previous?.domain ?? null, previous?.domain_port ?? null, id);
     const failed = await applyCaddySync(
       "Project",
+      applyRoutes,
       row.domain ? { undo, outcome: "The domain and its port were not changed." } : undefined,
     );
     if (failed) return failed;

@@ -299,15 +299,19 @@ describe("project domains", () => {
     expect((await create("fourth", "fourth.example.com")).status).toBe(201);
   });
 
-  test("a rejected change cannot undo a save made at the same time", async () => {
+  test.each(["before", "after"])("a save made just %s a rejected one is kept", async (order) => {
     const { id } = IdBody.parse(await (await create("app", "app.example.com")).json());
+    const save = () => call("PUT", `/api/projects/${id}`, { domain: "new.example.com" });
+    const reject = () => create("other", ownedByCaddyfile);
 
-    const [rejected, saved] = await Promise.all([
-      create("other", ownedByCaddyfile),
-      call("PUT", `/api/projects/${id}`, { domain: "new.example.com" }),
-    ]);
+    const responses = await Promise.all(
+      order === "before" ? [save(), reject()] : [reject(), save()],
+    );
 
-    expect([rejected.status, saved.status]).toEqual([500, 200]);
+    expect(responses.map(({ status }) => status)).toEqual(
+      order === "before" ? [200, 500] : [500, 200],
+    );
+    expect(savedDomains()).toEqual([{ name: "app", domain: "new.example.com", domain_port: 80 }]);
     expect(routes()).toContain("new.example.com");
     expect(routes()).not.toContain(ownedByCaddyfile);
   });

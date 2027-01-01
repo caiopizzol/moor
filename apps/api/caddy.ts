@@ -43,15 +43,21 @@ function generateRoutes(routes: DomainRoute[]): string {
 
 export class CaddyRejectedRoutesError extends Error {}
 
-let lastSync: Promise<void> = Promise.resolve();
+let lastChange: Promise<unknown> = Promise.resolve();
 
-export function syncCaddyRoutes(onRejected: () => void = () => {}): Promise<void> {
-  const sync = lastSync.then(() => applyRoutes(onRejected));
-  lastSync = sync.catch(() => {});
-  return sync;
+export function changeCaddyRoutes<T>(
+  change: (applyRoutes: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const result = lastChange.then(() => change(applyRoutes));
+  lastChange = result.catch(() => {});
+  return result;
 }
 
-async function applyRoutes(onRejected: () => void): Promise<void> {
+export function syncCaddyRoutes(): Promise<void> {
+  return changeCaddyRoutes((applyRoutes) => applyRoutes());
+}
+
+async function applyRoutes(): Promise<void> {
   const projects = db
     .query<DomainProject, import("bun:sqlite").SQLQueryBindings[]>(
       `SELECT id, name, domain,
@@ -73,7 +79,6 @@ async function applyRoutes(onRejected: () => void): Promise<void> {
     await reloadCaddy();
   } catch (error) {
     if (error instanceof CaddyRejectedRoutesError) {
-      onRejected();
       await Bun.write(CADDY_ROUTES_PATH, previousRoutes);
       writeWarn("[caddy] new routes rejected; kept the previous ones");
     }
