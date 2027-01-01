@@ -536,6 +536,18 @@ test("a deployment interrupted during a restore leaves the release to be started
   expectPreviousReleaseRestored();
 });
 
+test("a deployment interrupted while Docker is failing keeps a release that still needs restoring", async () => {
+  interruptReplacement();
+  await reconcileProjectStatusAfterInterrupt(301, "old", async () => ({
+    ok: false,
+    kind: "error",
+    message: "500",
+  }));
+  expect(stored()).toMatchObject({ status: "running", container_id: "old" });
+  await recoverInterruptedReplacements(interruptedDeps);
+  expectPreviousReleaseRestored();
+});
+
 test("records the previous release's state before replacing it", async () => {
   let during: unknown;
   await redeploy({

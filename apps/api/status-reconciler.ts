@@ -346,12 +346,18 @@ export async function reconcileProjectStatusAfterInterrupt(
   projectId: number,
   containerId: string | null,
   inspect: Inspector = realInspect,
-): Promise<"running" | "stopped" | "restoring"> {
+): Promise<"running" | "stopped" | "unchanged"> {
   let next: "running" | "stopped" = "stopped";
   if (containerId) {
     const result = await inspect(containerId);
     if (result.ok && result.name?.endsWith(previousContainerSuffix(containerId))) {
-      return "restoring";
+      return "unchanged";
+    }
+    if (!result.ok && result.kind === "error") {
+      const recorded = db
+        .query<{ status: string }, [number]>("SELECT status FROM projects WHERE id = ?")
+        .get(projectId);
+      if (recorded?.status === "running") return "unchanged";
     }
     if (result.ok && result.state.Running) next = "running";
   }
