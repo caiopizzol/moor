@@ -1,4 +1,4 @@
-import { buildKitProgress } from "./buildkit";
+import { BuildKitProgress } from "./buildkit";
 import { openBuildKitSession, type BuildKitSession } from "./buildkit-session";
 import { writeError, writeLog, writeWarn } from "./log";
 import { existsSync } from "node:fs";
@@ -214,14 +214,14 @@ export async function getPublishedHostPorts(
 
 function parseBuildLine(
   line: string,
-  steps: Set<string>,
+  progress: BuildKitProgress,
 ): { text: string; error?: boolean } | null {
   try {
     const parsed: unknown = JSON.parse(line);
     if (!isJsonObject(parsed)) return null;
     if (typeof parsed.error === "string") return { text: `ERROR: ${parsed.error}\n`, error: true };
     if (parsed.id === "moby.buildkit.trace" && typeof parsed.aux === "string") {
-      const text = buildKitProgress(parsed.aux, steps);
+      const text = progress.read(parsed.aux);
       return text ? { text } : null;
     }
     if (typeof parsed.stream === "string") return { text: parsed.stream };
@@ -310,7 +310,7 @@ async function streamBuild(
 
   const safeEmit = (text: string): void => onLine(redactCredentialsInText(text));
 
-  const steps = new Set<string>();
+  const progress = new BuildKitProgress();
   let buildError: string | null = null;
   let buffer = "";
   const reader = res.body?.getReader();
@@ -326,7 +326,7 @@ async function streamBuild(
     buffer = lines.pop() || "";
     for (const line of lines) {
       if (!line) continue;
-      const parsed = parseBuildLine(line, steps);
+      const parsed = parseBuildLine(line, progress);
       if (parsed) {
         safeEmit(parsed.text);
         if (parsed.error) buildError = parsed.text;
@@ -334,12 +334,15 @@ async function streamBuild(
     }
   }
   if (buffer) {
-    const parsed = parseBuildLine(buffer, steps);
+    const parsed = parseBuildLine(buffer, progress);
     if (parsed) {
       safeEmit(parsed.text);
       if (parsed.error) buildError = parsed.text;
     }
   }
+
+  const unfinished = progress.flush();
+  if (unfinished) safeEmit(unfinished);
 
   if (buildError) throw new Error(redactCredentialsInText(buildError));
 }

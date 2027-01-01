@@ -73,10 +73,11 @@ test("keeps HTTP/2 bytes that arrive together with the upgrade response", async 
   const answered = Promise.withResolvers<Buffer>();
   const path = await fakeDocker((_head, socket) => {
     const ping = Buffer.from([0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    const pong = Buffer.from([0, 0, 8, 6, 1, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
     let received = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
       received = Buffer.concat([received, chunk]);
-      if (received.includes(Buffer.from([0, 0, 8, 6, 1]))) answered.resolve(received);
+      if (received.includes(pong)) answered.resolve(received);
     });
     socket.write(
       Buffer.concat([

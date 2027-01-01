@@ -5,7 +5,7 @@ export type BuildKitSession = { id: string; close: () => void };
 
 const HANDSHAKE_TIMEOUT = 30_000;
 const GRPC_UNIMPLEMENTED = "12";
-const EMPTY_GRPC_MESSAGE = Buffer.alloc(5);
+const SERVING_RESPONSE = Buffer.from([0, 0, 0, 0, 2, 8, 1]);
 
 function serveAnonymousSession(socket: Socket): void {
   const server = createServer();
@@ -20,7 +20,7 @@ function serveAnonymousSession(socket: Socket): void {
     }
     stream.on("wantTrailers", () => stream.sendTrailers({ "grpc-status": "0" }));
     stream.respond(reply, { waitForTrailers: true });
-    stream.end(EMPTY_GRPC_MESSAGE);
+    stream.end(SERVING_RESPONSE);
   });
   server.emit("connection", socket);
   socket.resume();
