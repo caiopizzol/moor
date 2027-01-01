@@ -81,15 +81,17 @@ async function applyRoutes(savedProjectId?: number): Promise<void> {
     : generateRoutes([]);
   await Bun.write(CADDY_ROUTES_PATH, generateRoutes(checkedRoutes));
 
-  let keptRoutes = generateRoutes(routes);
+  let rejection: string | null = null;
   try {
-    const rejection = await runCaddy("validate");
-    if (rejection) {
-      keptRoutes = previousRoutes;
-      throw new CaddyRejectedRoutesError(rejection);
-    }
+    rejection = await runCaddy("validate");
   } finally {
-    await Bun.write(CADDY_ROUTES_PATH, keptRoutes);
+    if (!rejection) await Bun.write(CADDY_ROUTES_PATH, generateRoutes(routes));
+  }
+  if (rejection) {
+    await Bun.write(CADDY_ROUTES_PATH, previousRoutes).catch((error: unknown) => {
+      rejection += `\nThe previous routes file could not be restored: ${String(error)}`;
+    });
+    throw new CaddyRejectedRoutesError(rejection);
   }
   writeLog(`[caddy] wrote ${routes.length} route(s) to ${CADDY_ROUTES_PATH}`);
 

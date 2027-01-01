@@ -327,6 +327,22 @@ describe("project domains", () => {
     expect(routes()).toContain("next.example.com");
   });
 
+  test("a rejected project is removed even if the routes file cannot be restored", async () => {
+    await create("app", "app.example.com");
+    const write = spyOn(Bun, "write");
+    write.mockImplementationOnce(async () => {
+      writeFileSync(routesPath, ownedByCaddyfile);
+      return 0;
+    });
+    write.mockRejectedValueOnce(new Error("disk is full"));
+
+    const created = await create("other", ownedByCaddyfile);
+    write.mockRestore();
+
+    expect(await errorMessage(created)).toMatch(/^The project was not created.*disk is full/s);
+    expect(savedDomains()).toEqual([{ name: "app", domain: "app.example.com", domain_port: 80 }]);
+  });
+
   test("a valid domain stays saved when Caddy cannot reload", async () => {
     adminReachable = false;
 
