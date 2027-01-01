@@ -301,8 +301,13 @@ export const schemaMigrations: readonly Migration[] = [
         END
       `);
       db.exec(
-        "CREATE INDEX IF NOT EXISTS idx_finished_deploys ON runs(project_id, started_at_ms DESC, id DESC) WHERE kind = 'deploy' AND finished_at IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_runs_deploys ON runs(project_id, started_at_ms DESC, id DESC) WHERE kind = 'deploy'",
       );
+      for (const table of ["runs", "exec_runs"]) {
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_${table}_finished ON ${table}(COALESCE(finished_at_ms, strftime('%s', finished_at) * 1000)) WHERE finished_at IS NOT NULL`,
+        );
+      }
     },
   },
 ];
