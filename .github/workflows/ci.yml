@@ -35,7 +35,7 @@ jobs:
             import { buildTar } from "./apps/api/tar";
             const body = buildTar([{
               name: "Dockerfile", mode: 0o644,
-              content: "FROM busybox\nCOPY --chmod=755 Dockerfile /check\nRUN --mount=type=cache,target=/cache test -x /check && echo moor-build-ok\n"
+              content: "FROM busybox\nCOPY --chmod=755 Dockerfile /check\nRUN --mount=type=cache,target=/cache test -x /check && echo moor-build-$((40 + 2))\n"
             }]);
             let output = "";
             await buildImageStreaming("https://github.com/example/app", "main", "Dockerfile", "moor/build-test",
@@ -44,7 +44,7 @@ jobs:
                 url.searchParams.delete("remote");
                 return fetch(url, { ...options, unix: SOCKET, headers: { "Content-Type": "application/x-tar" }, body });
               });
-            if (!output.includes("moor-build-ok\n") || !output.includes("Built image:")) throw new Error(output);
+            if (!output.includes("moor-build-42\n") || !output.includes("Built image:")) throw new Error(output);
           '
       # The CLI publishes bundled output (prepack). Pack a dry-run tarball
       # so a broken bundle or a runtime workspace: specifier fails PR CI

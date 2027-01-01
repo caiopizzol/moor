@@ -18,14 +18,17 @@ export function buildKitProgress(trace: string, steps: Set<string>): string {
   try {
     for (const [kind, data] of messages(Buffer.from(trace, "base64"))) {
       if (kind !== vertex && kind !== log && kind !== warning) continue;
+      let name = "";
+      let started = false;
       for (const [field, bytes] of messages(data)) {
-        if (kind === vertex && field === 3) {
-          const name = decoder.decode(bytes);
-          if (!steps.has(name)) text += name + "\n";
-          steps.add(name);
-        }
+        if (kind === vertex && field === 3) name = decoder.decode(bytes);
+        if (kind === vertex && field === 5) started = true;
         if (kind === log && field === 4) text += decoder.decode(bytes);
         if (kind === warning && field === 3) text += "Warning: " + decoder.decode(bytes) + "\n";
+      }
+      if (started && !steps.has(name)) {
+        steps.add(name);
+        text += name + "\n";
       }
     }
   } catch {
