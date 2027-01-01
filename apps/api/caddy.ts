@@ -41,7 +41,17 @@ function generateRoutes(routes: DomainRoute[]): string {
     .concat("\n");
 }
 
-export async function syncCaddyRoutes(): Promise<void> {
+export class CaddyRejectedRoutesError extends Error {}
+
+let lastSync: Promise<void> = Promise.resolve();
+
+export function syncCaddyRoutes(onRejected: () => void = () => {}): Promise<void> {
+  const sync = lastSync.then(() => applyRoutes(onRejected));
+  lastSync = sync.catch(() => {});
+  return sync;
+}
+
+async function applyRoutes(onRejected: () => void): Promise<void> {
   const projects = db
     .query<DomainProject, import("bun:sqlite").SQLQueryBindings[]>(
       `SELECT id, name, domain,
@@ -52,10 +62,23 @@ export async function syncCaddyRoutes(): Promise<void> {
     .all();
 
   const routes = toRoutes(projects);
+  const previousFile = Bun.file(CADDY_ROUTES_PATH);
+  const previousRoutes = (await previousFile.exists())
+    ? await previousFile.text()
+    : generateRoutes([]);
   await Bun.write(CADDY_ROUTES_PATH, generateRoutes(routes));
   writeLog(`[caddy] wrote ${routes.length} route(s) to ${CADDY_ROUTES_PATH}`);
 
-  await reloadCaddy();
+  try {
+    await reloadCaddy();
+  } catch (error) {
+    if (error instanceof CaddyRejectedRoutesError) {
+      onRejected();
+      await Bun.write(CADDY_ROUTES_PATH, previousRoutes);
+      writeWarn("[caddy] new routes rejected; kept the previous ones");
+    }
+    throw error;
+  }
 }
 
 async function reloadCaddy(): Promise<void> {
@@ -72,7 +95,7 @@ async function reloadCaddy(): Promise<void> {
 
   if (exitCode !== 0) {
     const detail = stderr.trim() || stdout.trim() || "no output";
-    throw new Error(`caddy reload exited ${exitCode}: ${detail}`);
+    throw new CaddyRejectedRoutesError(`caddy reload exited ${exitCode}: ${detail}`);
   }
   writeLog("[caddy] reloaded successfully");
 }

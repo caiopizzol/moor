@@ -3,7 +3,7 @@ import type {
   CreateProjectRequest,
   UpdateProjectRequest,
 } from "../../../packages/contract/src/index";
-import { syncCaddyRoutes } from "../caddy";
+import { CaddyRejectedRoutesError, syncCaddyRoutes } from "../caddy";
 import { parseStringArray, serializeStringArray, validateStringArray } from "../container-config";
 import db from "../db";
 import { withProjectLifecycleLock, withProjectLifecycleLocks } from "../deploy";
@@ -14,7 +14,11 @@ import { reconcileGithubUrl, redactCredentials, serializeProject } from "../reda
 import { validateCpus, validateMemoryLimitMb } from "../resource-limits";
 import { collectProjectVolumeDockerNames } from "./volumes";
 
-type ProjectRow = { github_url?: string | null } & Record<string, unknown>;
+type ProjectRow = {
+  github_url?: string | null;
+  domain?: string | null;
+  domain_port?: number | null;
+} & Record<string, unknown>;
 
 function presentProject(row: ProjectRow) {
   const redacted = serializeProject(row);
@@ -40,12 +44,46 @@ function validateSourceCredentialId(value: unknown): string | null {
   return null;
 }
 
-async function applyCaddySync(action: string): Promise<Response | null> {
+const HOSTNAME =
+  /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+function normalizeDomain(domain: string | null | undefined): string | null {
+  return domain?.trim().toLowerCase() || null;
+}
+
+function checkDomain(domain: string, projectId: number | null): Response | null {
+  if (!HOSTNAME.test(domain)) {
+    return errorResponse(
+      "domain must be a hostname such as app.example.com, without a scheme, port or path. Write international names in their xn-- form.",
+      400,
+    );
+  }
+  const owner = db
+    .query<{ name: string }, import("bun:sqlite").SQLQueryBindings[]>(
+      "SELECT name FROM projects WHERE lower(trim(domain)) = ? AND id IS NOT ? LIMIT 1",
+    )
+    .get(domain, projectId);
+  return owner
+    ? errorResponse(`Domain "${domain}" is already used by project "${owner.name}".`, 409)
+    : null;
+}
+
+async function applyCaddySync(
+  action: string,
+  onRejected?: { undo: () => void; outcome: string },
+): Promise<Response | null> {
   try {
-    await syncCaddyRoutes();
+    await syncCaddyRoutes(onRejected?.undo);
     return null;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    if (e instanceof CaddyRejectedRoutesError) {
+      const outcome = onRejected?.outcome ?? `${action} saved.`;
+      return errorResponse(
+        `${outcome} Caddy rejected the new routes and keeps serving the previous ones: ${msg}`,
+        500,
+      );
+    }
     return errorResponse(
       `${action} saved, but Caddy route apply failed: ${msg}\n` +
         "Manual recovery: docker compose exec caddy caddy reload --config /app/data/Caddyfile --adapter caddyfile",
@@ -283,7 +321,6 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
     docker_image,
     branch,
     dockerfile,
-    domain,
     domain_port,
     restart_policy,
     memory_limit_mb,
@@ -292,6 +329,7 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
     command,
     entrypoint,
   } = body;
+  const domain = normalizeDomain(body.domain);
   writeLog(
     `[projects] create: name=${name} github_url=${redactCredentials(github_url) ?? ""} docker_image=${docker_image} branch=${branch || "main"} dockerfile=${dockerfile || "Dockerfile"} domain=${domain || ""} domain_port=${domain_port || ""} memory_limit_mb=${memory_limit_mb ?? ""} cpus=${cpus ?? ""} source_credential_id=${source_credential_id ?? ""}`,
   );
@@ -317,6 +355,8 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
   if (existing) {
     return errorResponse("A project with this name already exists", 409);
   }
+  const domainProblem = domain && checkDomain(domain, null);
+  if (domainProblem) return domainProblem;
 
   const validPolicies = ["no", "on-failure", "always", "unless-stopped"];
   const policy =
@@ -336,7 +376,7 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
       docker_image ?? null,
       branch ?? "main",
       dockerfile ?? "Dockerfile",
-      domain?.trim() || null,
+      domain,
       domain_port ?? null,
       policy,
       memory_limit_mb ?? null,
@@ -347,8 +387,11 @@ export async function createProject(body: Partial<CreateProjectRequest>): Promis
     );
   if (!result) return errorResponse("Unable to create project", 500);
 
-  if (domain?.trim()) {
-    const failed = await applyCaddySync("Project");
+  if (domain) {
+    const failed = await applyCaddySync("Project", {
+      undo: () => db.query("DELETE FROM projects WHERE id = ?").run(Number(result.id)),
+      outcome: "The project was not created.",
+    });
     if (failed) return failed;
   }
 
@@ -390,6 +433,20 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
     if (err) return errorResponse(err, 400);
   }
 
+  const previous = db
+    .query<
+      { domain: string | null; domain_port: number | null },
+      import("bun:sqlite").SQLQueryBindings[]
+    >("SELECT domain, domain_port FROM projects WHERE id = ?")
+    .get(id);
+  let domain = normalizeDomain(body.domain);
+  if (domain && domain === normalizeDomain(previous?.domain)) {
+    domain = previous?.domain ?? null;
+  } else if (domain) {
+    const domainProblem = checkDomain(domain, id);
+    if (domainProblem) return domainProblem;
+  }
+
   let skipGithubUrl = false;
   if ("github_url" in body) {
     const stored = db
@@ -424,7 +481,7 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
     if (key in body && body[key] !== undefined) {
       fields.push(`${key} = ?`);
       if (key === "domain") {
-        values.push(body[key]?.trim() || null);
+        values.push(domain);
       } else if (key === "restart_policy") {
         const policy = body[key];
         values.push(
@@ -497,7 +554,23 @@ export async function updateProject(id: number, body: UpdateProjectRequest): Pro
   if (!row) return errorResponse("Not found", 404);
 
   if ("domain" in body || "domain_port" in body) {
-    const failed = await applyCaddySync("Project");
+    const saved = { domain: row.domain ?? null, domain_port: row.domain_port ?? null };
+    const undo = () =>
+      db
+        .query(
+          "UPDATE projects SET domain = ?1, domain_port = ?2 WHERE id = ?3 AND domain IS ?4 AND domain_port IS ?5",
+        )
+        .run(
+          previous?.domain ?? null,
+          previous?.domain_port ?? null,
+          id,
+          saved.domain,
+          saved.domain_port,
+        );
+    const failed = await applyCaddySync(
+      "Project",
+      row.domain ? { undo, outcome: "The domain and its port were not changed." } : undefined,
+    );
     if (failed) return failed;
   }
 
