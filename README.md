@@ -22,12 +22,12 @@ Self-hosted Docker control panel for a single server. Build, deploy, and manage 
 
 ## Quick start
 
-Install [Docker Engine 25.0+](https://docs.docker.com/engine/install/) with the Compose v2 plugin, then run on your server:
+Moor's images are built for x86-64 (AMD64) Linux servers; ARM isn't supported yet. Install [Docker Engine 25.0+](https://docs.docker.com/engine/install/) with the Compose v2 plugin, then run on your server:
 
 ```bash
 mkdir -p moor && cd moor
-curl -fsSL moor.sh/install | sh -s -- --with-api-key
-sudo docker compose up -d
+curl -fsSL https://moor.sh/install | sh -s -- --with-api-key &&
+  sudo docker compose up -d
 ```
 
 Drop `sudo` if your user can already run Docker. The installer creates `docker-compose.yml` and `.env` in the current directory. It saves a random admin password and an API key for agents in `.env`, readable only by you, and prints both.
