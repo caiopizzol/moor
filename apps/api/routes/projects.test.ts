@@ -1111,3 +1111,44 @@ describe("project request body validation", () => {
     expect(projectCount()).toBe(0);
   });
 });
+
+test("renaming a deployed project cannot move its upstream or change its port", async () => {
+  const { id } = insertProject("alpha", null);
+  db.query(
+    "UPDATE projects SET container_id = 'live', status = 'running', domain = 'app.example.com', domain_port = 80 WHERE id = ?",
+  ).run(id);
+  db.query(
+    "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, 8888, 80, 'tcp')",
+  ).run(id);
+  const path = `/api/projects/${id}`;
+  const response = await call("PUT", path, { name: "beta", branch: "next" });
+  expect(response.status).toBe(409);
+  expect(await errorMessage(response)).toContain("container");
+  expect((await call("PUT", path, { name: "alpha", cpus: 1 })).status).toBe(200);
+  expect(await (await call("GET", path)).json()).toMatchObject({
+    name: "alpha",
+    branch: "main",
+    cpus: 1,
+    domain: "app.example.com",
+    domain_port: 80,
+    container_id: "live",
+    ports: [{ host_port: 8888, container_port: 80 }],
+  });
+});
+
+test("a rename waits for the first deployment to record its container", async () => {
+  const { id } = insertProject("first", null);
+  let rename: Promise<Response> | undefined;
+  await withProjectLifecycleLock(id, async () => {
+    rename = call("PUT", `/api/projects/${id}`, { name: "second" });
+    await Bun.sleep(5);
+    db.query("UPDATE projects SET container_id = 'created' WHERE id = ?").run(id);
+  });
+  expect((await rename)?.status).toBe(409);
+});
+
+test("a project without a container can still be renamed", async () => {
+  const { id } = insertProject("unused", null);
+  const response = await call("PUT", `/api/projects/${id}`, { name: "renamed" });
+  expect(await response.json()).toMatchObject({ name: "renamed" });
+});

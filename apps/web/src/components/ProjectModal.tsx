@@ -152,10 +152,12 @@ export function ProjectModal({ project, onClose, onSave }: Props) {
             Name
             <input
               ref={nameRef}
+              readOnly={!!project?.container_id}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="my-service"
             />
+            {project?.container_id && <small>Projects with a container cannot be renamed.</small>}
           </label>
         </div>
         {source === "github" ? (

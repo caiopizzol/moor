@@ -136,7 +136,7 @@ export async function handleProjects(req: Request, url: URL): Promise<Response |
   if (req.method === "PUT" && id) {
     const body = await readProjectRequest(req);
     if (body instanceof Response) return body;
-    return await updateProject(id, body);
+    return withProjectLifecycleLock(id, () => updateProject(id, body));
   }
 
   if (req.method === "DELETE" && id) {
@@ -557,6 +557,11 @@ async function saveProject(
   }
 
   if ("name" in body && body.name) {
+    const deployed = db
+      .query("SELECT 1 FROM projects WHERE id = ? AND name != ? AND container_id IS NOT NULL")
+      .get(id, body.name);
+    if (deployed) return errorResponse("Cannot rename a project while it has a container.", 409);
+
     const existing = db
       .query("SELECT id FROM projects WHERE name = ? AND id != ?")
       .get(body.name, id);
