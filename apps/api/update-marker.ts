@@ -257,14 +257,16 @@ export async function runScheduledIngest(
     const results = ingestAllMarkers(dir);
     const swept = await sweepStaleInProgress(async (id) => {
       const result = await inspect(`moor-respawner-${id}`);
-      if (result.ok || result.kind !== "missing") return false;
+      if (result.ok ? result.state.Running : result.kind !== "missing") return false;
       const marker = `${MARKER_PREFIX}${id}${MARKER_SUFFIX}`;
       if (!readdirSync(dir).includes(marker)) return true;
       results.push(ingestMarker(join(dir, marker)));
       return false;
     });
     for (const id of swept) {
-      writeWarn(`[update-audit] no respawner or result for stale audit ${id}, marked crashed`);
+      writeWarn(
+        `[update-audit] no running respawner or result for stale audit ${id}, marked crashed`,
+      );
       sweepArtifactsForAudit(dir, id, true);
     }
     if (results.length > 0) {

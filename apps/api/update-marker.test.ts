@@ -385,6 +385,15 @@ describe("#80 PR #2 ingestAllMarkers + runScheduledIngest", () => {
     expect(state()).toEqual({ state: "crashed" });
   });
 
+  test("a respawner that was created but is not running does not keep the lock", async () => {
+    const id = insertAuditInProgress({ from_digest: null, to_digest: null, prev_image_id: null });
+    db.query("UPDATE update_audit SET started_at_ms = 1 WHERE id = ?").run(id);
+    await runScheduledIngest(markerDir, async () => ({ ok: true, state: { Running: false } }));
+    expect(db.query("SELECT state FROM update_audit WHERE id = ?").get(id)).toEqual({
+      state: "crashed",
+    });
+  });
+
   test("a result published during Docker inspection wins over expiry", async () => {
     const id = insertAuditInProgress({ from_digest: null, to_digest: null, prev_image_id: null });
     db.query("UPDATE update_audit SET started_at_ms = 1 WHERE id = ?").run(id);

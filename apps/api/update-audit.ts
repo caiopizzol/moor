@@ -119,7 +119,7 @@ export async function sweepStaleInProgress(
     if (
       finalizeAudit(id, "crashed", {
         error_log:
-          "no respawner marker ingested within 30-min grace window and respawner is missing",
+          "no respawner marker ingested within 30-min grace window and respawner is not running",
       })
     )
       swept.push(id);
