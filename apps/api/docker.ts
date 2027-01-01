@@ -427,6 +427,7 @@ export function buildContainerCreateBody(opts: {
   command?: string[] | null;
   entrypoint?: string[] | null;
   networkName?: string | null;
+  rotateJsonLogs?: boolean;
 }): Record<string, unknown> {
   const ports = opts.ports ?? [];
   const limits = opts.limits ?? {};
@@ -444,6 +445,9 @@ export function buildContainerCreateBody(opts: {
     RestartPolicy: { Name: opts.restartPolicy ?? "unless-stopped" },
     PortBindings: portBindings,
   };
+  if (opts.rotateJsonLogs) {
+    hostConfig.LogConfig = { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } };
+  }
   if (opts.networkName) hostConfig.NetworkMode = opts.networkName;
   if (limits.memoryLimitMb != null) {
     const bytes = limits.memoryLimitMb * 1024 * 1024;
@@ -509,6 +513,17 @@ async function findAppNetworkName(fetchImpl: DockerFetch): Promise<string | null
   return findDefaultNetworkName(fetchImpl);
 }
 
+async function usesJsonFileLogs(fetchImpl: DockerFetch): Promise<boolean> {
+  try {
+    const response = await fetchImpl("/v1.44/info", { timeout: 5000 });
+    if (!response.ok) throw new Error(`Docker info returned ${response.status}`);
+    return requiredString(await readJsonValue(response), "LoggingDriver") === "json-file";
+  } catch {
+    writeWarn("[createContainer] couldn't detect Docker's logging driver, using daemon defaults");
+    return false;
+  }
+}
+
 export async function createAndStartContainer(
   imageTag: string,
   name: string,
@@ -528,6 +543,7 @@ export async function createAndStartContainer(
   );
 
   const networkName = await findAppNetworkName(fetchImpl);
+  const rotateJsonLogs = await usesJsonFileLogs(fetchImpl);
 
   try {
     writeLog(`[createContainer] removing existing container ${name}...`);
@@ -547,6 +563,7 @@ export async function createAndStartContainer(
     command: extras.command,
     entrypoint: extras.entrypoint,
     networkName,
+    rotateJsonLogs,
   });
 
   const createRes = await fetchImpl(`/v1.44/containers/create?name=${name}`, {
