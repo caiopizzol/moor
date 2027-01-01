@@ -488,7 +488,7 @@ async function replaceDeployment(
     });
     const promoted = candidate;
     if (project.domain || input.previousDomain) {
-      await deps.changeCaddyRoutes(async (applyRoutes) => {
+      const route = await deps.changeCaddyRoutes(async (applyRoutes) => {
         const projects = previewSettings(() => {
           apply();
           return readDomainProjects();
@@ -496,8 +496,9 @@ async function replaceDeployment(
         routing = true;
         await applyRoutes(project.id, projects);
         promote(promoted);
+        return projects.find(({ id }) => id === project.id);
       });
-      if (project.domain) log(`Route: ${project.domain} -> :${project.domain_port}\n`);
+      if (route) log(`Route: ${route.domain} -> :${route.domain_port}\n`);
     } else {
       promote(promoted);
     }

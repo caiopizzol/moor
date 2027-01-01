@@ -168,6 +168,7 @@ test("promotion keeps a project edit made while the app was starting", async () 
     },
   });
   expect(stream).toContain("event: done");
+  expect(stream).toContain("Route: new.example.com -> :7000");
   expect(stored()).toMatchObject({
     container_id: "new",
     domain: "new.example.com",
