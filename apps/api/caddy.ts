@@ -18,7 +18,6 @@ type DomainRoute = { name: string; domain: string; port: number };
 const DATA_DIR = resolve(import.meta.dir, "..", "..", "data");
 const CADDY_ROUTES_PATH = resolve(DATA_DIR, "moor-routes");
 const UNKNOWN_PORT = 80;
-const CADDY_CONFIG_PATH = resolve(DATA_DIR, "Caddyfile");
 
 const DEFAULT_CADDYFILE = `\
 :80 {
@@ -58,8 +57,8 @@ export function syncCaddyRoutes(): Promise<void> {
   return changeCaddyRoutes((applyRoutes) => applyRoutes());
 }
 
-async function applyRoutes(savedProjectId?: number): Promise<void> {
-  const projects = db
+function domainProjects(): DomainProject[] {
+  return db
     .query<DomainProject, import("bun:sqlite").SQLQueryBindings[]>(
       `SELECT id, name, domain,
               COALESCE(domain_port, (SELECT container_port FROM port_mappings WHERE project_id = projects.id ORDER BY container_port LIMIT 1)) AS domain_port
@@ -67,7 +66,14 @@ async function applyRoutes(savedProjectId?: number): Promise<void> {
        WHERE domain IS NOT NULL AND domain != ''`,
     )
     .all();
+}
 
+export async function writeCaddyRoutes(dir: string): Promise<void> {
+  await Bun.write(resolve(dir, "moor-routes"), generateRoutes(toRoutes(domainProjects())));
+}
+
+async function applyRoutes(savedProjectId?: number): Promise<void> {
+  const projects = domainProjects();
   const routes = toRoutes(projects);
 
   const checkedRoutes = toRoutes(
@@ -115,16 +121,18 @@ async function runCaddy(command: "validate" | "reload"): Promise<string | null> 
     : `caddy ${command} exited ${exitCode}: ${stderr.trim() || stdout.trim() || "no output"}`;
 }
 
-export async function ensureRoutesFile(): Promise<void> {
-  const routesFile = Bun.file(CADDY_ROUTES_PATH);
+export async function ensureRoutesFile(dir = DATA_DIR): Promise<void> {
+  const routesPath = resolve(dir, "moor-routes");
+  const configPath = resolve(dir, "Caddyfile");
+  const routesFile = Bun.file(routesPath);
   if (!(await routesFile.exists())) {
-    await Bun.write(CADDY_ROUTES_PATH, "# No domain routes configured\n");
-    writeLog("[caddy] created empty moor-routes file");
+    await writeCaddyRoutes(dir);
+    writeLog("[caddy] rebuilt the missing moor-routes file");
   }
 
-  const caddyFile = Bun.file(CADDY_CONFIG_PATH);
+  const caddyFile = Bun.file(configPath);
   if (!(await caddyFile.exists())) {
-    await Bun.write(CADDY_CONFIG_PATH, DEFAULT_CADDYFILE);
+    await Bun.write(configPath, DEFAULT_CADDYFILE);
     writeLog("[caddy] created default Caddyfile");
   }
 }
