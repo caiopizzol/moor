@@ -2,12 +2,14 @@ import { writeError, writeLog } from "./log";
 import db, { requireRow } from "./db";
 import { execInContainer, killExec } from "./docker";
 import { getDrainState, isActive as isDrainActive } from "./drain";
+import { TailBuffer } from "./output-cap";
 import { requireLiveContainer } from "./status-reconciler";
 
 type CronStopOutcome = { ok: boolean; live_remaining: number; message: string };
 type ActiveCron = {
   controller: AbortController;
   execId: string;
+  finalize: (exitCode: number, out: string, err: string) => void;
   stopOutcome?: Promise<CronStopOutcome>;
 };
 export const activeRuns = new Map<number, ActiveCron>();
@@ -186,23 +188,44 @@ export function startCron(
   );
 
   const controller = new AbortController();
-  const entry: ActiveCron = { controller, execId: "" };
-  activeRuns.set(run.id, entry);
-
-  const finalize = (exitCode: number, stdout: string, stderr: string): void => {
+  const stdout = new TailBuffer();
+  const stderr = new TailBuffer();
+  const finalize = (exitCode: number, out: string, err: string): void => {
+    if (out) stdout.appendBytes(Buffer.from(out));
+    if (err) {
+      const captured = stderr.tail;
+      const separator = captured === "" || captured.endsWith("\n") ? "" : "\n";
+      stderr.appendBytes(Buffer.from(separator + err));
+    }
     const finish = Date.now();
     db.query(
       `UPDATE runs SET finished_at = ?, finished_at_ms = ?, exit_code = ?,
-                       stdout = ?, stderr = ?, duration_ms = ?
+                       stdout = ?, stderr = ?, stdout_total_bytes = ?, stderr_total_bytes = ?, duration_ms = ?
        WHERE id = ? AND finished_at IS NULL`,
-    ).run(new Date(finish).toISOString(), finish, exitCode, stdout, stderr, finish - start, run.id);
+    ).run(
+      new Date(finish).toISOString(),
+      finish,
+      exitCode,
+      stdout.tail,
+      stderr.tail,
+      stdout.totalBytes,
+      stderr.totalBytes,
+      finish - start,
+      run.id,
+    );
   };
+  const entry: ActiveCron = { controller, execId: "", finalize };
+  activeRuns.set(run.id, entry);
 
   const completion = (async () => {
     try {
       const result = await execute(containerId, cron.command, {
         signal: controller.signal,
         timeout_ms: cron.timeout_ms,
+        output: {
+          onStdout: (bytes) => stdout.appendBytes(bytes),
+          onStderr: (bytes) => stderr.appendBytes(bytes),
+        },
         onExecId: (id) => {
           entry.execId = id;
         },
@@ -278,13 +301,9 @@ export function stopCronScheduler() {
 }
 
 export function interruptActiveRuns() {
-  const now = Date.now();
-  for (const [runId, active] of activeRuns) {
+  for (const active of activeRuns.values()) {
     active.controller.abort();
-    db.query(
-      `UPDATE runs SET finished_at = ?, finished_at_ms = ?, exit_code = -1, stderr = ?
-       WHERE id = ? AND finished_at IS NULL`,
-    ).run(new Date(now).toISOString(), now, "[moor shutting down; cron run aborted]", runId);
+    active.finalize(-1, "", "[moor shutting down; cron run aborted]");
   }
   activeRuns.clear();
 }

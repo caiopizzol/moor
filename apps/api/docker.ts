@@ -4,7 +4,7 @@ import { writeError, writeLog, writeWarn } from "./log";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { ResolvedFile } from "./container-config";
-import { createFrameParser } from "./docker-frame-parser";
+import { createFrameParser, type FrameCallbacks } from "./docker-frame-parser";
 import { buildKillScript, buildWrappedExecCmd, parseKillResult } from "./exec-kill";
 import { parseImageRef } from "./image-ref";
 import { redactCredentials, redactCredentialsInText, redactDockerBuildPath } from "./redact";
@@ -771,7 +771,12 @@ async function execRaw(
 export async function execInContainer(
   containerId: string,
   command: string,
-  opts?: { signal?: AbortSignal; onExecId?: (id: string) => void; timeout_ms?: number },
+  opts?: {
+    signal?: AbortSignal;
+    onExecId?: (id: string) => void;
+    timeout_ms?: number;
+    output?: FrameCallbacks;
+  },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const timeout = opts?.timeout_ms ?? EXEC_TIMEOUT_DEFAULT_MS;
   const killToken = crypto.randomUUID();
@@ -838,6 +843,17 @@ export async function execInContainer(
       throw new Error(`Exec start failed: ${await startRes.text()}`);
     }
 
+    if (opts?.output) {
+      const pump = createFrameParser(opts.output);
+      const reader = startRes.body?.getReader();
+      while (reader) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        pump(chunk.value);
+      }
+      if (timedOut) throw await timeoutError();
+      return { exitCode: await requiredExecExitCode(Id), stdout: "", stderr: "" };
+    }
     const raw = new Uint8Array(await startRes.arrayBuffer());
     if (timedOut) throw await timeoutError();
 

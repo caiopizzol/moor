@@ -347,7 +347,7 @@ describe("#68 POST /api/runs/:id/stop dispatch", () => {
     ).id;
 
     const controller = new AbortController();
-    activeRuns.set(rid, { controller, execId: "" });
+    activeRuns.set(rid, { controller, execId: "", finalize: () => {} });
 
     const res = await call("POST", `/api/runs/${rid}/stop`);
     expect(res.status).toBe(409);

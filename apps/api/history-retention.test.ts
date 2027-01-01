@@ -92,3 +92,53 @@ describe("pruneHistory", () => {
     expect(left.n).toBe(1);
   });
 });
+
+test("prunes finished jobs but keeps active work and the latest finished deploy per project", () => {
+  const first = makeProject("first");
+  const second = makeProject("second");
+  const { id: cron } = requireRow(
+    db
+      .query<{ id: number }, [number]>(
+        "INSERT INTO crons(project_id,name,schedule,command) VALUES (?, 'hourly', '0 * * * *', 'true') RETURNING id",
+      )
+      .get(first),
+  );
+  const run = (
+    project: number,
+    start: number,
+    finish: number | null,
+    cronId: number | null = null,
+  ) =>
+    requireRow(
+      db
+        .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(`
+    INSERT INTO runs(project_id, started_at_ms, finished_at, finished_at_ms, cron_id, stdout_total_bytes)
+    VALUES(?, ?, datetime(? / 1000,'unixepoch'), ?, ?, ?) RETURNING id`)
+        .get(project, start, finish, finish, cronId, cronId === null ? 0 : null),
+    ).id;
+  const latest = run(first, 30, 40);
+  run(first, 10, 20);
+  const other = run(second, 10, 20);
+  run(first, 45, 50, cron);
+  const active = run(first, 60, null);
+  const running = run(first, 70, null, cron);
+  const recent = run(first, 90, 100, cron);
+  db.query(`INSERT INTO exec_runs(project_id,command,timeout_ms,state,finished_at) VALUES
+    (?, 'old', 100, 'error', datetime(0,'unixepoch')),
+    (?, 'active', 100, 'running', NULL),
+    (?, 'recent', 100, 'exited', datetime(1,'unixepoch'))`).run(first, first, first);
+  pruneHistory(100);
+  expect(
+    db
+      .query<{ id: number }, []>("SELECT id FROM runs ORDER BY id")
+      .all()
+      .map((r) => r.id),
+  ).toEqual([latest, other, active, running, recent]);
+  expect(
+    db
+      .query<{ command: string }, []>("SELECT command FROM exec_runs ORDER BY id")
+      .all()
+      .map((r) => r.command),
+  ).toEqual(["active", "recent"]);
+  expect(resolveRetentionDays("0.5")).toBe(30);
+});
