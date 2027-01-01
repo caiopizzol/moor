@@ -1,9 +1,9 @@
 process.env.MOOR_DB_PATH = ":memory:";
 
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import * as caddy from "./caddy";
 
 const { default: db } = await import("./db");
+const caddy = await import("./caddy");
 const { handleRequest } = await import("./request-handler");
 
 const PASSWORD = "login-limit-password";
