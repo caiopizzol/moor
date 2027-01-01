@@ -317,6 +317,31 @@ describe("project domains", () => {
     expect(routes()).not.toContain("moor-alpha");
   });
 
+  test("a rename is undone when Caddy rejects the routes", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+    insertProject("broken", null);
+    db.query("UPDATE projects SET domain = ?, domain_port = 80 WHERE name = 'broken'").run(
+      ownedByCaddyfile,
+    );
+
+    const response = await call("PUT", `/api/projects/${id}`, { name: "beta" });
+
+    expect(await errorMessage(response)).toStartWith("The name, domain and port were not changed.");
+    expect(savedDomains()).toContainEqual({
+      name: "alpha",
+      domain: "alpha.example.com",
+      domain_port: 80,
+    });
+    expect(routes()).toContain("moor-alpha:80");
+  });
+
+  test("saving the same name does not reload Caddy", async () => {
+    const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
+    adminReachable = false;
+
+    expect((await call("PUT", `/api/projects/${id}`, { name: "alpha" })).status).toBe(200);
+  });
+
   test("an edit that kept the old name does not undo a rename made while it waited", async () => {
     const { id } = IdBody.parse(await (await create("alpha", "alpha.example.com")).json());
     const queue = Promise.withResolvers<void>();

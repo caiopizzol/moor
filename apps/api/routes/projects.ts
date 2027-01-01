@@ -464,9 +464,9 @@ async function saveProject(
 
   const previous = db
     .query<
-      { domain: string | null; domain_port: number | null },
+      { name: string; domain: string | null; domain_port: number | null },
       import("bun:sqlite").SQLQueryBindings[]
-    >("SELECT domain, domain_port FROM projects WHERE id = ?")
+    >("SELECT name, domain, domain_port FROM projects WHERE id = ?")
     .get(id);
   let domain = normalizeDomain(body.domain);
   if (domain && domain === normalizeDomain(previous?.domain)) {
@@ -588,17 +588,17 @@ async function saveProject(
   if (!row) return errorResponse("Not found", 404);
 
   const editsDomain = "domain" in body || "domain_port" in body;
-  if (editsDomain || ("name" in body && row.domain)) {
+  const renamed = previous !== null && row.name !== previous.name;
+  if (previous && (editsDomain || (renamed && row.domain))) {
     const undo = () =>
       db
-        .query("UPDATE projects SET domain = ?, domain_port = ? WHERE id = ?")
-        .run(previous?.domain ?? null, previous?.domain_port ?? null, id);
+        .query("UPDATE projects SET name = ?, domain = ?, domain_port = ? WHERE id = ?")
+        .run(previous.name, previous.domain, previous.domain_port, id);
+    const unchanged = renamed ? "The name, domain and port" : "The domain and its port";
     const failed = await applyCaddySync(
       "Project",
       () => applyRoutes(id),
-      editsDomain && row.domain
-        ? { undo, outcome: "The domain and its port were not changed." }
-        : undefined,
+      row.domain ? { undo, outcome: `${unchanged} were not changed.` } : undefined,
     );
     if (failed) return failed;
   }
