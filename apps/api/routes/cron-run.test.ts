@@ -237,3 +237,22 @@ test("cron output is limited per stream with original byte counts", async () => 
   expect(row.stdout_total_bytes).toBe(Buffer.byteLength(stdout));
   expect(row.stderr_total_bytes).toBe(Buffer.byteLength(stderr));
 });
+
+test("a failed cron keeps its partial output and puts the failure on its own line", async () => {
+  const handle = startCron(fixture(), "container", async (_id, _cmd, opts) => {
+    opts?.output?.onStdout(Buffer.from("partial"));
+    opts?.output?.onStderr(Buffer.from("last warning"));
+    throw new Error("connection lost");
+  });
+  await handle.completion;
+  const row = db
+    .query<{ stdout: string; stderr: string; exit_code: number }, [number]>(
+      "SELECT stdout, stderr, exit_code FROM runs WHERE id = ?",
+    )
+    .get(handle.runId);
+  expect(row).toEqual({
+    stdout: "partial",
+    stderr: "last warning\nconnection lost",
+    exit_code: -1,
+  });
+});

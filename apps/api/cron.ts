@@ -194,7 +194,11 @@ export function startCron(
   const stderr = new TailBuffer();
   const finalize = (exitCode: number, out: string, err: string): void => {
     if (out) stdout.appendBytes(Buffer.from(out));
-    if (err) stderr.appendBytes(Buffer.from(err));
+    if (err) {
+      const captured = stderr.tail;
+      const separator = captured === "" || captured.endsWith("\n") ? "" : "\n";
+      stderr.appendBytes(Buffer.from(separator + err));
+    }
     const finish = Date.now();
     db.query(
       `UPDATE runs SET finished_at = ?, finished_at_ms = ?, exit_code = ?,
