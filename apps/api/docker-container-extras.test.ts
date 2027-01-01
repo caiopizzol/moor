@@ -199,3 +199,37 @@ describe("createAndStartContainer — file injection ordering and mode", () => {
     expect(calls.some((c) => c.path.includes("/archive"))).toBe(false);
   });
 });
+
+test.each(["json-file", "journald", "unavailable"])(
+  "app log rotation with Docker driver %s",
+  async (driver) => {
+    const { calls, fetchImpl } = recordingFetch();
+    await createAndStartContainer(
+      IMAGE,
+      "moor-app",
+      [],
+      [],
+      "unless-stopped",
+      {},
+      [],
+      {},
+      {},
+      async (path, opts) => {
+        if (path !== "/v1.44/info") return fetchImpl(path, opts);
+        if (driver === "unavailable") throw new Error("info unavailable");
+        return Response.json({ LoggingDriver: driver });
+      },
+    );
+    const body = calls.find((c) => c.path.includes("/containers/create"))?.body;
+    if (typeof body !== "string") throw new Error("expected create request");
+    const config: unknown = JSON.parse(body);
+    if (driver === "json-file") {
+      expect(config).toHaveProperty("HostConfig.LogConfig", {
+        Type: "json-file",
+        Config: { "max-size": "10m", "max-file": "3" },
+      });
+    } else {
+      expect(config).not.toHaveProperty("HostConfig.LogConfig");
+    }
+  },
+);
