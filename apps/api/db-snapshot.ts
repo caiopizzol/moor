@@ -29,13 +29,23 @@ export type BackupEntry = { path: string; mtimeMs: number; sizeBytes: number };
 const verified = new Map<string, string>();
 
 export function listBackups(dir: string): BackupEntry[] {
+  return backupCandidates(dir).filter(isVerified);
+}
+
+export function latestBackup(dir: string): BackupEntry | undefined {
+  return backupCandidates(dir).find(isVerified);
+}
+
+type Candidate = BackupEntry & { signature: string };
+
+function backupCandidates(dir: string): Candidate[] {
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
     return [];
   }
-  const entries: BackupEntry[] = [];
+  const candidates: Candidate[] = [];
   for (const name of names) {
     if (!isBackupFile(name)) continue;
     const path = join(dir, name);
@@ -43,14 +53,20 @@ export function listBackups(dir: string): BackupEntry[] {
       const s = lstatSync(path);
       if (!s.isFile() || !s.size) continue;
       const signature = `${s.ino}:${s.size}:${s.ctimeMs}:${s.mtimeMs}`;
-      if (verified.get(path) !== signature) {
-        validateSnapshot(path);
-        if (verified.size >= 64) verified.clear();
-        verified.set(path, signature);
-      }
-      entries.push({ path, mtimeMs: s.mtimeMs, sizeBytes: s.size });
+      candidates.push({ path, mtimeMs: s.mtimeMs, sizeBytes: s.size, signature });
     } catch {}
   }
-  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return entries;
+  return candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+function isVerified({ path, signature }: Candidate): boolean {
+  if (verified.get(path) === signature) return true;
+  try {
+    validateSnapshot(path);
+  } catch {
+    return false;
+  }
+  if (verified.size >= 64) verified.clear();
+  verified.set(path, signature);
+  return true;
 }

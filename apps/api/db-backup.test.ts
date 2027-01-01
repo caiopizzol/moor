@@ -15,7 +15,7 @@ const testRoot = mkdtempSync(join(tmpdir(), "moor-db-backup-test-"));
 const testDbPath = join(testRoot, "moor.db");
 process.env.MOOR_DB_PATH = testDbPath;
 
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 const { default: db } = await import("./db");
 const {
@@ -205,6 +205,44 @@ test("a failed snapshot is never published or counted towards retention", () => 
     expect(readdirSync(dir)).toEqual([basename(valid.path)]);
   } finally {
     db.exec("ALTER TABLE hidden_auth RENAME TO auth");
+  }
+});
+
+test("a snapshot left behind by a killed process is replaced by the next backup", () => {
+  const dir = mkdtempSync(join(testRoot, "killed-"));
+  const script = `
+    const { default: db } = await import("./db");
+    const fs = await import("node:fs");
+    const { mock } = await import("bun:test");
+    mock.module("node:fs", () => ({ ...fs, linkSync: () => process.kill(process.pid, "SIGKILL") }));
+    const { runBackup } = await import("./db-backup");
+    runBackup({ dir: process.env.KILLED_DIR });
+  `;
+  const child = Bun.spawnSync([process.execPath, "-e", script], {
+    cwd: import.meta.dir,
+    env: { ...process.env, MOOR_DB_PATH: join(dir, "moor.db"), KILLED_DIR: dir },
+  });
+  expect(child.signalCode).toBe("SIGKILL");
+  const leftovers = () => readdirSync(dir).filter((name) => !name.startsWith("moor.db"));
+  expect(leftovers()).toHaveLength(1);
+  expect(getLatestBackupInfo(dir).location).toBeNull();
+  const next = runBackup({ dir });
+  expect(leftovers()).toEqual([]);
+  expect(getLatestBackupInfo(dir).location).toBe(next.path);
+});
+
+test("backup status checks no older snapshot once the newest is valid", () => {
+  const dir = mkdtempSync(join(testRoot, "newest-"));
+  runBackup({ dir });
+  Bun.sleepSync(5);
+  const newest = runBackup({ dir });
+  const opened = spyOn(Database.prototype, "query");
+  try {
+    expect(getLatestBackupInfo(dir).location).toBe(newest.path);
+    const checks = opened.mock.calls.filter(([sql]) => sql === "PRAGMA integrity_check");
+    expect(checks).toHaveLength(1);
+  } finally {
+    opened.mockRestore();
   }
 });
 

@@ -2,9 +2,11 @@ import { writeError, writeLog, writeWarn } from "./log";
 import { linkSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import db from "./db";
-import { BACKUP_FILE_PREFIX, listBackups, validateSnapshot } from "./db-snapshot";
+import { BACKUP_FILE_PREFIX, latestBackup, listBackups, validateSnapshot } from "./db-snapshot";
 export { BACKUP_FILE_PREFIX, listBackups, isBackupFile, type BackupEntry } from "./db-snapshot";
 export const DEFAULT_KEEP_BACKUPS = 7;
+
+const STAGED_SNAPSHOT = ".moor.db.snapshot";
 
 const MIN_INTERVAL_MS = 60_000;
 const MAX_INTERVAL_MS = 2_147_483_647;
@@ -46,7 +48,8 @@ export function runBackup(opts: { dir: string; keep?: number }): BackupResult {
   const filename = backupFilename(start);
   const targetPath = join(opts.dir, filename);
 
-  const staged = join(opts.dir, `.snapshot-${crypto.randomUUID()}`);
+  const staged = join(opts.dir, STAGED_SNAPSHOT);
+  rmSync(staged, { force: true });
   try {
     db.query("VACUUM INTO ?").run(staged);
     validateSnapshot(staged);
@@ -65,7 +68,7 @@ export function getLatestBackupInfo(dir: string = trySafeBackupDir()): {
   location: string | null;
 } {
   if (dir === "") return { last_backup_at: null, age_seconds: null, location: null };
-  const [latest] = listBackups(dir);
+  const latest = latestBackup(dir);
   if (!latest) return { last_backup_at: null, age_seconds: null, location: null };
   return {
     last_backup_at: new Date(latest.mtimeMs).toISOString(),
