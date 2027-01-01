@@ -1,4 +1,5 @@
 import { buildKitProgress } from "./buildkit";
+import { openBuildKitSession, type BuildKitSession } from "./buildkit-session";
 import { writeError, writeLog, writeWarn } from "./log";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -249,10 +250,46 @@ export async function buildImageStreaming(
   noCache = false,
   signal?: AbortSignal,
   fetchImpl: DockerFetch = dockerFetch,
+  openSession: (signal?: AbortSignal) => Promise<BuildKitSession> = (sessionSignal) =>
+    openBuildKitSession(SOCKET, sessionSignal),
+): Promise<void> {
+  const session = await openSession(signal);
+  try {
+    await streamBuild(
+      { cloneUrl, branch, dockerfile, tag, noCache, sessionId: session.id },
+      onLine,
+      signal,
+      fetchImpl,
+    );
+  } finally {
+    session.close();
+  }
+}
+
+type BuildRequest = {
+  cloneUrl: string;
+  branch: string;
+  dockerfile: string;
+  tag: string;
+  noCache: boolean;
+  sessionId: string;
+};
+
+async function streamBuild(
+  { cloneUrl, branch, dockerfile, tag, noCache, sessionId }: BuildRequest,
+  onLine: (text: string) => void,
+  signal: AbortSignal | undefined,
+  fetchImpl: DockerFetch,
 ): Promise<void> {
   const gitUrl = cloneUrl.endsWith(".git") ? cloneUrl : `${cloneUrl}.git`;
   const remote = `${gitUrl}#${branch}`;
-  const params = new URLSearchParams({ remote, t: tag, dockerfile, version: "2" });
+  const params = new URLSearchParams({
+    remote,
+    t: tag,
+    dockerfile,
+    version: "2",
+    session: sessionId,
+  });
   if (noCache) params.set("nocache", "true");
   writeLog(
     `[buildImageStreaming] remote=${redactCredentials(remote) ?? remote} tag=${tag} dockerfile=${dockerfile} nocache=${noCache}`,
