@@ -101,28 +101,27 @@ export function listAudit(limit = 20): UpdateAuditRow[] {
     .all(limit);
 }
 
-export function sweepStaleInProgress(nowMs: number = Date.now()): number[] {
-  const cutoff = nowMs - STALE_IN_PROGRESS_MS;
+export const pendingLaunches = new Set<number>();
+
+export async function sweepStaleInProgress(
+  isAbandoned: (auditId: number) => Promise<boolean>,
+): Promise<number[]> {
+  const cutoff = Date.now() - STALE_IN_PROGRESS_MS;
   const rows = db
     .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
       "SELECT id FROM update_audit WHERE state = 'in_progress' AND started_at_ms < ?",
     )
     .all(cutoff);
-  if (rows.length === 0) return [];
-  const ids = rows.map((r) => r.id);
-  db.query(
-    `UPDATE update_audit
-     SET state = 'crashed',
-         finished_at = datetime('now'),
-         finished_at_ms = ?,
-         duration_ms = ? - started_at_ms,
-         error_log = COALESCE(error_log, ?)
-     WHERE state = 'in_progress' AND started_at_ms < ?`,
-  ).run(
-    nowMs,
-    nowMs,
-    "no respawner marker ingested within 30-min grace window; respawner crashed or never started",
-    cutoff,
-  );
-  return ids;
+  const swept: number[] = [];
+  for (const { id } of rows) {
+    if (pendingLaunches.has(id) || !(await isAbandoned(id))) continue;
+    if (
+      finalizeAudit(id, "crashed", {
+        error_log:
+          "no respawner marker ingested within 30-min grace window and respawner is not running",
+      })
+    )
+      swept.push(id);
+  }
+  return swept;
 }
