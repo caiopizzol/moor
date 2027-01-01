@@ -67,7 +67,10 @@ function stored() {
     .get();
 }
 
-async function redeploy(overrides: Partial<DeployDeps> = {}) {
+async function redeploy(
+  overrides: Partial<DeployDeps> = {},
+  settings: Record<string, unknown> = {},
+) {
   const req = new Request("http://localhost/api/deploy", {
     method: "POST",
     body: JSON.stringify({
@@ -79,6 +82,7 @@ async function redeploy(overrides: Partial<DeployDeps> = {}) {
       env: { MODE: "new" },
       files: [{ path: "/etc/app", content: "new" }],
       volumes: [{ name: "cache", target: "/cache" }],
+      ...settings,
     }),
   });
   const res = await handleDeploy(req, new URL(req.url), {
@@ -175,6 +179,41 @@ test("promotion keeps a project edit made while the app was starting", async () 
     domain: "new.example.com",
     domain_port: 7000,
   });
+});
+
+test("promotion keeps a source edit that the deployed source would clear", async () => {
+  db.query(
+    "UPDATE projects SET docker_image=NULL, github_url='https://github.com/acme/app' WHERE id=301",
+  ).run();
+  const stream = await redeploy({
+    waitForStartup: async () => {
+      db.query("UPDATE projects SET github_url='https://github.com/acme/next' WHERE id=301").run();
+      return { ok: true };
+    },
+  });
+  expect(stream).toContain("event: done");
+  expect(
+    db.query("SELECT container_id,github_url,docker_image,domain FROM projects WHERE id=301").get(),
+  ).toEqual({
+    container_id: "new",
+    github_url: "https://github.com/acme/next",
+    docker_image: null,
+    domain: "new.example.com",
+  });
+});
+
+test("removing the domain keeps a port edit made while the app was starting", async () => {
+  const stream = await redeploy(
+    {
+      waitForStartup: async () => {
+        db.query("UPDATE projects SET domain_port = 7000 WHERE id = 301").run();
+        return { ok: true };
+      },
+    },
+    { domain: null, domain_port: undefined },
+  );
+  expect(stream).toContain("event: done");
+  expect(stored()).toMatchObject({ container_id: "new", domain: null, domain_port: 7000 });
 });
 
 test("a failed route switch reapplies the original routes and release", async () => {

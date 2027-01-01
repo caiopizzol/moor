@@ -229,16 +229,24 @@ export async function handleDeploy(
     ]);
     const readSettings = () =>
       db
-        .query<Record<string, unknown>, [number]>("SELECT * FROM projects WHERE id = ?")
+        .query<Record<string, unknown> & { domain_port: number | null }, [number]>(
+          "SELECT * FROM projects WHERE id = ?",
+        )
         .get(projectId);
     const settingsBefore = readSettings();
     const configure = () => {
       if (stage) {
         const settings = readSettings();
+        const edited = (key: string) => settings?.[key] !== settingsBefore?.[key];
+        const source = ["github_url", "docker_image", "source_credential_id"];
+        const sourceEdited = source.some(edited);
         const unedited = { ...updateBody };
         for (const key of Object.keys(unedited)) {
-          if (settings?.[key] !== settingsBefore?.[key]) Reflect.deleteProperty(unedited, key);
+          if (edited(key) || (sourceEdited && source.includes(key))) {
+            Reflect.deleteProperty(unedited, key);
+          }
         }
+        if (settings && edited("domain_port")) unedited.domain_port = settings.domain_port;
         if (Object.keys(unedited).length > 0) {
           const response = saveProjectUpdate(projectId, unedited);
           if (!response.ok) return { step: "update", response };
