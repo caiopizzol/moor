@@ -338,14 +338,21 @@ export function liveRequireErrorResponse(result: LiveRequireResult): Response | 
   }
 }
 
+export function previousContainerSuffix(containerId: string): string {
+  return `-previous-${containerId}`;
+}
+
 export async function reconcileProjectStatusAfterInterrupt(
   projectId: number,
   containerId: string | null,
   inspect: Inspector = realInspect,
-): Promise<"running" | "stopped"> {
+): Promise<"running" | "stopped" | "restoring"> {
   let next: "running" | "stopped" = "stopped";
   if (containerId) {
     const result = await inspect(containerId);
+    if (result.ok && result.name?.endsWith(previousContainerSuffix(containerId))) {
+      return "restoring";
+    }
     if (result.ok && result.state.Running) next = "running";
   }
   setProjectRecordedStatus(projectId, next, containerId);

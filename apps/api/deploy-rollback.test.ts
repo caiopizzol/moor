@@ -14,6 +14,7 @@ const {
   startProject,
 } = await import("./deploy");
 const { handleDeploy } = await import("./routes/deploy");
+const { reconcileProjectStatusAfterInterrupt } = await import("./status-reconciler");
 
 const requests: string[] = [];
 let restore = () => {};
@@ -510,6 +511,14 @@ test("startup recovery does not start a release that was stopped while it waited
   expect(requests).toContain("old/rename?name=moor-app");
   expect(requests).not.toContain("old/start");
   expect(stored()).toMatchObject({ status: "stopped", container_id: "old" });
+});
+
+test("a deployment interrupted during a restore leaves the release to be started again", async () => {
+  interruptReplacement();
+  await reconcileProjectStatusAfterInterrupt(301, "old");
+  expect(stored()).toMatchObject({ status: "running", container_id: "old" });
+  await recoverInterruptedReplacements(interruptedDeps);
+  expectPreviousReleaseRestored();
 });
 
 test("records the previous release's state before replacing it", async () => {

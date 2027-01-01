@@ -29,6 +29,7 @@ import {
   type Inspector,
   realInspect,
   reconcileProjectStatusAfterInterrupt,
+  previousContainerSuffix,
   recordLiveStop,
   refreshLiveState,
   setProjectRecordedStatus,
@@ -348,10 +349,6 @@ async function createStartAndRecord(
 }
 
 type PreviousContainer = { id: string; running: boolean };
-
-function previousContainerSuffix(containerId: string): string {
-  return `-previous-${containerId}`;
-}
 
 async function restoreInterruptedReplacement(
   project: Project,
