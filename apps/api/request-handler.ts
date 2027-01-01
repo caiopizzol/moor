@@ -1,6 +1,7 @@
 import { writeError } from "./log";
 import { join } from "node:path";
 import {
+  getBearerToken,
   getSessionFromCookie,
   isSetupComplete,
   validateBearerToken,
@@ -64,6 +65,15 @@ function originMatchesHost(origin: string, host: string): boolean {
   }
 }
 
+function isWriteFromAnotherSite(req: Request): boolean {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method) || getBearerToken(req)) return false;
+  const site = req.headers.get("sec-fetch-site");
+  if (site) return site !== "same-origin" && site !== "none";
+  const origin = req.headers.get("origin");
+  const host = req.headers.get("host");
+  return origin !== null && host !== null && !originMatchesHost(origin, host);
+}
+
 export async function handleRequest(
   req: Request,
   server: HttpServer,
@@ -82,6 +92,9 @@ export async function handleRequest(
         },
         { status: 503 },
       );
+    }
+    if (isWriteFromAnotherSite(req)) {
+      return errorResponse("Request came from another site", 403);
     }
     try {
       const authRes = await handleAuth(req, url, server.requestIP?.(req)?.address ?? "unknown");
