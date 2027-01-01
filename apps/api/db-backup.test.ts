@@ -229,6 +229,14 @@ test("offline restore validates first and rebuilds managed routes without replac
   ).run();
   const valid = runBackup({ dir });
   expect(restore().stdout.toString().trim()).toBe(basename(valid.path));
+  const incompatible = backupFilename(2);
+  copyFileSync(valid.path, join(dir, incompatible));
+  const broken = new Database(join(dir, incompatible));
+  broken.exec("ALTER TABLE projects RENAME COLUMN domain_port TO unknown_port");
+  broken.close();
+  expect(restore(incompatible).success).toBe(false);
+  expect(readFileSync(live, "utf8")).toBe("keep this database");
+  expect(readFileSync(routes, "utf8")).toBe("new.example.com");
   const result = restore(basename(valid.path));
   if (!result.success) throw new Error(result.stderr.toString());
   expect(readFileSync(routes, "utf8")).toContain("old.example.com");
