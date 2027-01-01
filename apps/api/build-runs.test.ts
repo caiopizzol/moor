@@ -175,8 +175,8 @@ describe("#65 orphan sweep on Moor restart", () => {
     const inserted = requireRow(
       db
         .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
-          `INSERT INTO runs (project_id, cron_id, started_at, stderr_total_bytes)
-         VALUES (?, NULL, datetime('now'), 0) RETURNING id`,
+          `INSERT INTO runs (project_id, cron_id, started_at, stdout_total_bytes, stderr_total_bytes)
+         VALUES (?, NULL, datetime('now'), 0, 0) RETURNING id`,
         )
         .get(projectId),
     );
@@ -209,8 +209,8 @@ describe("#65 orphan sweep on Moor restart", () => {
     const inserted = requireRow(
       db
         .query<{ id: number }, import("bun:sqlite").SQLQueryBindings[]>(
-          `INSERT INTO runs (project_id, cron_id, started_at, exit_code)
-         VALUES (?, NULL, datetime('now'), 0) RETURNING id`,
+          `INSERT INTO runs (project_id, cron_id, started_at, stdout_total_bytes, exit_code)
+         VALUES (?, NULL, datetime('now'), 0, 0) RETURNING id`,
         )
         .get(projectId),
     );

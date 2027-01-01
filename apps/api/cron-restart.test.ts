@@ -28,6 +28,7 @@ test("reopening the database closes interrupted cron runs without blocking updat
       INSERT INTO crons (project_id, name, schedule, command) VALUES (1, 'job', '* * * * *', 'true');
       INSERT INTO runs (project_id, cron_id, started_at_ms, stderr) VALUES (1, 1, 1000, 'partial');
       INSERT INTO runs (project_id, cron_id, finished_at, exit_code) VALUES (1, 1, datetime('now'), 0);
+      INSERT INTO runs (project_id, cron_id, started_at_ms) VALUES (1, NULL, 1000);
     `);
     seed.close();
     expect(boot()).toMatchObject({ crons_in_flight: 0, builds_in_flight: 0 });
@@ -36,6 +37,7 @@ test("reopening the database closes interrupted cron runs without blocking updat
       const row = reopened
         .query<
           {
+            finished_at: string;
             finished_at_ms: number;
             duration_ms: number;
             stderr: string;
@@ -47,12 +49,16 @@ test("reopening the database closes interrupted cron runs without blocking updat
         .get();
       if (!row) throw new Error("missing run");
       expect(row.exit_code).toBe(-1);
+      expect(Date.parse(row.finished_at)).toBe(row.finished_at_ms);
       expect(row.duration_ms).toBe(row.finished_at_ms - 1000);
       expect(row.stderr).toContain("partial\n");
       expect(row.stderr).toContain("terminal state unknown");
       expect(row.stderr_total_bytes).toBe(Buffer.byteLength(row.stderr));
       expect(reopened.query("SELECT exit_code FROM runs WHERE id = 2").get()).toEqual({
         exit_code: 0,
+      });
+      expect(reopened.query("SELECT exit_code FROM runs WHERE id = 3").get()).toEqual({
+        exit_code: -1,
       });
     } finally {
       reopened.close();

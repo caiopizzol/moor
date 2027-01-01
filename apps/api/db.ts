@@ -275,10 +275,10 @@ export function closeInterruptedRuns(): void {
   const restartedAt = Date.now();
   db.query(`
     UPDATE runs
-    SET finished_at = datetime('now'),
+    SET finished_at = ?,
         finished_at_ms = ?,
         duration_ms = MAX(0, ? - COALESCE(started_at_ms, strftime('%s', started_at) * 1000)),
-        exit_code = CASE WHEN cron_id IS NULL THEN 1 ELSE -1 END,
+        exit_code = CASE WHEN cron_id IS NULL AND stdout_total_bytes IS NOT NULL THEN 1 ELSE -1 END,
         stderr = COALESCE(stderr, '') ||
                  CASE WHEN stderr IS NULL OR stderr = '' THEN '' ELSE char(10) END ||
                  '[moor restarted; terminal state unknown]',
@@ -290,7 +290,7 @@ export function closeInterruptedRuns(): void {
             END
           AS BLOB))
     WHERE finished_at IS NULL
-  `).run(restartedAt, restartedAt);
+  `).run(new Date(restartedAt).toISOString(), restartedAt, restartedAt);
 }
 
 closeInterruptedRuns();
