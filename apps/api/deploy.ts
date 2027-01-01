@@ -381,18 +381,29 @@ export async function recoverInterruptedReplacements(
   const projects = db
     .query<Project, []>("SELECT * FROM projects WHERE container_id IS NOT NULL")
     .all();
+  let restoring = false;
+  const stoppedWhileWaiting = new Promise<void>((resolve) => {
+    stop?.addEventListener("abort", () => {
+      if (!restoring) resolve();
+    });
+  });
   for (const project of projects) {
+    if (stop?.aborted) return;
     try {
-      await withProjectLifecycleLocks(project, async () => {
+      const restored = withProjectLifecycleLocks(project, async () => {
         if (stop?.aborted) return;
+        restoring = true;
         const current = refreshProjectLifecycleState(project, deps);
         if (!current?.container_id) return;
         const inspected = await deps.inspectContainer(current.container_id);
         if (inspected.ok)
           await restoreInterruptedReplacement(current, current.container_id, inspected, deps);
       });
+      await Promise.race([restored, stoppedWhileWaiting]);
     } catch (error) {
       writeError(`[run] could not restore ${project.name}: ${errorText(error)}`);
+    } finally {
+      restoring = false;
     }
   }
 }

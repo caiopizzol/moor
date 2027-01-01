@@ -513,6 +513,22 @@ test("startup recovery does not start a release that was stopped while it waited
   expect(stored()).toMatchObject({ status: "stopped", container_id: "old" });
 });
 
+test("stopping does not wait for a project that a deployment still holds", async () => {
+  interruptReplacement();
+  const release = await acquireProjectNameLifecycleLock("app");
+  const stop = new AbortController();
+  const recovery = recoverInterruptedReplacements(interruptedDeps, stop.signal);
+  stop.abort();
+  const finished = await Promise.race([
+    recovery.then(() => true),
+    Bun.sleep(500).then(() => false),
+  ]);
+  release();
+  await recovery;
+  expect(finished).toBe(true);
+  expect(requests).toEqual([]);
+});
+
 test("a deployment interrupted during a restore leaves the release to be started again", async () => {
   interruptReplacement();
   await reconcileProjectStatusAfterInterrupt(301, "old");
