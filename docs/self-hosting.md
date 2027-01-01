@@ -51,7 +51,7 @@ EOF
 docker compose exec caddy caddy reload --config /app/data/Caddyfile --adapter caddyfile
 ```
 
-Never expose port 3000 itself: Moor serves plain HTTP and expects a proxy to add TLS.
+Never expose port 3000 itself: Moor serves plain HTTP and expects a proxy to add TLS. If failed logins from other people block the public login, log in through the SSH tunnel, which has its own limit.
 
 ## API keys
 
