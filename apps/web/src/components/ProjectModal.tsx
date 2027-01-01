@@ -153,12 +153,20 @@ export function ProjectModal({ project, onClose, onSave }: Props) {
             <input
               ref={nameRef}
               readOnly={!!project?.container_id}
+              aria-describedby={project?.container_id ? "project-name-hint" : undefined}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="my-service"
             />
-            {project?.container_id && <small>Projects with a container cannot be renamed.</small>}
           </label>
+          {project?.container_id && (
+            <div
+              id="project-name-hint"
+              style={{ fontSize: 11, color: "var(--text-dim)", marginTop: 4, lineHeight: 1.4 }}
+            >
+              Projects with a container cannot be renamed.
+            </div>
+          )}
         </div>
         {source === "github" ? (
           <>
