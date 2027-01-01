@@ -27,13 +27,12 @@ export function startLoginAttempt({ key, isPublic }: LoginClient): LoginAttempt 
 
   const client = windows.get(key) ?? { attempts: 0, endsAt: now + WINDOW_MS };
   const everyone = windows.get(PUBLIC) ?? { attempts: 0, endsAt: now + WINDOW_MS };
-  const full =
-    client.attempts >= MAX_PER_CLIENT
-      ? client
-      : isPublic && everyone.attempts >= MAX_PUBLIC
-        ? everyone
-        : null;
-  if (full) return { allowed: false, retryAfterSeconds: Math.ceil((full.endsAt - now) / 1000) };
+  const blockedUntil = Math.max(
+    client.attempts >= MAX_PER_CLIENT ? client.endsAt : now,
+    isPublic && everyone.attempts >= MAX_PUBLIC ? everyone.endsAt : now,
+  );
+  if (blockedUntil > now)
+    return { allowed: false, retryAfterSeconds: Math.ceil((blockedUntil - now) / 1000) };
 
   client.attempts++;
   windows.set(key, client);

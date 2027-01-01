@@ -35,7 +35,11 @@ afterEach(() => {
   db.query("DELETE FROM auth").run();
 });
 
-async function login(peer: string, password: string, forwardedFor?: string): Promise<number> {
+async function login(...attempt: Parameters<typeof sendLogin>): Promise<number> {
+  return (await sendLogin(...attempt)).status;
+}
+
+async function sendLogin(peer: string, password: string, forwardedFor?: string): Promise<Response> {
   const response = await handleRequest(
     new Request("http://moor.example.com/api/auth/login", {
       method: "POST",
@@ -45,7 +49,7 @@ async function login(peer: string, password: string, forwardedFor?: string): Pro
     { upgrade: () => false, requestIP: () => ({ address: peer }) },
   );
   if (!response) throw new Error("Expected a response");
-  return response.status;
+  return response;
 }
 
 async function countChecked(attempts: Promise<number>[]): Promise<number> {
@@ -75,6 +79,19 @@ test("guesses from many addresses are capped, and the tunnel still works", async
   expect(await login(TUNNEL, PASSWORD)).toBe(200);
   now += 31_000;
   expect(await login(CADDY, PASSWORD, OWNER)).toBe(200);
+});
+
+test("Retry-After waits for every limit that is full", async () => {
+  await login(CADDY, "wrong", ATTACKER);
+  now += 10_000;
+  await Promise.all(times(5, () => login(CADDY, "wrong", OWNER)));
+  now += 21_000;
+  await Promise.all(times(100, (index) => login(CADDY, "wrong", `203.0.113.${index}`)));
+
+  const refused = await sendLogin(CADDY, PASSWORD, OWNER);
+
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get("Retry-After")).toBe("30");
 });
 
 test("only Caddy's own X-Forwarded-For entry names the client", async () => {
