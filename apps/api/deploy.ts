@@ -1,28 +1,35 @@
-import { writeError, writeLog } from "./log";
+import { writeError, writeLog, writeWarn } from "./log";
 import { classifyBuildError } from "./build-error-classifier";
 import { activeBuildRuns, BuildRun } from "./build-runs";
-import { syncCaddyRoutes } from "./caddy";
+import { previewSettings } from "./deploy-settings";
+import { CaddyRejectedRoutesError, changeCaddyRoutes, syncCaddyRoutes } from "./caddy";
 import { parseStringArray, type ResolvedFile } from "./container-config";
 import db from "./db";
 import {
   buildImageStreaming,
   createAndStartContainer,
+  getContainerLogs,
   projectLabels,
   pullImageStreaming,
+  startContainer,
+  removeContainer,
+  renameContainer,
   stopContainer,
 } from "./docker";
 import { requireNotDraining } from "./drain";
 import { validateGithubUrl } from "./github-url";
 import { errorResponse, responseErrorMessage } from "./http";
-import { autoDetectPorts, getProjectPorts } from "./ports";
+import { autoDetectPorts, getProjectPorts, saveProjectPorts } from "./ports";
 import { redactCredentialsInText } from "./redact";
 import { getResolvedProjectFiles } from "./routes/files";
 import { getProjectVolumes } from "./routes/volumes";
 import { type ResolveFailure, resolveCredentialForBuild } from "./source-credential-resolver";
 import {
+  type InspectResult,
   type Inspector,
   realInspect,
   reconcileProjectStatusAfterInterrupt,
+  previousContainerSuffix,
   recordLiveStop,
   refreshLiveState,
   setProjectRecordedStatus,
@@ -53,7 +60,7 @@ export type Project = {
 type EnvVar = { key: string; value: string };
 type PortBinding = { host_port: number; container_port: number };
 type VolumeMount = { docker_name: string; target: string };
-type ProjectLifecycleState = Pick<Project, "image_tag" | "container_id">;
+type ProjectLifecycleState = Pick<Project, "image_tag" | "container_id" | "status">;
 
 type ContainerStartConfig = {
   envs: EnvVar[];
@@ -100,15 +107,13 @@ export function drainProjectAction(
 
 export type DeployProjectInput = {
   noCache: boolean;
+  applySettings?: () => void;
+  previousDomain?: string | null;
   lifecycleLockHeld?: boolean;
 };
 
 export type RestartProjectInput = {
   lifecycleLockHeld?: boolean;
-};
-
-type StartProjectInput = {
-  replaceRunning?: boolean;
 };
 
 export type BuildRunLike = {
@@ -128,7 +133,16 @@ export type DeployDeps = {
   createBuildRun: (projectId: number) => BuildRunLike;
   buildImageStreaming: typeof buildImageStreaming;
   pullImageStreaming: typeof pullImageStreaming;
-  autoDetectPorts: (projectId: number, imageTag: string) => Promise<PortBinding[]>;
+  autoDetectPorts: (
+    projectId: number,
+    imageTag: string,
+    preview?: boolean,
+  ) => Promise<PortBinding[]>;
+  saveProjectPorts: typeof saveProjectPorts;
+  startContainer: typeof startContainer;
+  renameContainer: typeof renameContainer;
+  removeContainer: typeof removeContainer;
+  getContainerLogs: typeof getContainerLogs;
   listEnvVars: (projectId: number) => EnvVar[];
   getProjectPorts: (projectId: number) => PortBinding[];
   getProjectVolumes: (projectId: number) => VolumeMount[];
@@ -141,6 +155,7 @@ export type DeployDeps = {
   waitForStartup: (projectId: number, containerId: string) => Promise<StartupResult>;
   getProjectLifecycleState: (project: Project) => ProjectLifecycleState | null;
   syncCaddyRoutes: typeof syncCaddyRoutes;
+  changeCaddyRoutes: typeof changeCaddyRoutes;
   updateProjectImageTag: (projectId: number, imageTag: string) => void;
   updateProjectContainerId: (projectId: number, containerId: string) => void;
   now: () => number;
@@ -156,6 +171,11 @@ function makeDefaultDeps(): DeployDeps {
     buildImageStreaming,
     pullImageStreaming,
     autoDetectPorts,
+    saveProjectPorts,
+    startContainer,
+    renameContainer,
+    removeContainer,
+    getContainerLogs,
     listEnvVars: (projectId) =>
       db
         .query<EnvVar, import("bun:sqlite").SQLQueryBindings[]>(
@@ -174,10 +194,11 @@ function makeDefaultDeps(): DeployDeps {
     getProjectLifecycleState: (project) =>
       db
         .query<ProjectLifecycleState, import("bun:sqlite").SQLQueryBindings[]>(
-          "SELECT image_tag, container_id FROM projects WHERE id = ? AND name = ?",
+          "SELECT image_tag, container_id, status FROM projects WHERE id = ? AND name = ?",
         )
         .get(project.id, project.name),
     syncCaddyRoutes,
+    changeCaddyRoutes,
     updateProjectImageTag: (projectId, imageTag) => {
       db.query("UPDATE projects SET image_tag = ? WHERE id = ?").run(imageTag, projectId);
     },
@@ -315,7 +336,7 @@ async function createStartAndRecord(
     { memoryLimitMb: project.memory_limit_mb, cpus: project.cpus },
     config.volumes,
     config.labels,
-    config.extras,
+    { ...config.extras, replaceContainerId: project.container_id },
   );
   deps.updateProjectContainerId(project.id, containerId);
   deps.setProjectRecordedStatus(project.id, "running", containerId);
@@ -325,6 +346,224 @@ async function createStartAndRecord(
   }
 
   return containerId;
+}
+
+type PreviousContainer = { id: string; running: boolean };
+
+async function restoreInterruptedReplacement(
+  project: Project,
+  containerId: string,
+  inspected: Extract<InspectResult, { ok: true }>,
+  deps: DeployDeps,
+): Promise<boolean> {
+  const { Running: running } = inspected.state;
+  if (!inspected.name?.endsWith(previousContainerSuffix(containerId))) return running;
+  writeWarn(`[run] restoring ${project.name} after an interrupted replacement`);
+  const name = `moor-${project.name}`;
+  await deps.removeContainer(name);
+  const wasRunning = running || project.status === "running";
+  if (wasRunning && !running) await deps.startContainer(containerId);
+  await deps.renameContainer(containerId, name);
+  await deps.refreshLiveState(project.id, containerId);
+  try {
+    await deps.syncCaddyRoutes();
+  } catch (error) {
+    writeWarn(`[run] could not restore routes: ${errorText(error)}`);
+  }
+  return wasRunning;
+}
+
+export async function recoverInterruptedReplacements(
+  partialDeps?: Partial<DeployDeps>,
+  stop?: AbortSignal,
+): Promise<void> {
+  const deps = makeDeployDeps(partialDeps);
+  const projects = db
+    .query<Project, []>("SELECT * FROM projects WHERE container_id IS NOT NULL")
+    .all();
+  let restoring = false;
+  const stoppedWhileWaiting = new Promise<void>((resolve) => {
+    stop?.addEventListener("abort", () => {
+      if (!restoring) resolve();
+    });
+  });
+  for (const project of projects) {
+    if (stop?.aborted) return;
+    try {
+      const restored = withProjectLifecycleLocks(project, async () => {
+        if (stop?.aborted) return;
+        restoring = true;
+        const current = refreshProjectLifecycleState(project, deps);
+        if (!current?.container_id) return;
+        const inspected = await deps.inspectContainer(current.container_id);
+        if (inspected.ok)
+          await restoreInterruptedReplacement(current, current.container_id, inspected, deps);
+      });
+      await Promise.race([restored, stoppedWhileWaiting]);
+    } catch (error) {
+      writeError(`[run] could not restore ${project.name}: ${errorText(error)}`);
+    } finally {
+      restoring = false;
+    }
+  }
+}
+
+async function previousContainer(
+  project: Project,
+  deps: DeployDeps,
+): Promise<PreviousContainer | null> {
+  const id = project.container_id;
+  if (!id) return null;
+  const inspected = await deps.inspectContainer(id);
+  if (!inspected.ok) {
+    if (inspected.kind === "missing") return null;
+    throw new Error("Cannot inspect the previous container: " + inspected.message);
+  }
+  if (inspected.imageId) deps.updateProjectImageTag(project.id, inspected.imageId);
+  return { id, running: await restoreInterruptedReplacement(project, id, inspected, deps) };
+}
+
+function errorText(error: unknown): string {
+  return redactCredentialsInText(error instanceof Error ? error.message : String(error));
+}
+
+async function replaceDeployment(
+  project: Project,
+  tag: string,
+  previous: PreviousContainer | null,
+  input: DeployProjectInput,
+  deps: DeployDeps,
+  ports: PortBinding[],
+  log: (message: string) => void,
+): Promise<void> {
+  const name = `moor-${project.name}`;
+  let renamed = false;
+  let stopped = false;
+  let restart = previous?.running ?? false;
+  let routing = false;
+  let candidate: string | undefined;
+  try {
+    const config = previewSettings(() => {
+      input.applySettings?.();
+      return buildContainerStartConfig(project, deps, deps.listEnvVars(project.id), ports);
+    });
+    if (previous) {
+      deps.setProjectRecordedStatus(
+        project.id,
+        previous.running ? "running" : "stopped",
+        previous.id,
+      );
+      await deps.renameContainer(previous.id, name + previousContainerSuffix(previous.id));
+      renamed = true;
+      if (previous.running) {
+        stopped = true;
+        restart = (await deps.stopContainer(previous.id)).wasRunning;
+      }
+    }
+
+    candidate = await deps.createAndStartContainer(
+      tag,
+      name,
+      config.envs,
+      ports,
+      project.restart_policy,
+      { memoryLimitMb: project.memory_limit_mb, cpus: project.cpus },
+      config.volumes,
+      config.labels,
+      previous ? config.extras : { ...config.extras, replaceContainerId: null },
+    );
+    log("Checking that the app stays up...\n");
+    const startup = await deps
+      .waitForStartup(project.id, candidate)
+      .catch((error: unknown): StartupResult => ({ ok: false, message: errorText(error) }));
+    if (!startup.ok) {
+      const output = await deps.getContainerLogs(candidate, { tail: 50 }).catch(() => null);
+      if (output?.ok && output.logs.trim())
+        log(`Last logs from the failed container:\n${redactCredentialsInText(output.logs)}\n`);
+      throw new Error(startup.message);
+    }
+
+    const apply = () => {
+      input.applySettings?.();
+      deps.saveProjectPorts(project.id, ports);
+    };
+    const promote = db.transaction((id: string) => {
+      apply();
+      deps.updateProjectImageTag(project.id, tag);
+      deps.updateProjectContainerId(project.id, id);
+      deps.setProjectRecordedStatus(project.id, "running", id);
+    });
+    const promoted = candidate;
+    if (project.domain || input.previousDomain) {
+      const route = await deps.changeCaddyRoutes(async (applyRoutes) => {
+        await previewSettings(() => {
+          apply();
+          routing = true;
+          return applyRoutes(project.id);
+        });
+        promote(promoted);
+        return db
+          .query<{ domain: string | null; domain_port: number | null }, [number]>(
+            "SELECT domain, domain_port FROM projects WHERE id = ?",
+          )
+          .get(project.id);
+      });
+      const port = route?.domain_port ?? ports[0]?.container_port;
+      if (route?.domain && port) log(`Route: ${route.domain} -> :${port}\n`);
+    } else {
+      promote(promoted);
+    }
+  } catch (error) {
+    const failures: string[] = [];
+    const recover = async (action: () => Promise<void>) => {
+      try {
+        await action();
+      } catch (failure) {
+        failures.push(errorText(failure));
+      }
+    };
+    const failedCandidate = candidate;
+    if (failedCandidate) await recover(() => deps.removeContainer(failedCandidate));
+    if (previous && renamed) await recover(() => deps.renameContainer(previous.id, name));
+    let restarted = false;
+    if (previous && stopped && restart)
+      await recover(async () => {
+        await deps.startContainer(previous.id);
+        restarted = true;
+      });
+    if (routing && !(error instanceof CaddyRejectedRoutesError))
+      await recover(() => deps.syncCaddyRoutes());
+    if (previous && restarted)
+      await recover(async () => {
+        const restored = await deps.waitForStartup(project.id, previous.id);
+        if (!restored.ok)
+          throw new Error("The previous release did not stay up. " + restored.message);
+      });
+    deps.setProjectRecordedStatus(
+      project.id,
+      failures.length || !previous ? "error" : restart ? "running" : "stopped",
+      project.container_id,
+    );
+    if (previous && stopped) await recover(() => deps.refreshLiveState(project.id, previous.id));
+    if (failures.length)
+      throw new Error(`${errorText(error)}. Rollback failed: ${failures.join(", ")}`);
+    if (previous && (renamed || stopped))
+      throw new Error(`${errorText(error)}. Deployment rolled back to the previous container.`);
+    throw error;
+  }
+
+  try {
+    await deps.refreshLiveState(project.id, candidate);
+  } catch (error) {
+    log(`Could not refresh live status: ${errorText(error)}\n`);
+  }
+  if (previous) {
+    try {
+      await deps.removeContainer(previous.id);
+    } catch (error) {
+      log(`Could not remove previous container ${previous.id}: ${errorText(error)}\n`);
+    }
+  }
 }
 
 function activeBuildConflict(project: Project): ProjectActionResult | null {
@@ -371,9 +610,31 @@ export async function deployProject(
   if (!project.github_url && !project.docker_image) {
     if (project.image_tag) {
       writeLog("[run] no source, starting existing image");
+      const runExisting = async (): Promise<ProjectActionResult> => {
+        const drained = deps.requireNotDraining();
+        if (drained) return { kind: "response", response: drained };
+        const current = refreshProjectLifecycleState(project, deps);
+        if (!current?.image_tag) return errorResult("No image built yet", 400);
+        if (!current.container_id) return startProjectAfterDrainCheck(current, deps);
+        try {
+          const previous = await previousContainer(current, deps);
+          await replaceDeployment(
+            current,
+            current.image_tag,
+            previous,
+            input,
+            deps,
+            deps.getProjectPorts(current.id),
+            writeLog,
+          );
+          return { kind: "json", body: { message: "Container started" } };
+        } catch (error) {
+          return errorResult(errorText(error), 500);
+        }
+      };
       return input.lifecycleLockHeld
-        ? startProjectAfterDrainCheck(project, deps)
-        : startProject(project, deps, { replaceRunning: true });
+        ? runExisting()
+        : withProjectLifecycleLocks(project, runExisting);
     }
     writeLog("[run] no source or image_tag — nothing to do");
     return errorResult("No GitHub URL or Docker image configured", 400);
@@ -459,6 +720,7 @@ export async function deployProject(
         const currentProject = refreshProjectLifecycleState(project, deps);
         if (!currentProject) throw new Error("Not found");
 
+        const previous = await previousContainer(currentProject, deps);
         deps.setProjectRecordedStatus(project.id, status, currentProject.container_id);
 
         send("run", { run_id: run.id, project_id: project.id, status: "running" });
@@ -469,6 +731,7 @@ export async function deployProject(
         };
 
         const startTime = deps.now();
+        let detectedPorts: PortBinding[];
 
         try {
           if (dockerImage) {
@@ -492,12 +755,18 @@ export async function deployProject(
 
           run.markStreamingDone();
 
-          deps.updateProjectImageTag(project.id, tag);
-          deps.setProjectRecordedStatus(project.id, "stopped", currentProject.container_id);
+          if (!currentProject.container_id) {
+            deps.updateProjectImageTag(project.id, tag);
+            deps.setProjectRecordedStatus(project.id, "stopped", currentProject.container_id);
+          }
 
           log(`\n${verb} completed in ${elapsed}s\n`);
 
-          const detectedPorts = await deps.autoDetectPorts(project.id, tag);
+          detectedPorts = await deps.autoDetectPorts(
+            project.id,
+            tag,
+            !!currentProject.container_id,
+          );
           for (const { host_port, container_port } of detectedPorts) {
             log(`Port ${container_port} → host :${host_port}\n`);
           }
@@ -517,7 +786,11 @@ export async function deployProject(
           writeError(`[run] FAILED: ${message}`);
           run.appendStderr(`${message}\n`);
           run.finalize(1);
-          deps.setProjectRecordedStatus(project.id, "error", currentProject.container_id);
+          deps.setProjectRecordedStatus(
+            project.id,
+            previous?.running ? "running" : "error",
+            currentProject.container_id,
+          );
           for (const ev of buildErrorEvents(message)) send(ev.event, ev.data);
           safeClose();
           return;
@@ -525,28 +798,32 @@ export async function deployProject(
 
         try {
           log("Starting container...\n");
-          const containerId = await createStartAndRecord(currentProject, tag, deps);
-          writeLog(`[run] container started: ${containerId}`);
+          if (currentProject.container_id) {
+            await replaceDeployment(currentProject, tag, previous, input, deps, detectedPorts, log);
+          } else {
+            const containerId = await createStartAndRecord(currentProject, tag, deps);
+            writeLog(`[run] container started: ${containerId}`);
 
-          if (currentProject.domain) {
-            log(`Route: ${currentProject.domain} -> :${currentProject.domain_port}\n`);
+            if (currentProject.domain) {
+              log(`Route: ${currentProject.domain} -> :${currentProject.domain_port}\n`);
+            }
+
+            log("Checking that the app stays up...\n");
+            const startup = await deps.waitForStartup(project.id, containerId);
+            if (!startup.ok) {
+              writeError(`[run] STARTUP CHECK FAILED: ${startup.message}`);
+              run.appendStderr(`${startup.message}\n`);
+              run.finalize(1);
+              send("error", startup.message);
+              return;
+            }
           }
-
-          log("Checking that the app stays up...\n");
-          const startup = await deps.waitForStartup(project.id, containerId);
-          if (!startup.ok) {
-            writeError(`[run] STARTUP CHECK FAILED: ${startup.message}`);
-            run.appendStderr(`${startup.message}\n`);
-            run.finalize(1);
-            send("error", startup.message);
-            return;
-          }
-
           run.finalize(0);
           send("done", "Container started");
         } catch (e) {
-          deps.setProjectRecordedStatus(project.id, "error", currentProject.container_id);
-          const message = e instanceof Error ? e.message : "Unknown error";
+          if (!currentProject.container_id)
+            deps.setProjectRecordedStatus(project.id, "error", currentProject.container_id);
+          const message = errorText(e);
           writeError(`[run] CONTAINER START FAILED: ${message}`);
           run.appendStderr(`${message}\n`);
           run.finalize(1);
@@ -581,7 +858,6 @@ export async function deployProject(
 export async function startProject(
   project: Project,
   partialDeps?: Partial<DeployDeps>,
-  input: StartProjectInput = {},
 ): Promise<ProjectActionResult> {
   const deps = makeDeployDeps(partialDeps);
 
@@ -591,10 +867,8 @@ export async function startProject(
 
     const currentProject = refreshProjectLifecycleState(project, deps);
     if (!currentProject) return errorResult("Not found", 404);
-    if (!input.replaceRunning) {
-      const handled = await handleExistingContainer(currentProject, deps);
-      if (handled) return handled;
-    }
+    const handled = await handleExistingContainer(currentProject, deps);
+    if (handled) return handled;
     return startProjectAfterDrainCheck(currentProject, deps);
   });
 }
@@ -616,8 +890,14 @@ async function handleExistingContainer(
     };
   }
 
+  try {
+    const running = await restoreInterruptedReplacement(project, containerId, inspected, deps);
+    if (!running) return null;
+  } catch (error) {
+    return errorResult(`Could not restore the previous container: ${errorText(error)}`, 500);
+  }
+
   const { state } = inspected;
-  if (!state.Running) return null;
   if (state.Paused || state.Restarting) {
     writeLog(`[start] container ${containerId} is paused or restarting, replacing it`);
     return restartProject(project, deps, { lifecycleLockHeld: true });
@@ -650,24 +930,8 @@ async function startProjectAfterDrainCheck(
 
   try {
     const config = buildContainerStartConfig(project, deps, envs, ports);
-    const containerId = await deps.createAndStartContainer(
-      project.image_tag,
-      `moor-${project.name}`,
-      config.envs,
-      config.ports,
-      project.restart_policy,
-      { memoryLimitMb: project.memory_limit_mb, cpus: project.cpus },
-      config.volumes,
-      config.labels,
-      config.extras,
-    );
+    const containerId = await createStartAndRecord(project, project.image_tag, deps, config);
     writeLog(`[start] container started: ${containerId}`);
-    deps.updateProjectContainerId(project.id, containerId);
-    deps.setProjectRecordedStatus(project.id, "running", containerId);
-
-    if (project.domain) {
-      await deps.syncCaddyRoutes();
-    }
 
     return { kind: "json", body: { message: "Container started" } };
   } catch (e) {

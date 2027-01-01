@@ -86,6 +86,11 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
       ops.push(`pull:${imageRef}:aborted=${signal?.aborted ?? false}`);
       onLine("pull line\n");
     },
+    saveProjectPorts: () => {},
+    startContainer: async () => {},
+    renameContainer: async () => {},
+    removeContainer: async () => {},
+    getContainerLogs: async () => ({ ok: true, logs: "", lastTimestamp: 0 }),
     autoDetectPorts: async (projectId, imageTag) => {
       ops.push(`detectPorts:${projectId}:${imageTag}`);
       return [{ host_port: 18080, container_port: 8080 }];
@@ -140,10 +145,15 @@ function makeDeps(ops: string[], overrides: Partial<DeployDeps> = {}): DeployDep
     getProjectLifecycleState: (project) => ({
       image_tag: project.image_tag,
       container_id: project.container_id,
+      status: project.status,
     }),
     syncCaddyRoutes: async () => {
       ops.push("caddy");
     },
+    changeCaddyRoutes: (change) =>
+      change(async () => {
+        ops.push("caddy");
+      }),
     updateProjectImageTag: (projectId, imageTag) => {
       ops.push(`image:${projectId}:${imageTag}`);
     },
@@ -505,7 +515,12 @@ describe("startProject with an existing container", () => {
       { noCache: false },
       makeDeps(ops, { inspectContainer: async () => ({ ok: true, state: { Running: true } }) }),
     );
-    expect(lifecycleOps(ops)).toEqual(["create", "status:running:container-1"]);
+    expect(lifecycleOps(ops)).toEqual([
+      "status:running:container-old",
+      "stop:container-old",
+      "create",
+      "status:running:container-1",
+    ]);
   });
 });
 
@@ -714,6 +729,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectContainerId: (_projectId, containerId) => {
         currentContainerId = containerId;
@@ -797,6 +813,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectContainerId: (_projectId, containerId) => {
         currentContainerId = containerId;
@@ -848,6 +865,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: currentImageTag,
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectImageTag: (_projectId, imageTag) => {
         currentImageTag = imageTag;
@@ -936,7 +954,9 @@ describe("project lifecycle serialization", () => {
         return `container-${createCalls}`;
       },
       getProjectLifecycleState: () =>
-        projectExists ? { image_tag: "moor/app:latest", container_id: "container-old" } : null,
+        projectExists
+          ? { image_tag: "moor/app:latest", container_id: "container-old", status: "running" }
+          : null,
     });
     const project = makeProject({
       image_tag: "moor/app:latest",
@@ -984,6 +1004,7 @@ describe("project lifecycle serialization", () => {
       getProjectLifecycleState: () => ({
         image_tag: "moor/app:latest",
         container_id: currentContainerId,
+        status: "running",
       }),
       updateProjectContainerId: (_projectId, containerId) => {
         currentContainerId = containerId;

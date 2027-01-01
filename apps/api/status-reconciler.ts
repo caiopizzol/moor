@@ -89,7 +89,7 @@ export function readContainerState(
 }
 
 export type InspectResult =
-  | { ok: true; state: ContainerState }
+  | { ok: true; state: ContainerState; imageId?: string; name?: string }
   | { ok: false; kind: "missing" }
   | { ok: false; kind: "error"; message: string };
 
@@ -114,7 +114,12 @@ export const realInspect: Inspector = async (containerId: string) => {
     if (!state) {
       return { ok: false, kind: "error", message: "inspect returned no valid State object" };
     }
-    return { ok: true, state };
+    return {
+      ok: true,
+      state,
+      imageId: isJsonObject(data) && typeof data.Image === "string" ? data.Image : undefined,
+      name: isJsonObject(data) && typeof data.Name === "string" ? data.Name : undefined,
+    };
   } catch (e) {
     return {
       ok: false,
@@ -333,14 +338,27 @@ export function liveRequireErrorResponse(result: LiveRequireResult): Response | 
   }
 }
 
+export function previousContainerSuffix(containerId: string): string {
+  return `-previous-${containerId}`;
+}
+
 export async function reconcileProjectStatusAfterInterrupt(
   projectId: number,
   containerId: string | null,
   inspect: Inspector = realInspect,
-): Promise<"running" | "stopped"> {
+): Promise<"running" | "stopped" | "unchanged"> {
   let next: "running" | "stopped" = "stopped";
   if (containerId) {
     const result = await inspect(containerId);
+    if (result.ok && result.name?.endsWith(previousContainerSuffix(containerId))) {
+      return "unchanged";
+    }
+    if (!result.ok && result.kind === "error") {
+      const recorded = db
+        .query<{ status: string }, [number]>("SELECT status FROM projects WHERE id = ?")
+        .get(projectId);
+      if (recorded?.status === "running") return "unchanged";
+    }
     if (result.ok && result.state.Running) next = "running";
   }
   setProjectRecordedStatus(projectId, next, containerId);

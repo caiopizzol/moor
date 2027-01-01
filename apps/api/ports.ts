@@ -1,4 +1,5 @@
 import db from "./db";
+import { previewSettings } from "./deploy-settings";
 import { getImageExposedPorts, getPublishedHostPorts } from "./docker";
 import { writeWarn } from "./log";
 
@@ -36,7 +37,11 @@ export function findAvailableHostPort(
   throw new NoAvailablePortError(containerPort);
 }
 
-export async function autoDetectPorts(projectId: number, imageTag: string): Promise<PortMapping[]> {
+export async function autoDetectPorts(
+  projectId: number,
+  imageTag: string,
+  preview = false,
+): Promise<PortMapping[]> {
   const pending = new Set(await getImageExposedPorts(imageTag));
   const project = db
     .query<{ container_id: string | null }, import("bun:sqlite").SQLQueryBindings[]>(
@@ -46,29 +51,46 @@ export async function autoDetectPorts(projectId: number, imageTag: string): Prom
   const publishedHostPorts = pending.size
     ? await getPublishedHostPorts(project?.container_id)
     : new Set<number>();
-  for (const row of getProjectPorts(projectId)) {
-    if (
-      row.protocol === "tcp" &&
-      !publishedHostPorts.has(row.host_port) &&
-      pending.delete(row.container_port)
-    )
-      continue;
-    db.query("DELETE FROM port_mappings WHERE id = ?").run(row.id);
-  }
+  const assign = () => {
+    for (const row of getProjectPorts(projectId)) {
+      if (
+        row.protocol === "tcp" &&
+        !publishedHostPorts.has(row.host_port) &&
+        pending.delete(row.container_port)
+      )
+        continue;
+      db.query("DELETE FROM port_mappings WHERE id = ?").run(row.id);
+    }
+    const insert = db.query(
+      "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, ?, ?, 'tcp')",
+    );
+    for (const containerPort of pending) {
+      try {
+        const hostPort = findAvailableHostPort(containerPort, publishedHostPorts);
+        insert.run(projectId, hostPort, containerPort);
+      } catch (e) {
+        if (!(e instanceof NoAvailablePortError)) throw e;
+        writeWarn(
+          `[ports] project=${projectId} skipped container port ${containerPort}:`,
+          e.message,
+        );
+      }
+    }
+
+    return getProjectPorts(projectId);
+  };
+  return preview ? previewSettings(assign) : db.transaction(assign)();
+}
+
+export function saveProjectPorts(
+  projectId: number,
+  ports: { host_port: number; container_port: number }[],
+): void {
+  db.query("DELETE FROM port_mappings WHERE project_id = ?").run(projectId);
   const insert = db.query(
     "INSERT INTO port_mappings (project_id, host_port, container_port, protocol) VALUES (?, ?, ?, 'tcp')",
   );
-  for (const containerPort of pending) {
-    try {
-      const hostPort = findAvailableHostPort(containerPort, publishedHostPorts);
-      insert.run(projectId, hostPort, containerPort);
-    } catch (e) {
-      if (!(e instanceof NoAvailablePortError)) throw e;
-      writeWarn(`[ports] project=${projectId} skipped container port ${containerPort}:`, e.message);
-    }
-  }
-
-  return getProjectPorts(projectId);
+  for (const port of ports) insert.run(projectId, port.host_port, port.container_port);
 }
 
 export function getProjectPorts(projectId: number): PortMapping[] {
